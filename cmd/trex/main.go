@@ -1,0 +1,171 @@
+// Command trex is a terminal client for Rex: it attaches to a Rex session
+// from any terminal, the way tmux attach does.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/RESPRiT/trex/internal/client"
+	"github.com/RESPRiT/trex/internal/rex"
+)
+
+var version = "0.0.1-dev"
+
+func usage() {
+	fmt.Fprintf(os.Stderr, `usage: trex [flags] [command]
+
+commands:
+  attach [SESSION]   attach to a session (default: the first session)
+  new [LABEL]        create a session and attach to it
+  ls                 list sessions
+
+flags:
+`)
+	flag.PrintDefaults()
+}
+
+func main() {
+	socket := flag.String("S", rex.DefaultSocket(), "Rex server unix socket")
+	prefix := flag.String("prefix", "ctrl+b", "prefix key for trex commands")
+	truecolor := flag.Bool("truecolor", detectTruecolor(), "use 24-bit color")
+	flag.Usage = usage
+	flag.Parse()
+
+	if path := os.Getenv("TREX_LOG"); path != "" {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err == nil {
+			log.SetOutput(f)
+		}
+	} else {
+		log.SetOutput(io.Discard)
+	}
+
+	args := flag.Args()
+	cmd := "attach"
+	if len(args) > 0 {
+		cmd, args = args[0], args[1:]
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	conn, err := rex.Dial(ctx, *socket, version)
+	cancel()
+	if err != nil {
+		fatal(err)
+	}
+	defer conn.Close()
+
+	switch cmd {
+	case "ls", "list":
+		sessions, err := list(conn)
+		if err != nil {
+			fatal(err)
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "LABEL\tID")
+		for _, s := range sessions {
+			fmt.Fprintf(tw, "%s\t%s\n", s.Label, s.SessionID)
+		}
+		tw.Flush()
+	case "attach", "a":
+		target := ""
+		if len(args) > 0 {
+			target = args[0]
+		}
+		id, err := resolve(conn, target)
+		if err != nil {
+			fatal(err)
+		}
+		attach(conn, id, *prefix, *truecolor)
+	case "new":
+		payload := map[string]any{
+			"initial_windows": []any{map[string]any{"layout": map[string]any{"block": map[string]any{"flavor": "com.superlogical.terminal.shell"}}}},
+		}
+		if len(args) > 0 {
+			payload["label"] = args[0]
+		}
+		var res struct {
+			SessionID string `json:"session_id"`
+		}
+		if err := conn.Call(context.Background(), "session.create", payload, &res); err != nil {
+			fatal(err)
+		}
+		attach(conn, res.SessionID, *prefix, *truecolor)
+	default:
+		usage()
+		os.Exit(2)
+	}
+}
+
+func attach(conn *rex.Conn, id, prefix string, truecolor bool) {
+	err := client.Attach(conn, id, os.Stdin, os.Stdout, client.Options{Prefix: prefix, Truecolor: truecolor})
+	if err != nil {
+		fatal(err)
+	}
+	fmt.Println("[detached]")
+}
+
+func list(conn *rex.Conn) ([]rex.SessionInfo, error) {
+	var res struct {
+		Sessions []rex.SessionInfo `json:"sessions"`
+	}
+	err := conn.Call(context.Background(), "session.list", nil, &res)
+	return res.Sessions, err
+}
+
+// resolve finds a session by label, ID, or ID suffix. An empty target picks
+// the first session.
+func resolve(conn *rex.Conn, target string) (string, error) {
+	sessions, err := list(conn)
+	if err != nil {
+		return "", err
+	}
+	if len(sessions) == 0 {
+		return "", fmt.Errorf("no sessions; create one with: trex new")
+	}
+	if target == "" {
+		return sessions[0].SessionID, nil
+	}
+	var matches []rex.SessionInfo
+	for _, s := range sessions {
+		if s.Label == target || s.SessionID == target {
+			return s.SessionID, nil
+		}
+		if strings.HasSuffix(s.SessionID, target) || strings.HasPrefix(s.Label, target) {
+			matches = append(matches, s)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("no session matches %q", target)
+	case 1:
+		return matches[0].SessionID, nil
+	}
+	return "", fmt.Errorf("%q matches %d sessions", target, len(matches))
+}
+
+func detectTruecolor() bool {
+	ct := os.Getenv("COLORTERM")
+	if ct == "truecolor" || ct == "24bit" {
+		return true
+	}
+	t := os.Getenv("TERM")
+	for _, s := range []string{"ghostty", "kitty", "wezterm", "alacritty", "direct", "rex"} {
+		if strings.Contains(t, s) {
+			return true
+		}
+	}
+	return false
+}
+
+func fatal(err error) {
+	fmt.Fprintln(os.Stderr, "trex:", err)
+	os.Exit(1)
+}

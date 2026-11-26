@@ -1,0 +1,37 @@
+#!/bin/sh
+# Minimal pkg-config stand-in for building against libghostty-vt where no
+# real pkg-config is installed. Handles what cgo asks for:
+#   pkg-config --cflags [--static] [--] PKG...
+#   pkg-config --libs   [--static] [--] PKG...
+# .pc files are looked up in $PKG_CONFIG_PATH (colon-separated).
+set -eu
+
+mode=
+pkgs=
+for arg in "$@"; do
+	case "$arg" in
+	--cflags) mode=Cflags ;;
+	--libs) mode=Libs ;;
+	--static | --) ;;
+	--*) ;;
+	*) pkgs="$pkgs $arg" ;;
+	esac
+done
+[ -n "$mode" ] || { echo "pkg-config shim: need --cflags or --libs" >&2; exit 1; }
+
+out=
+for pkg in $pkgs; do
+	pc=
+	old_ifs=$IFS
+	IFS=:
+	for dir in ${PKG_CONFIG_PATH:-}; do
+		if [ -f "$dir/$pkg.pc" ]; then pc="$dir/$pkg.pc"; break; fi
+	done
+	IFS=$old_ifs
+	[ -n "$pc" ] || { echo "pkg-config shim: $pkg.pc not found in PKG_CONFIG_PATH" >&2; exit 1; }
+	prefix=$(sed -n 's/^prefix=//p' "$pc")
+	line=$(sed -n "s/^$mode: //p" "$pc")
+	line=$(printf '%s' "$line" | sed -e "s|\${includedir}|$prefix/include|g" -e "s|\${libdir}|$prefix/lib|g" -e "s|\${prefix}|$prefix|g")
+	out="$out $line"
+done
+printf '%s\n' "${out# }"

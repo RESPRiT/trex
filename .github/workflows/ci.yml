@@ -1,0 +1,34 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .deps
+            ~/.cache/zig
+          key: libghostty-${{ runner.os }}-${{ hashFiles('Makefile') }}
+      - name: Build libghostty-vt
+        run: make deps
+      - name: Test
+        run: make test
+      - name: Build
+        run: make build && make linux-amd64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trex-linux-amd64
+          path: dist/trex-linux-amd64

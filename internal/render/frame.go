@@ -1,0 +1,116 @@
+// Package render composites panes into a frame of cells and draws frames to
+// the outer terminal, writing only the cells that changed since the last
+// frame.
+package render
+
+// ColorKind says how a Color is specified.
+type ColorKind uint8
+
+const (
+	ColorDefault ColorKind = iota
+	ColorPalette
+	ColorRGB
+)
+
+// Color is a cell color.
+type Color struct {
+	Kind ColorKind
+	V    uint32 // palette index, or 0xRRGGBB
+}
+
+// Attr is a set of text attributes.
+type Attr uint16
+
+const (
+	AttrBold Attr = 1 << iota
+	AttrFaint
+	AttrItalic
+	AttrUnderline
+	AttrBlink
+	AttrInverse
+	AttrInvisible
+	AttrStrike
+	AttrOverline
+)
+
+// Style is a cell's colors and attributes.
+type Style struct {
+	Fg, Bg Color
+	Attrs  Attr
+}
+
+// Cell is one cell of a frame. A wide character occupies its cell (Width 2)
+// and the next one, which holds a spacer (Width 0) that is never written.
+type Cell struct {
+	Text  string
+	Width uint8
+	Style Style
+}
+
+var blank = Cell{Text: " ", Width: 1}
+
+// CursorShape is the outer terminal's cursor shape (DECSCUSR values).
+type CursorShape int
+
+// Cursor is where the outer terminal's cursor goes after a frame.
+type Cursor struct {
+	X, Y    int
+	Visible bool
+	Shape   CursorShape // 0 = terminal default
+}
+
+// Frame is a full screen of cells.
+type Frame struct {
+	W, H   int
+	Cells  []Cell
+	Cursor Cursor
+}
+
+// NewFrame returns a blank frame.
+func NewFrame(w, h int) *Frame {
+	f := &Frame{W: w, H: h, Cells: make([]Cell, w*h)}
+	for i := range f.Cells {
+		f.Cells[i] = blank
+	}
+	return f
+}
+
+// Set stores c at (x, y), ignoring writes outside the frame. A wide cell
+// that doesn't fit is replaced by a space.
+func (f *Frame) Set(x, y int, c Cell) {
+	if x < 0 || y < 0 || x >= f.W || y >= f.H {
+		return
+	}
+	if c.Width == 2 && x+1 >= f.W {
+		c = Cell{Text: " ", Width: 1, Style: c.Style}
+	}
+	f.Cells[y*f.W+x] = c
+	if c.Width == 2 {
+		f.Cells[y*f.W+x+1] = Cell{Width: 0, Style: c.Style}
+	}
+}
+
+// At returns the cell at (x, y).
+func (f *Frame) At(x, y int) Cell { return f.Cells[y*f.W+x] }
+
+// Text writes s starting at (x, y) with style st, one cell per rune, and
+// returns the column after the last rune written.
+func (f *Frame) Text(x, y int, s string, st Style) int {
+	for _, r := range s {
+		if x >= f.W {
+			break
+		}
+		f.Set(x, y, Cell{Text: string(r), Width: 1, Style: st})
+		x++
+	}
+	return x
+}
+
+// Fill fills a rectangle with c.
+func (f *Frame) Fill(x, y, w, h int, c Cell) {
+	for j := y; j < y+h; j++ {
+		for i := x; i < x+w; i++ {
+			f.Set(i, j, c)
+		}
+	}
+}
