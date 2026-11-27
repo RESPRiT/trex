@@ -47,6 +47,17 @@ $(OUT)/%/.built: $(GHOSTTY)/.fetched
 		-Dtarget=$(ZIG_TARGET_$*) --prefix $(OUT)/$*
 	touch $@
 
+# On Linux the native target is one of the cross targets: alias it to native
+# instead of building the same library twice.
+NATIVE_ALIAS_x86_64-linux-gnu  := linux-amd64
+NATIVE_ALIAS_aarch64-linux-gnu := linux-arm64
+NATIVE_ALIAS := $(NATIVE_ALIAS_$(NATIVE_ZIG_TARGET))
+ifneq ($(NATIVE_ALIAS),)
+$(OUT)/$(NATIVE_ALIAS)/.built: $(NATIVE)/.built
+	rm -rf $(OUT)/$(NATIVE_ALIAS)
+	ln -s native $(OUT)/$(NATIVE_ALIAS)
+endif
+
 ZIG_TARGET_linux-amd64 := x86_64-linux-gnu
 ZIG_TARGET_linux-arm64 := aarch64-linux-gnu
 GOARCH_linux-amd64 := amd64
