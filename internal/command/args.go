@@ -1,0 +1,132 @@
+package command
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Spec describes a command, like tmux's cmd_entry.
+type Spec struct {
+	Name  string // "split-window"
+	Alias string // "splitw", or empty
+	// Flags is a getopt-style template: each letter is a flag, and a
+	// letter followed by ':' takes a value ("hvt:").
+	Flags   string
+	MinArgs int
+	MaxArgs int    // -1 for no limit
+	Usage   string // "[-hv]", shown after the name
+}
+
+// UsageLine returns the command's name and usage, for errors and help.
+func (s *Spec) UsageLine() string {
+	if s.Usage == "" {
+		return s.Name
+	}
+	return s.Name + " " + s.Usage
+}
+
+// flag reports whether ch is in the template and whether it takes a value.
+func (s *Spec) flag(ch rune) (ok, value bool) {
+	if ch == ':' || ch > 0x7f {
+		return false, false
+	}
+	i := strings.IndexRune(s.Flags, ch)
+	if i < 0 {
+		return false, false
+	}
+	return true, i+1 < len(s.Flags) && s.Flags[i+1] == ':'
+}
+
+func (s *Spec) validate() error {
+	if s.Name == "" {
+		return fmt.Errorf("command has no name")
+	}
+	for i, ch := range s.Flags {
+		alnum := ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9'
+		if !alnum && !(ch == ':' && i > 0 && s.Flags[i-1] != ':') {
+			return fmt.Errorf("%s: bad flag template %q", s.Name, s.Flags)
+		}
+	}
+	if s.MaxArgs >= 0 && s.MaxArgs < s.MinArgs {
+		return fmt.Errorf("%s: MaxArgs < MinArgs", s.Name)
+	}
+	return nil
+}
+
+// Args are a command's parsed arguments.
+type Args struct {
+	flags      map[byte][]string // a flag without a value maps to one ""
+	Positional []string
+}
+
+// Has reports whether flag was given.
+func (a *Args) Has(flag byte) bool {
+	if a == nil {
+		return false
+	}
+	_, ok := a.flags[flag]
+	return ok
+}
+
+// Get returns flag's value; if the flag was repeated, the last one wins,
+// as in tmux.
+func (a *Args) Get(flag byte) (string, bool) {
+	if a == nil {
+		return "", false
+	}
+	v, ok := a.flags[flag]
+	if !ok {
+		return "", false
+	}
+	return v[len(v)-1], true
+}
+
+// Parse parses args (argv without the command name) against the spec.
+// Flags come first, may be grouped (-hv, -t3), and end at "--" or the
+// first word that doesn't start with '-'.
+func (s *Spec) Parse(args []string) (*Args, error) {
+	a := &Args{flags: map[byte][]string{}}
+	i := 0
+	for ; i < len(args); i++ {
+		w := args[i]
+		if w == "--" {
+			i++
+			break
+		}
+		if len(w) < 2 || w[0] != '-' {
+			break
+		}
+		for j, ch := range w[1:] {
+			ok, value := s.flag(ch)
+			if !ok {
+				return nil, s.errorf("unknown flag -%c", ch)
+			}
+			if !value {
+				a.flags[byte(ch)] = append(a.flags[byte(ch)], "")
+				continue
+			}
+			v := w[2+j:]
+			if v == "" {
+				if i+1 >= len(args) {
+					return nil, s.errorf("-%c expects an argument", ch)
+				}
+				i++
+				v = args[i]
+			}
+			a.flags[byte(ch)] = append(a.flags[byte(ch)], v)
+			break
+		}
+	}
+	a.Positional = args[i:]
+	if n := len(a.Positional); n < s.MinArgs {
+		return nil, s.errorf("too few arguments (need at least %d)", s.MinArgs)
+	} else if s.MaxArgs >= 0 && n > s.MaxArgs {
+		return nil, s.errorf("too many arguments (need at most %d)", s.MaxArgs)
+	}
+	return a, nil
+}
+
+// errorf returns an error in tmux's form, followed by the usage.
+func (s *Spec) errorf(format string, args ...any) error {
+	return fmt.Errorf("command %s: %s (usage: %s)", s.Name, fmt.Sprintf(format, args...), s.UsageLine())
+}

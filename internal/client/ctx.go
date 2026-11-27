@@ -1,0 +1,117 @@
+package client
+
+import (
+	uv "github.com/charmbracelet/ultraviolet"
+
+	"github.com/RESPRiT/trex/internal/command"
+	"github.com/RESPRiT/trex/internal/rex"
+)
+
+// Source is what ran a command.
+type Source int
+
+const (
+	SrcKey Source = iota
+	SrcPrompt
+	SrcConfig
+)
+
+// Ctx is what a command runs with, like tmux's cmdq item: the client, what
+// ran the command, and the list it is in.
+type Ctx struct {
+	c     *Client
+	Src   Source
+	Key   string   // the canonical name of the binding's key, "" if none
+	Event uv.Event // the event that ran it as received, nil if none
+
+	run   *listRun    // the list running now, nil between lists
+	onErr func(error) // reports an error from a resumed list
+}
+
+// listRun is one running command list. Each runList has its own, so a
+// command can run another list on the same Ctx, or a list can run while an
+// earlier one on the Ctx is suspended, without mixing up their remainders.
+type listRun struct {
+	rest   command.List
+	resume func() // set once the list's current command suspends
+}
+
+// newCtx returns a Ctx for src that reports errors from resumed lists in
+// the status line.
+func (c *Client) newCtx(src Source) *Ctx {
+	return &Ctx{c: c, Src: src, onErr: func(err error) { c.flash(err.Error()) }}
+}
+
+// Pane returns the block -t names, or the focused block ("" if none) when
+// there is no -t.
+func (x *Ctx) Pane(a *command.Args) (string, error) {
+	if t, ok := a.Get('t'); ok {
+		return findPane(x.c.view, t)
+	}
+	return x.c.focused(), nil
+}
+
+// Window returns the window -t names, or the active window (nil if none)
+// when there is no -t.
+func (x *Ctx) Window(a *command.Args) (*rex.Window, error) {
+	if t, ok := a.Get('t'); ok {
+		return findWindow(x.c.view, t)
+	}
+	return x.c.activeWindow(), nil
+}
+
+// Suspend makes the rest of the running list wait, for a command that
+// needs a reply or the user first. resume runs the rest on the loop; it
+// may be called from any goroutine, and only its first call counts. The
+// rest is dropped if the client is quitting or the session state was
+// replaced. Calling Suspend again in the same command returns the same
+// resume; outside a list it returns a resume that does nothing.
+func (x *Ctx) Suspend() (resume func()) {
+	r := x.run
+	if r == nil {
+		return func() {}
+	}
+	if r.resume != nil {
+		return r.resume
+	}
+	c, sess := x.c, x.c.sessionState
+	done := false // loop only
+	r.resume = func() {
+		c.post(func() {
+			if done {
+				return
+			}
+			done = true
+			if c.quit != nil || c.sessionState != sess {
+				return
+			}
+			if err := c.runList(x, r.rest); err != nil && x.onErr != nil {
+				x.onErr(err)
+			}
+		})
+	}
+	return r.resume
+}
+
+// runList runs l in order. It stops at the first error, which it returns
+// for the caller to report, when the client is quitting, or when a command
+// suspends, keeping the rest for resume.
+func (c *Client) runList(x *Ctx, l command.List) error {
+	r := &listRun{}
+	outer := x.run
+	x.run = r
+	defer func() { x.run = outer }()
+	for i, cmd := range l {
+		if c.quit != nil {
+			return nil
+		}
+		if err := commands.Exec(x, cmd); err != nil {
+			return err
+		}
+		if r.resume != nil {
+			r.rest = l[i+1:]
+			return nil
+		}
+	}
+	return nil
+}

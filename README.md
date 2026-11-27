@@ -52,8 +52,10 @@ them, like tmux's `window-size latest`.
 | `internal/pane` | `input.c`, `screen.c`, `grid.c` | Restores the stream's Ghostty snapshot, then feeds VT output to libghostty and applies Rex's in-band messages |
 | `internal/layout` | `layout.c` (read side) | Turns Rex's fractional split tree into cell rectangles with one-cell borders |
 | `internal/render` | `screen-redraw.c`, `tty.c` | Composites panes, borders, and status into a frame; writes only changed cells, inside synchronized output |
-| `internal/keys` | `tty-keys.c` | Turns terminal input into Rex key events (W3C key codes, US layout) |
-| `internal/client` | `server-client.c` | The single-owner event loop |
+| `internal/keys` | `tty-keys.c`, `key-string.c` | Turns terminal input into Rex key events (W3C key codes, US layout), and names and parses keys in tmux's spelling |
+| `internal/command` | `cmd-parse.y`, `arguments.c`, `cmd.c`, `key-bindings.c` | Parses tmux command syntax and flags, looks up commands by name, alias, or prefix, and holds the key tables |
+| `internal/status` | `status.c` | Draws the status line from a model of the session and its windows |
+| `internal/client` | `server-client.c`, `cmd-queue.c`, `cmd-find.c`, `cmd-*.c` | The single-owner event loop, with posted callbacks, timers, and requests; trex's commands (`commands_*.go`), their targets, and default bindings; the client overlay and per-pane modes |
 
 The protocol is documented by the server itself: fetch
 `http://localhost/llms.txt` over its unix socket.

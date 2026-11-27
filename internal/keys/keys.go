@@ -143,7 +143,3 @@ func Translate(k uv.Key, action string) (ev Event, ok bool) {
 	ev.Text = text
 	return ev, true
 }
-
-// String renders a key as a short name like "ctrl+b", for matching trex's
-// own bindings.
-func String(k uv.Key) string { return k.String() }

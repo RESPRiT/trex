@@ -1,0 +1,99 @@
+package client
+
+import (
+	"errors"
+
+	"github.com/RESPRiT/trex/internal/command"
+)
+
+func init() {
+	commands.Register(command.Spec{Name: "split-window", Alias: "splitw", Flags: "hv", Usage: "[-hv]"}, cmdSplitWindow)
+	commands.Register(command.Spec{Name: "select-pane", Alias: "selectp", Flags: "DLRUt:", Usage: "[-DLRU] [-t target-pane]"}, cmdSelectPane)
+	commands.Register(command.Spec{Name: "resize-pane", Alias: "resizep", Flags: "Z", Usage: "[-Z]"}, cmdResizePane)
+	commands.Register(command.Spec{Name: "kill-pane", Alias: "killp"}, cmdKillPane)
+
+	bindDefault("prefix", "%", "split-window -h", "Split window horizontally")
+	bindDefault("prefix", `"`, "split-window -v", "Split window vertically")
+	bindDefault("prefix", "o", "select-pane -t :.+", "Select the next pane")
+	bindDefault("prefix", "Up", "select-pane -U", "Select the pane above the active pane")
+	bindDefault("prefix", "Down", "select-pane -D", "Select the pane below the active pane")
+	bindDefault("prefix", "Left", "select-pane -L", "Select the pane to the left of the active pane")
+	bindDefault("prefix", "Right", "select-pane -R", "Select the pane to the right of the active pane")
+	bindDefault("prefix", "z", "resize-pane -Z", "Zoom the active pane")
+	bindDefault("prefix", "x", "kill-pane", "Kill the active pane")
+}
+
+// cmdSplitWindow splits the focused pane. As in tmux, -h puts the new pane
+// to the right (Rex's "horizontal") and the default is below.
+func cmdSplitWindow(x *Ctx, a *command.Args) error {
+	block, err := x.Pane(a)
+	if err != nil || block == "" {
+		return err
+	}
+	dir := "vertical"
+	if a.Has('h') {
+		dir = "horizontal"
+	}
+	x.c.call.Go("session.new_split", map[string]any{
+		"session_id": x.c.session, "anchor_id": block, "direction": dir, "side": "after", "layout": shellLayout(), "focus": true,
+	})
+	return nil
+}
+
+var paneDirections = []struct {
+	flag byte
+	dir  string
+}{{'U', "up"}, {'D', "down"}, {'L', "left"}, {'R', "right"}}
+
+// cmdSelectPane moves focus in a direction, or to the next pane with
+// -t :.+, a relative move Rex does itself.
+func cmdSelectPane(x *Ctx, a *command.Args) error {
+	dir := ""
+	n := 0
+	for _, d := range paneDirections {
+		if a.Has(d.flag) {
+			dir = d.dir
+			n++
+		}
+	}
+	t, hasT := a.Get('t')
+	if hasT {
+		n++
+	}
+	switch {
+	case n > 1:
+		return errors.New("select-pane: only one of -U, -D, -L, -R, or -t")
+	case dir != "":
+		x.c.call.Go("session.focus_direction", map[string]any{"session_id": x.c.session, "direction": dir, "wrap": true})
+	case t == ":.+":
+		x.c.call.Go("session.focus_next_pane", map[string]any{"session_id": x.c.session})
+	case hasT:
+		// No other target resolves yet; when one does, focus it here.
+		_, err := x.Pane(a)
+		return err
+	}
+	return nil
+}
+
+// cmdResizePane only zooms so far; without -Z it does nothing.
+func cmdResizePane(x *Ctx, a *command.Args) error {
+	if !a.Has('Z') {
+		return nil
+	}
+	block, err := x.Pane(a)
+	win := x.c.activeWindow()
+	if err != nil || block == "" || win == nil {
+		return err
+	}
+	x.c.call.Go("session.zoom_block", map[string]any{"session_id": x.c.session, "block_id": block, "zoom": win.TiledZoomedBlockID == ""})
+	return nil
+}
+
+func cmdKillPane(x *Ctx, a *command.Args) error {
+	block, err := x.Pane(a)
+	if err != nil || block == "" {
+		return err
+	}
+	x.c.call.Go("block.close", map[string]any{"session_id": x.c.session, "block_id": block, "undoable": true})
+	return nil
+}

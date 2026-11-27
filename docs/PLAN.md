@@ -52,9 +52,11 @@ Split it before any parallel work starts:
   `:` prompt (#21), and the config file (#26) all run commands through it.
 - **Key tables:** root and prefix tables that bind keys to commands. The
   current prefix bindings move here.
-- **Modes:** an interface for overlays that take input and draw over panes:
-  copy mode, prompt, help, display-panes. The loop sends input to the top mode
-  first.
+- **Modes:** one client overlay at a time (prompt, help, display-panes) that
+  sees input before the key tables and draws over everything; and pane modes
+  (copy mode), kept per block, that select a key table while their block is
+  focused and draw in place of the pane. A pending prefix table takes the next
+  key first, even over an overlay.
 - **Status line:** its own module.
 - **Behaviour:** no changes. Smoke-test that the PoC still works.
 

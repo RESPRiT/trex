@@ -10,17 +10,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"os/signal"
-	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"golang.org/x/term"
 
+	"github.com/RESPRiT/trex/internal/command"
 	"github.com/RESPRiT/trex/internal/keys"
 	"github.com/RESPRiT/trex/internal/layout"
 	"github.com/RESPRiT/trex/internal/pane"
@@ -55,60 +55,117 @@ type chunk struct {
 
 type size struct{ w, h int }
 
-// Client is an attached client.
-type Client struct {
-	opts    Options
-	conn    *rex.Conn
+// sessionState is the attached session as trex mirrors it. Client embeds
+// it by pointer so its fields read as the client's; replacing it (to
+// switch sessions) makes pending requests and suspended commands stale.
+type sessionState struct {
 	session string
 	view    *rex.View
-
-	in  *os.File
-	out *os.File
-	r   *render.Renderer
-	pd  *render.PaneDrawer
-
-	w, h    int
 	lay     *layout.Result
 	panes   map[string]*paneState
 	opening map[string]bool
 	sizes   map[string]size // sizes trex has requested
 	claimed map[string]bool // blocks trex has claimed
+	// paneModes are by block ID, apart from paneState, so a mode outlives
+	// its block's stream being replaced.
+	paneModes map[string]PaneMode
+}
 
-	prefix   bool
+func newSessionState(session string, view *rex.View) *sessionState {
+	return &sessionState{
+		session:   session,
+		view:      view,
+		panes:     map[string]*paneState{},
+		opening:   map[string]bool{},
+		sizes:     map[string]size{},
+		claimed:   map[string]bool{},
+		paneModes: map[string]PaneMode{},
+	}
+}
+
+// screen is the outer terminal as the loop draws to it.
+type screen interface {
+	Draw(f *render.Frame) error
+	Invalidate()
+}
+
+// Client is an attached client.
+type Client struct {
+	*sessionState
+
+	opts Options
+	// conn is used only by Attach, run's Events and AsyncErrs arms,
+	// setConn, and open; everything else goes through call and clientID.
+	conn     *rex.Conn
+	call     caller
+	clientID string
+
+	in  *os.File
+	out *os.File
+	r   screen
+	pd  *render.PaneDrawer
+
+	w, h int
+
+	prefix     uv.Key // parsed from Options.Prefix
+	prefixName string // keys.Name(prefix)
+	tables     *command.Tables
+	table      string // the key table for the next key: "root", or "prefix" after the prefix
+	overlay    Overlay
+
 	message  string
 	msgUntil time.Time
+	msgTimer *timer
 	dirty    bool
 	quit     error
+
+	postMu sync.Mutex
+	posted []func()
+	wake   chan struct{}
 
 	openedCh chan opened
 	chunkCh  chan chunk
 	inputCh  chan uv.Event
-	viewCh   chan *rex.View
 }
 
 var errDetached = errors.New("detached")
 
-// Attach attaches to session over conn and runs until detach. It takes over
-// the terminal on in/out.
-func Attach(conn *rex.Conn, session string, in, out *os.File, opts Options) error {
+// newClient returns a client with no session, connection, or terminal.
+func newClient(opts Options) (*Client, error) {
 	if opts.Prefix == "" {
 		opts.Prefix = "ctrl+b"
 	}
-	c := &Client{
-		opts:     opts,
-		conn:     conn,
-		session:  session,
-		in:       in,
-		out:      out,
-		panes:    map[string]*paneState{},
-		opening:  map[string]bool{},
-		sizes:    map[string]size{},
-		claimed:  map[string]bool{},
-		openedCh: make(chan opened, 16),
-		chunkCh:  make(chan chunk, 256),
-		inputCh:  make(chan uv.Event, 256),
-		viewCh:   make(chan *rex.View, 4),
+	prefix, err := keys.Parse(opts.Prefix)
+	if err != nil {
+		return nil, fmt.Errorf("prefix: %w", err)
 	}
+	tables, err := defaultTables(opts.Prefix)
+	if err != nil {
+		return nil, err
+	}
+	c := &Client{
+		opts:       opts,
+		prefix:     prefix,
+		prefixName: keys.Name(prefix),
+		tables:     tables,
+		table:      "root",
+		wake:       make(chan struct{}, 1),
+		openedCh:   make(chan opened, 16),
+		chunkCh:    make(chan chunk, 256),
+		inputCh:    make(chan uv.Event, 256),
+	}
+	c.setConn(nil)
+	return c, nil
+}
+
+// Attach attaches to session over conn and runs until detach. It takes over
+// the terminal on in/out.
+func Attach(conn *rex.Conn, session string, in, out *os.File, opts Options) error {
+	c, err := newClient(opts)
+	if err != nil {
+		return err
+	}
+	c.in, c.out = in, out
 
 	var att struct {
 		ClientID string   `json:"client_id"`
@@ -122,7 +179,8 @@ func Attach(conn *rex.Conn, session string, in, out *os.File, opts Options) erro
 	if conn.ClientID == "" {
 		conn.ClientID = att.ClientID
 	}
-	c.view = &att.View
+	c.setConn(conn)
+	c.setSession(newSessionState(session, &att.View))
 
 	pd, err := render.NewPaneDrawer()
 	if err != nil {
@@ -137,12 +195,13 @@ func Attach(conn *rex.Conn, session string, in, out *os.File, opts Options) erro
 	}
 	defer term.Restore(int(in.Fd()), state)
 
-	c.r = render.New(out)
-	c.r.Truecolor = opts.Truecolor
-	if err := c.r.Enter(); err != nil {
+	r := render.New(out)
+	r.Truecolor = opts.Truecolor
+	if err := r.Enter(); err != nil {
 		return err
 	}
-	defer c.r.Leave()
+	defer r.Leave()
+	c.r = r
 
 	err = c.run()
 	c.cleanup()
@@ -152,8 +211,45 @@ func Attach(conn *rex.Conn, session string, in, out *os.File, opts Options) erro
 	return err
 }
 
+// cleanup closes the overlay and everything the session holds, once,
+// whichever way the loop ended.
 func (c *Client) cleanup() {
-	for _, ps := range c.panes {
+	c.clearOverlay(c.overlay)
+	if c.sessionState != nil {
+		closeSession(c.sessionState)
+	}
+}
+
+// setSession installs s, closing the state it replaces: its pane modes,
+// streams, and panes.
+func (c *Client) setSession(s *sessionState) {
+	old := c.sessionState
+	if s == old {
+		return
+	}
+	c.sessionState = s
+	c.dirty = true
+	if old != nil {
+		closeSession(old)
+	}
+}
+
+// closeSession closes s's pane modes, streams, and panes, removing each as
+// it goes so nothing is closed twice. It collects the modes first so a
+// Close that changes the map can't upset the walk.
+func closeSession(s *sessionState) {
+	var blocks []string
+	for block := range s.paneModes {
+		blocks = append(blocks, block)
+	}
+	for _, block := range blocks {
+		if m := s.paneModes[block]; m != nil {
+			delete(s.paneModes, block)
+			m.Close()
+		}
+	}
+	for id, ps := range s.panes {
+		delete(s.panes, id)
 		if ps.stream != nil {
 			ps.stream.Close()
 		}
@@ -187,11 +283,8 @@ func (c *Client) run() error {
 				return fmt.Errorf("lost connection to the Rex server: %v", c.conn.Err())
 			}
 			c.handleEvent(ev)
-		case v := <-c.viewCh:
-			if v.Revision >= c.view.Revision {
-				c.view = v
-				c.applyView()
-			}
+		case <-c.wake:
+			c.runPosted()
 		case o := <-c.openedCh:
 			c.handleOpened(o)
 		case ch := <-c.chunkCh:
@@ -215,16 +308,13 @@ func (c *Client) run() error {
 	return c.quit
 }
 
+// flash shows msg in the status line for three seconds.
 func (c *Client) flash(msg string) {
 	c.message = msg
 	c.msgUntil = time.Now().Add(3 * time.Second)
 	c.dirty = true
-	time.AfterFunc(3100*time.Millisecond, func() {
-		select {
-		case c.inputCh <- nil: // wake the loop to clear the message
-		default:
-		}
-	})
+	c.msgTimer.Stop()
+	c.msgTimer = c.after(3100*time.Millisecond, func() { c.dirty = true })
 }
 
 func (c *Client) resize() {
@@ -257,16 +347,16 @@ func (c *Client) handleEvent(ev rex.Event) {
 }
 
 func (c *Client) fetchView() {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		var v rex.View
-		if err := c.conn.Call(ctx, "session.view", map[string]any{"session_id": c.session}, &v); err != nil {
+	request(c, "session.view", map[string]any{"session_id": c.session}, func(v rex.View, err error) {
+		if err != nil {
 			log.Printf("session.view: %v", err)
 			return
 		}
-		c.viewCh <- &v
-	}()
+		if v.Revision >= c.view.Revision {
+			c.view = &v
+			c.applyView()
+		}
+	})
 }
 
 func (c *Client) activeWindow() *rex.Window {
@@ -277,6 +367,7 @@ func (c *Client) activeWindow() *rex.Window {
 // and claims and sizes them.
 func (c *Client) applyView() {
 	c.dirty = true
+	c.closeGoneModes()
 	win := c.activeWindow()
 	if win == nil {
 		c.lay = nil
@@ -296,12 +387,12 @@ func (c *Client) applyView() {
 		if _, ok := c.panes[id]; !ok && !c.opening[id] {
 			c.open(id)
 		}
-		if !c.claimed[id] && owners[id] != c.conn.ClientID {
+		if !c.claimed[id] && owners[id] != c.clientID {
 			claim = append(claim, id)
 		}
 	}
 	if len(claim) > 0 {
-		c.conn.Go("session.own_block", map[string]any{"session_id": c.session, "block_ids": claim, "mode": "take"})
+		c.call.Go("session.own_block", map[string]any{"session_id": c.session, "block_ids": claim, "mode": "take"})
 		for _, id := range claim {
 			c.claimed[id] = true
 			delete(c.sizes, id) // send the size again now that we own it
@@ -313,7 +404,7 @@ func (c *Client) applyView() {
 			continue
 		}
 		c.sizes[lp.BlockID] = want
-		c.conn.Go("com.superlogical.terminal.resize", map[string]any{
+		c.call.Go("com.superlogical.terminal.resize", map[string]any{
 			"session_id": c.session,
 			"block_id":   lp.BlockID,
 			"args":       map[string]any{"columns": want.w, "rows": want.h},
@@ -331,7 +422,7 @@ func (c *Client) reclaim() {
 	}
 	for _, l := range win.Layers {
 		for _, b := range l.Blocks {
-			if b.Owner != "" && b.Owner != c.conn.ClientID && c.claimed[b.BlockID] {
+			if b.Owner != "" && b.Owner != c.clientID && c.claimed[b.BlockID] {
 				delete(c.claimed, b.BlockID)
 			}
 		}
@@ -394,253 +485,4 @@ func (c *Client) handleChunk(ch chunk) {
 		ps.err = err
 	}
 	c.dirty = true
-}
-
-// ---- drawing ----
-
-var (
-	styleBorder       = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 8}}
-	styleBorderActive = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 2}}
-	styleStatus       = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 0}, Bg: render.Color{Kind: render.ColorPalette, V: 2}}
-	styleStatusActive = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 0}, Bg: render.Color{Kind: render.ColorPalette, V: 2}, Attrs: render.AttrBold}
-	styleMessage      = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 0}, Bg: render.Color{Kind: render.ColorPalette, V: 3}}
-	styleDim          = render.Style{Attrs: render.AttrFaint}
-)
-
-func (c *Client) draw() error {
-	f := render.NewFrame(c.w, c.h)
-	win := c.activeWindow()
-	var cursor render.Cursor
-	if win != nil && c.lay != nil {
-		var focusRect *layout.Rect
-		for i := range c.lay.Panes {
-			lp := &c.lay.Panes[i]
-			focused := lp.BlockID == win.FocusedBlockID
-			if focused {
-				focusRect = &lp.Rect
-			}
-			r := lp.Rect
-			ps := c.panes[lp.BlockID]
-			switch {
-			case ps == nil || (ps.p == nil && ps.err == nil) || (ps.p != nil && !ps.p.Ready()):
-				f.Text(r.X, r.Y, "connecting…", styleDim)
-			case ps.err != nil:
-				f.Text(r.X, r.Y, "error: "+ps.err.Error(), styleDim)
-			default:
-				if err := ps.p.Render.Update(ps.p.Term); err != nil {
-					return err
-				}
-				cur, err := c.pd.Draw(f, ps.p.Render, r.X, r.Y, r.W, r.H, focused)
-				if err != nil {
-					return err
-				}
-				if focused {
-					cursor = cur
-				}
-			}
-		}
-		a := c.lay.Area
-		for y := a.Y; y < a.Y+a.H; y++ {
-			for x := a.X; x < a.X+a.W; x++ {
-				if !c.lay.IsBorder(x, y) {
-					continue
-				}
-				st := styleBorder
-				if focusRect != nil && len(c.lay.Panes) > 1 && layout.Adjacent(*focusRect, x, y) {
-					st = styleBorderActive
-				}
-				f.Set(x, y, render.Cell{Text: string(c.lay.BorderRune(x, y)), Width: 1, Style: st})
-			}
-		}
-	}
-	c.drawStatus(f)
-	if c.prefix {
-		cursor.Visible = false
-	}
-	f.Cursor = cursor
-	return c.r.Draw(f)
-}
-
-func (c *Client) drawStatus(f *render.Frame) {
-	y := c.h - 1
-	f.Fill(0, y, c.w, 1, render.Cell{Text: " ", Width: 1, Style: styleStatus})
-	x := f.Text(0, y, "["+c.view.Label+"] ", styleStatus)
-	for i, w := range c.view.Windows {
-		label := w.Label
-		if label == "" {
-			label = windowName(&w)
-		}
-		s := strconv.Itoa(i) + ":" + label
-		st := styleStatus
-		if w.WindowID == c.view.ActiveWindowID {
-			s += "*"
-			st = styleStatusActive
-		}
-		x = f.Text(x, y, s+" ", st)
-	}
-	right := ""
-	st := styleStatus
-	if c.message != "" && time.Now().Before(c.msgUntil) {
-		right, st = " "+c.message+" ", styleMessage
-	} else if c.prefix {
-		right = " " + c.opts.Prefix + " "
-		st = styleMessage
-	}
-	if right != "" {
-		f.Text(max(c.w-len([]rune(right)), x), y, right, st)
-	}
-}
-
-func windowName(w *rex.Window) string {
-	for _, l := range w.Layers {
-		for _, b := range l.Blocks {
-			if b.BlockID == w.FocusedBlockID && b.Label != "" {
-				return b.Label
-			}
-		}
-	}
-	return "window"
-}
-
-// ---- input ----
-
-func (c *Client) readInput() {
-	var dec uv.EventDecoder
-	buf := make([]byte, 4096)
-	var pending []byte
-	for {
-		n, err := c.in.Read(buf)
-		if err != nil {
-			if err != io.EOF {
-				log.Printf("stdin: %v", err)
-			}
-			c.inputCh <- uv.KeyPressEvent{Code: -1}
-			return
-		}
-		pending = append(pending, buf[:n]...)
-		for len(pending) > 0 {
-			k, ev := dec.Decode(pending)
-			if k == 0 {
-				break
-			}
-			pending = pending[k:]
-			if multi, ok := ev.(uv.MultiEvent); ok {
-				for _, e := range multi {
-					c.inputCh <- e
-				}
-			} else if ev != nil {
-				c.inputCh <- ev
-			}
-		}
-		pending = nil
-	}
-}
-
-func (c *Client) handleInput(ev uv.Event) {
-	if ev == nil {
-		c.dirty = true // timer wake-up, e.g. to clear a message
-		return
-	}
-	switch e := ev.(type) {
-	case uv.KeyPressEvent:
-		if e.Code == -1 {
-			c.quit = errDetached
-			return
-		}
-		c.handleKey(uv.Key(e))
-	case uv.PasteEvent:
-		if win := c.activeWindow(); win != nil && win.FocusedBlockID != "" {
-			c.conn.Go("block.event", map[string]any{
-				"session_id": c.session,
-				"block_id":   win.FocusedBlockID,
-				"event":      map[string]any{"type": "paste", "payload": map[string]string{"text": e.Content}},
-			})
-		}
-	}
-}
-
-func (c *Client) handleKey(k uv.Key) {
-	name := k.String()
-	if c.prefix {
-		c.prefix = false
-		c.dirty = true
-		if name == c.opts.Prefix {
-			c.sendKey(k) // prefix twice sends it through
-			return
-		}
-		c.command(k)
-		return
-	}
-	if name == c.opts.Prefix {
-		c.prefix = true
-		c.dirty = true
-		return
-	}
-	c.reclaim()
-	c.sendKey(k)
-}
-
-func (c *Client) sendKey(k uv.Key) {
-	ev, ok := keys.Translate(k, "press")
-	if !ok {
-		log.Printf("untranslatable key %q", k.String())
-		return
-	}
-	c.conn.Go("client.key", map[string]any{"session_id": c.session, "key": ev})
-}
-
-// command runs a prefix command, with tmux's default keys.
-func (c *Client) command(k uv.Key) {
-	win := c.activeWindow()
-	focused := ""
-	if win != nil {
-		focused = win.FocusedBlockID
-	}
-	shell := map[string]any{"block": map[string]any{"flavor": "com.superlogical.terminal.shell"}}
-	sid := c.session
-	switch name := k.String(); name {
-	case "d":
-		c.quit = errDetached
-	case "c":
-		c.conn.Go("session.new_window", map[string]any{"session_id": sid, "layout": shell})
-	case "n":
-		c.conn.Go("session.focus_next_window", map[string]any{"session_id": sid})
-	case "p":
-		c.conn.Go("session.focus_previous_window", map[string]any{"session_id": sid})
-	case "o":
-		c.conn.Go("session.focus_next_pane", map[string]any{"session_id": sid})
-	case "%", "\"":
-		if focused == "" {
-			return
-		}
-		dir := "horizontal"
-		if name == "\"" {
-			dir = "vertical"
-		}
-		c.conn.Go("session.new_split", map[string]any{
-			"session_id": sid, "anchor_id": focused, "direction": dir, "side": "after", "layout": shell, "focus": true,
-		})
-	case "up", "down", "left", "right":
-		c.conn.Go("session.focus_direction", map[string]any{"session_id": sid, "direction": name, "wrap": true})
-	case "z":
-		if focused != "" {
-			c.conn.Go("session.zoom_block", map[string]any{"session_id": sid, "block_id": focused, "zoom": win.TiledZoomedBlockID == ""})
-		}
-	case "x":
-		if focused != "" {
-			c.conn.Go("block.close", map[string]any{"session_id": sid, "block_id": focused, "undoable": true})
-		}
-	case "r":
-		c.r.Invalidate()
-		c.dirty = true
-	default:
-		if len(name) == 1 && name[0] >= '0' && name[0] <= '9' {
-			i := int(name[0] - '0')
-			if i < len(c.view.Windows) {
-				c.conn.Go("session.focus_window", map[string]any{"session_id": sid, "window_id": c.view.Windows[i].WindowID})
-			}
-			return
-		}
-		c.flash("unknown command: " + name)
-	}
 }

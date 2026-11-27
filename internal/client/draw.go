@@ -1,0 +1,142 @@
+package client
+
+import (
+	"time"
+
+	"github.com/RESPRiT/trex/internal/layout"
+	"github.com/RESPRiT/trex/internal/pane"
+	"github.com/RESPRiT/trex/internal/render"
+	"github.com/RESPRiT/trex/internal/rex"
+	"github.com/RESPRiT/trex/internal/status"
+)
+
+var (
+	styleBorder       = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 8}}
+	styleBorderActive = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 2}}
+	styleDim          = render.Style{Attrs: render.AttrFaint}
+)
+
+func (c *Client) draw() error {
+	f, err := c.frame()
+	if err != nil {
+		return err
+	}
+	return c.r.Draw(f)
+}
+
+// frame composites panes (or their modes), borders, the status line, and
+// the overlay, in that order.
+func (c *Client) frame() (*render.Frame, error) {
+	f := render.NewFrame(c.w, c.h)
+	win := c.activeWindow()
+	var cursor render.Cursor
+	if win != nil && c.lay != nil {
+		var focusRect *layout.Rect
+		for i := range c.lay.Panes {
+			lp := &c.lay.Panes[i]
+			focused := lp.BlockID == win.FocusedBlockID
+			if focused {
+				focusRect = &lp.Rect
+			}
+			r := lp.Rect
+			ps := c.panes[lp.BlockID]
+			if m := c.paneModes[lp.BlockID]; m != nil {
+				d := PaneDraw{F: f, Block: lp.BlockID, Rect: r, Pane: c.pane(lp.BlockID), PD: c.pd, Focused: focused}
+				cur, err := m.Draw(d)
+				if err != nil {
+					return nil, err
+				}
+				if focused {
+					cursor = cur
+				}
+				continue
+			}
+			switch {
+			case ps == nil || (ps.p == nil && ps.err == nil) || (ps.p != nil && !ready(ps)):
+				f.Text(r.X, r.Y, "connecting…", styleDim)
+			case ps.err != nil:
+				f.Text(r.X, r.Y, "error: "+ps.err.Error(), styleDim)
+			default:
+				if err := ps.p.Render.Update(ps.p.Term); err != nil {
+					return nil, err
+				}
+				cur, err := c.pd.Draw(f, ps.p.Render, r.X, r.Y, r.W, r.H, focused)
+				if err != nil {
+					return nil, err
+				}
+				if focused {
+					cursor = cur
+				}
+			}
+		}
+		a := c.lay.Area
+		for y := a.Y; y < a.Y+a.H; y++ {
+			for x := a.X; x < a.X+a.W; x++ {
+				if !c.lay.IsBorder(x, y) {
+					continue
+				}
+				st := styleBorder
+				if focusRect != nil && len(c.lay.Panes) > 1 && layout.Adjacent(*focusRect, x, y) {
+					st = styleBorderActive
+				}
+				f.Set(x, y, render.Cell{Text: string(c.lay.BorderRune(x, y)), Width: 1, Style: st})
+			}
+		}
+	}
+	status.Draw(f, c.h-1, c.statusModel())
+	f.Cursor = cursor
+	if o := c.overlay; o != nil {
+		if err := o.Draw(c, f); err != nil {
+			return nil, err
+		}
+	}
+	// A pending key table hides the cursor, even over an overlay that let
+	// the prefix through: the next key goes to trex.
+	if c.table != "root" {
+		f.Cursor.Visible = false
+	}
+	return f, nil
+}
+
+// ready reports whether ps has a pane that can be drawn: its snapshot is
+// decoded.
+func ready(ps *paneState) bool {
+	return ps != nil && ps.p != nil && ps.p.Ready()
+}
+
+// pane returns block's mirror, or nil unless it is ready to draw.
+func (c *Client) pane(block string) *pane.Pane {
+	if ps := c.panes[block]; ready(ps) {
+		return ps.p
+	}
+	return nil
+}
+
+func (c *Client) statusModel() status.Model {
+	m := status.Model{Session: c.view.Label}
+	for _, w := range c.view.Windows {
+		label := w.Label
+		if label == "" {
+			label = windowName(&w)
+		}
+		m.Windows = append(m.Windows, status.Window{Label: label, Active: w.WindowID == c.view.ActiveWindowID})
+	}
+	if c.message != "" && time.Now().Before(c.msgUntil) {
+		m.Message = c.message
+	}
+	if c.table != "root" {
+		m.Indicators = []string{c.opts.Prefix}
+	}
+	return m
+}
+
+func windowName(w *rex.Window) string {
+	for _, l := range w.Layers {
+		for _, b := range l.Blocks {
+			if b.BlockID == w.FocusedBlockID && b.Label != "" {
+				return b.Label
+			}
+		}
+	}
+	return "window"
+}

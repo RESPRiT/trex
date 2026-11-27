@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/RESPRiT/trex/internal/client"
+	"github.com/RESPRiT/trex/internal/keys"
 	"github.com/RESPRiT/trex/internal/rex"
 )
 
@@ -38,6 +39,12 @@ func main() {
 	truecolor := flag.Bool("truecolor", detectTruecolor(), "use 24-bit color")
 	flag.Usage = usage
 	flag.Parse()
+	// Before any server call, so a bad prefix creates no session.
+	if *prefix != "" {
+		if _, err := keys.Parse(*prefix); err != nil {
+			fatal(fmt.Errorf("prefix: %w", err))
+		}
+	}
 
 	if path := os.Getenv("TREX_LOG"); path != "" {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
