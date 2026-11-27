@@ -1,0 +1,429 @@
+---
+topic: tmux feature set for trex
+columns: [Status Quo, Proposed Change, Reasoning, Decision]
+---
+
+# tmux feature set for trex
+
+Which tmux features trex should adopt, after the proof of concept. Each case is
+a delta from the PoC as committed (35181f5). "Rex has" names the server method
+that makes it possible; without one, trex would need client-side work or a Rex
+feature request.
+
+## Reliability
+
+### #1 Reconnect after a dropped data stream
+
+**Status Quo:** If a pane's data WebSocket drops, that pane freezes; trex has no RESUME support.
+
+**Proposed Change:** Implement RESUME (`0x02` + reconnect token + byte count) within the server's grace period, falling back to a fresh `data.connect` and snapshot after it.
+
+**Reasoning:** The protocol already supports it, so a network blip or laptop sleep costs nothing visible.
+
+**Decision:** OK
+
+### #2 Survive a control connection loss
+
+**Status Quo:** A dropped control connection ends the attach with an error.
+
+**Proposed Change:** Retry the control connection with backoff while showing "reconnecting…" in the status line, then re-attach and reconcile the view.
+
+**Reasoning:** tmux clients die with the server, but Rex servers restart (upgrades); a waiting client is friendlier than a crash.
+
+**Decision:** OK
+
+### #3 Exit when the session is destroyed
+
+**Status Quo:** Untested; likely leaves an empty screen or errors.
+
+**Proposed Change:** On session destruction print `[exited]` and quit, like tmux when the last window closes.
+
+**Reasoning:** Matches tmux muscle memory, and avoids a zombie client.
+
+**Decision:** OK
+
+## Scrollback and copy mode
+
+### #4 Scroll back through a pane
+
+**Status Quo:** No scrollback view; only the visible screen is shown.
+
+**Proposed Change:** `prefix [` enters copy mode on the focused pane, scrolled with vi/emacs keys and PgUp/PgDn; history comes from the local libghostty mirror, seeded from the server with `terminal.format` if the snapshot lacks it.
+
+**Reasoning:** The most-used tmux feature after splits; without it trex isn't a daily driver.
+
+**Decision:** OK
+
+### #5 Search in copy mode
+
+**Status Quo:** None.
+
+**Proposed Change:** `/` and `?` search the scrollback with `n`/`N` to repeat, highlighting matches.
+
+**Reasoning:** Finding an error in long output is half of why people scroll back.
+
+**Decision:** OK
+
+### #6 Select and copy to the outer clipboard
+
+**Status Quo:** None; the outer terminal's own selection grabs border characters and other panes.
+
+**Proposed Change:** `v`/`V`/`ctrl+v` select in copy mode, `y`/Enter copies via OSC 52 to the outer terminal's clipboard (works over ssh).
+
+**Reasoning:** OSC 52 is how tmux users copy across ssh today.
+
+**Decision:** OK
+
+### #7 Paste buffers
+
+**Status Quo:** Pasting relies on the outer terminal's paste.
+
+**Proposed Change:** Keep a small buffer stack; `prefix ]` pastes the newest, `prefix =` picks one.
+
+**Reasoning:** Lets you copy from one pane and paste in another without the system clipboard; lower value if #6 works.
+
+**Decision:** Skip
+
+## Mouse
+
+### #8 Click to focus a pane or window
+
+**Status Quo:** Mouse reporting is off; clicks go to the outer terminal.
+
+**Proposed Change:** Enable SGR mouse; a click in a pane focuses it, and a click on a status-line window name switches to it.
+
+**Reasoning:** tmux `mouse on` is common; it's cheap once mouse input is decoded.
+
+**Decision:** OK
+
+### #9 Wheel scrolls into copy mode
+
+**Status Quo:** The wheel does nothing (alt screen).
+
+**Proposed Change:** Wheel-up on a pane not using mouse reporting enters copy mode and scrolls; at the bottom it exits.
+
+**Reasoning:** Matches tmux and what people expect after enabling mouse; depends on #4.
+
+**Decision:** OK
+
+### #10 Drag borders to resize
+
+**Status Quo:** None.
+
+**Proposed Change:** Dragging a border calls `session.resize_pane`.
+
+**Reasoning:** Rex has the method; the layout code already knows which split each border belongs to.
+
+**Decision:** OK
+
+### #11 Forward mouse events to programs
+
+**Status Quo:** Programs in panes that enable mouse reporting (vim, htop) get nothing.
+
+**Proposed Change:** When a pane's program has mouse mode on (`terminal.modes`), forward events translated to pane coordinates via `block.event`.
+
+**Reasoning:** Without it, enabling trex mouse support breaks mouse in vim; must ship with #8.
+
+**Decision:** OK
+
+## Pane and window commands
+
+### #12 Resize panes from the keyboard
+
+**Status Quo:** None.
+
+**Proposed Change:** `prefix ctrl+arrow` (1 cell) and `prefix alt+arrow` (5 cells) call `session.resize_pane`.
+
+**Reasoning:** tmux defaults; Rex has the method.
+
+**Decision:** OK
+
+### #13 Swap and rotate panes
+
+**Status Quo:** None.
+
+**Proposed Change:** `prefix {` / `prefix }` swap with the previous/next pane via `session.swap_blocks`.
+
+**Reasoning:** tmux defaults; Rex has the method.
+
+**Decision:** OK
+
+### #14 Break a pane into its own window
+
+**Status Quo:** None.
+
+**Proposed Change:** `prefix !` moves the focused pane to a new window (`session.move_block` or `detach_block` + new window).
+
+**Reasoning:** tmux default; Rex supports moving blocks.
+
+**Decision:** OK
+
+### #15 Join a pane from another window
+
+**Status Quo:** None.
+
+**Proposed Change:** `join-pane` from the command prompt (#21) using `session.move_block`.
+
+**Reasoning:** Less common than break; no default key in tmux either.
+
+**Decision:** OK
+
+### #16 Rename windows and sessions
+
+**Status Quo:** Windows show Rex's default "Window b8d4230e" labels; no rename.
+
+**Proposed Change:** `prefix ,` renames the window and `prefix $` the session, via `set_window_label` / `set_label`, prompting on the status line.
+
+**Reasoning:** tmux defaults, and the default labels are ugly enough that this matters.
+
+**Decision:** OK
+
+### #17 Automatic window names
+
+**Status Quo:** Windows without a label show the Rex default.
+
+**Proposed Change:** Unlabeled windows show the focused pane's foreground process or title (`terminal.process` / `terminal.title`), like tmux `automatic-rename`.
+
+**Reasoning:** Makes the status line useful without renaming everything.
+
+**Decision:** OK
+
+### #18 Last window and last pane
+
+**Status Quo:** None.
+
+**Proposed Change:** `prefix l` (last window) and `prefix ;` (last pane), tracked client-side.
+
+**Reasoning:** Heavily used tmux defaults; trivial to add.
+
+**Decision:** OK
+
+### #19 Move and reorder windows
+
+**Status Quo:** None.
+
+**Proposed Change:** `move-window`/`swap-window` from the command prompt via `session.move_window`.
+
+**Reasoning:** Occasional use; Rex has the method.
+
+**Decision:** OK
+
+### #20 Kill window and kill session
+
+**Status Quo:** Only `x` closes a pane.
+
+**Proposed Change:** `prefix &` closes the window (with confirmation) via `session.close_window`; `kill-session` from the prompt via `session.destroy`.
+
+**Reasoning:** tmux defaults; confirmation avoids losing work.
+
+**Decision:** OK
+
+## Prompts and pickers
+
+### #21 Command prompt
+
+**Status Quo:** None.
+
+**Proposed Change:** `prefix :` opens a status-line prompt accepting tmux command names (`split-window -h`, `rename-window foo`, `kill-pane`…), mapped to Rex calls.
+
+**Reasoning:** The backbone for less common commands and for a config file (#26) that runs commands.
+
+**Decision:** OK
+
+### #22 Session and window tree picker
+
+**Status Quo:** `trex attach NAME` only; no in-client switching.
+
+**Proposed Change:** `prefix s` / `prefix w` open a full-screen tree of sessions and windows with previews; Enter switches.
+
+**Reasoning:** tmux's choose-tree is how many people navigate; trex can preview from `terminal.format`.
+
+**Decision:** Skip
+
+### #23 Switch sessions without detaching
+
+**Status Quo:** Changing sessions means detach and re-attach.
+
+**Proposed Change:** `prefix (` / `prefix )` switch to the previous/next session in-place (re-attach, close old streams).
+
+**Reasoning:** tmux defaults; needed for #22 to work in-place anyway.
+
+**Decision:** OK
+
+### #24 Show Rex Lua prompts
+
+**Status Quo:** `rex.ui.pick` / input prompts from `init.lua` actions get no answer from trex.
+
+**Proposed Change:** Render `client_prompt_requested` as a status-line input or a picker overlay, and answer with `client.reply`.
+
+**Reasoning:** Rex-specific, but otherwise user Lua actions hang or fail when triggered from trex.
+
+**Decision:** OK
+
+### #25 Display panes
+
+**Status Quo:** None.
+
+**Proposed Change:** `prefix q` overlays a number on each pane; typing it focuses that pane.
+
+**Reasoning:** tmux default; useful with many panes.
+
+**Decision:** OK
+
+## Configuration and bindings
+
+### #26 Config file
+
+**Status Quo:** Only `-prefix` and `-truecolor` flags.
+
+**Proposed Change:** `~/.config/trex/trex.conf` read at startup, in tmux's syntax for a supported subset (`set -g prefix`, `bind`, `unbind`, `set -g status-*`).
+
+**Reasoning:** Lets a tmux user carry their key habits over; follows from the bindings question (open ask 12).
+
+**Decision:** OK -- read tmux.conf, then trex.conf on top; skip+log unsupported lines; -f FILE flag
+
+### #27 Respect Rex keybindings
+
+**Status Quo:** All non-prefix keys go to `client.key`, so `init.lua` bindings fire; trex ignores `client.keymap`.
+
+**Proposed Change:** Read `client.keymap` so trex can list Rex bindings in help (#29) and warn when a trex binding shadows one.
+
+**Reasoning:** Keeps trex honest about two binding layers instead of silently competing.
+
+**Decision:** OK -- list Rex bindings in help, log shadowing; keybind handling may change later
+
+### #28 Copy-mode and status-line options
+
+**Status Quo:** Fixed status line format.
+
+**Proposed Change:** Support `status-left`, `status-right`, `window-status-format` with a small subset of tmux `#{}` formats, plus `mode-keys vi|emacs`.
+
+**Reasoning:** Customizing the status line is a top tmux config habit; a subset covers most configs.
+
+**Decision:** Skip
+
+### #29 Key help
+
+**Status Quo:** None; the README lists keys.
+
+**Proposed Change:** `prefix ?` shows trex bindings (and Rex bindings from #27) in a scrollable overlay.
+
+**Reasoning:** tmux default; discoverability.
+
+**Decision:** OK
+
+## Terminal passthrough
+
+### #30 Clipboard writes from programs
+
+**Status Quo:** A program's OSC 52 copy is lost (it goes to Rex, not the outer terminal).
+
+**Proposed Change:** On Rex's clipboard event, read with `terminal.clipboard_read` and re-emit OSC 52 to the outer terminal.
+
+**Reasoning:** Lets neovim's `"+y` work over ssh, like tmux `set-clipboard on`.
+
+**Decision:** OK
+
+### #31 Outer terminal title
+
+**Status Quo:** The outer title is unchanged.
+
+**Proposed Change:** Set the outer title to the session/window/pane title, like tmux `set-titles on`.
+
+**Reasoning:** Helps find the right terminal tab; cheap.
+
+**Decision:** OK
+
+### #32 Bell and activity alerts
+
+**Status Quo:** Bells in panes are dropped.
+
+**Proposed Change:** Forward a bell from the focused pane to the outer terminal and mark windows with bells/activity in the status line (`#`, `!`).
+
+**Reasoning:** tmux defaults; useful for long-running builds.
+
+**Decision:** OK
+
+### #33 Hyperlinks
+
+**Status Quo:** OSC 8 links are dropped in rendering.
+
+**Proposed Change:** Re-emit OSC 8 around cells that carry a hyperlink.
+
+**Reasoning:** Modern CLIs (ls, gcc, gh) emit links; renderer change only.
+
+**Decision:** OK
+
+### #34 Images
+
+**Status Quo:** Kitty graphics and sixel are not shown.
+
+**Proposed Change:** Defer; revisit after the rest.
+
+**Reasoning:** Hard in a multiplexer (tmux mostly doesn't), and few daily workflows need it.
+
+**Decision:** Skip
+
+### #35 Use the pane's theme colors
+
+**Status Quo:** Rex `theme` messages are ignored; panes use the outer terminal's palette.
+
+**Proposed Change:** Keep ignoring by default; optionally map the Rex theme's default fg/bg when a flag is set.
+
+**Reasoning:** In a terminal, matching the outer theme is usually what users want.
+
+**Decision:** Skip
+
+## Input
+
+### #36 Non-US keyboard layouts
+
+**Status Quo:** Physical keys are inferred from characters assuming a US layout.
+
+**Proposed Change:** With the kitty keyboard protocol's "report alternate keys" flag, use the base-layout key the outer terminal reports; keep the US table as a fallback.
+
+**Reasoning:** Wrong physical keys break Rex bindings for non-US users; matters less if you're US-only.
+
+**Decision:** Skip
+
+### #37 Key release and repeat events
+
+**Status Quo:** Only presses are sent.
+
+**Proposed Change:** Request kitty flags for event types and forward release/repeat as `client.key` actions.
+
+**Reasoning:** Apps inside panes that use the kitty protocol can then see releases; low priority.
+
+**Decision:** Skip
+
+## Rex-native
+
+### #38 Floating layers
+
+**Status Quo:** Floating layers aren't drawn.
+
+**Proposed Change:** Composite floating layers over the tiled layer at their rects, with a border and title; support raise, minimize, and close.
+
+**Reasoning:** Rex-specific, but Rex.app users will create floats that trex otherwise hides.
+
+**Decision:** OK
+
+### #39 Connect directly over the network
+
+**Status Quo:** trex only dials a local unix socket; remote use goes through ssh.
+
+**Proposed Change:** Support Rex's remote transport (e.g. over Tailscale) with a `-S host` form, matching `rex -S HOST`.
+
+**Reasoning:** Removes ssh from the loop, but ssh + local trex already works.
+
+**Decision:** Skip
+
+### #40 Multiple clients per window size policy
+
+**Status Quo:** trex claims panes on attach and on keypress (tmux `window-size latest`).
+
+**Proposed Change:** Add an option for `smallest`/`manual`, or never claim (view at the owner's size, letterboxed).
+
+**Reasoning:** Viewing without disturbing Rex.app's layout is sometimes what you want.
+
+**Decision:** OK
