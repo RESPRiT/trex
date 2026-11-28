@@ -18,6 +18,12 @@ type Spec struct {
 	// ViewChanging marks a command that may send a call changing what
 	// the session's view shows (a window, a pane, focus, zoom).
 	ViewChanging bool
+	// TakesInput marks a command that changes where the keys typed
+	// after it go: it opens a prompt or an overlay, or enters a pane
+	// mode. Such a command first in a list never waits behind lists
+	// waiting for the view: it takes effect before the keys typed after
+	// it arrive.
+	TakesInput bool
 }
 
 // UsageLine returns the command's name and usage, for errors and help.

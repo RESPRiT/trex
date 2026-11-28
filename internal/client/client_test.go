@@ -341,6 +341,9 @@ func TestCommandArgs(t *testing.T) {
 	for _, tt := range tests {
 		c, rec := testClient(t, "ctrl+b")
 		err := runCmd(c, SrcPrompt, tt.cmd)
+		// A list's commands after a view-changing one (waitView): the
+		// fake answers with no revision, so this resumes at once.
+		pump(c)
 		checkCalls(t, tt.cmd, rec.calls, tt.want...)
 		if msg := fmt.Sprint(err); err != nil && msg != tt.err || err == nil && tt.err != "" {
 			t.Errorf("%s: error %v, want %q", tt.cmd, err, tt.err)

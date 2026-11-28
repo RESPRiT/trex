@@ -25,7 +25,7 @@ import (
 // terminal to it, draws it, and holds its commands and bindings.
 
 func init() {
-	commands.Register(command.Spec{Name: "copy-mode", Flags: "eHMut:", Usage: "[-eHMu] [-t target-pane]"}, cmdCopyMode)
+	commands.Register(command.Spec{Name: "copy-mode", Flags: "eHMut:", Usage: "[-eHMu] [-t target-pane]", TakesInput: true}, cmdCopyMode)
 
 	bindDefault("prefix", "[", "copy-mode", "Enter copy mode")
 	bindDefault("prefix", "PPage", "copy-mode -u", "Enter copy mode and scroll up")

@@ -7,7 +7,7 @@ import (
 )
 
 func init() {
-	commands.Register(command.Spec{Name: "list-keys", Alias: "lsk", Flags: "NT:",
+	commands.Register(command.Spec{Name: "list-keys", Alias: "lsk", Flags: "NT:", TakesInput: true,
 		Usage: "[-N] [-T key-table]"}, cmdListKeys)
 	bindDefault("prefix", "?", "list-keys -N", "List key bindings")
 }

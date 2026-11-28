@@ -1206,7 +1206,10 @@ func TestRefusedLaterCallStillTakes(t *testing.T) {
 
 // The debt's clock runs from the command's last answer: with the view
 // fetch failing meanwhile, a view that comes 70s after the first answer
-// but 20s after the last is still claimed.
+// but 20s after the last is still claimed. The two switches are two
+// presses of prefix n, two single-command lists that don't wait for
+// each other: a `;` list would wait for the first command's view
+// before sending the second (waitView), which never comes here.
 func TestOwedClockFromLastAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, f, l := loopClient(t, w1Others, withWindow("w2", "b9", "rex-app"))
@@ -1215,11 +1218,7 @@ func TestOwedClockFromLastAnswer(t *testing.T) {
 		l.sent()
 		setErr(l, "session.view", errViewTimeout)
 		hold(l, "session.focus_next_window")
-		onLoop(t, c, func() {
-			if err := runCmd(c, SrcKey, "next-window ; next-window"); err != nil {
-				t.Errorf("run: %v", err)
-			}
-		})
+		send(t, c, "ctrl+b", "n", "ctrl+b", "n")
 		l.releaseOne()
 		settle(50 * time.Second)
 		l.releaseOne()

@@ -539,6 +539,7 @@ func TestPromptPaneUntilView(t *testing.T) {
 	c.view.Windows[0].FocusedBlockID = "b2" // the focus moves while the prompt is open
 	typeText(c, "test-prompt-record a ; test-prompt-view b ; test-prompt-record c ; test-prompt-view d")
 	press(c, "Enter")
+	pump(c) // the rest after a view-changing command (waitView)
 	if got := strings.Join(promptRecord, "|"); got != "a|view b|c|view d" {
 		t.Fatalf("ran %q", got)
 	}

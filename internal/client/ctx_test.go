@@ -177,15 +177,26 @@ func TestBindingCtx(t *testing.T) {
 	}
 }
 
+// A list stops at its first error: one before the list waits for a
+// view (waitView) is returned, and one after it is shown, as an error
+// from a key's list is.
 func TestRunListStops(t *testing.T) {
 	c, rec := testClient(t, "ctrl+b")
-	err := runCmd(c, SrcConfig, "next-window; test-fail; previous-window")
+	err := runCmd(c, SrcConfig, "test-fail; next-window")
 	if err == nil || err.Error() != "failed" {
 		t.Errorf("error %v", err)
 	}
-	checkCalls(t, "stop at error", rec.calls, call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`})
+	checkCalls(t, "stop at error", rec.calls)
+
+	err = runCmd(c, SrcConfig, "next-window; test-fail; previous-window")
+	pump(c)
+	if err != nil || c.message != "failed" {
+		t.Errorf("after a wait: error %v, message %q", err, c.message)
+	}
+	checkCalls(t, "stop at error after a wait", rec.calls, call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`})
 
 	// The key path reports the error.
+	c.message = ""
 	mustBind(t, c, "prefix", "f1", "test-fail")
 	press(c, "C-b", "F1")
 	if c.message != "failed" {
@@ -208,6 +219,7 @@ func TestSuspend(t *testing.T) {
 	if err := c.runList(x, l); err != nil {
 		t.Fatal(err)
 	}
+	pump(c) // next-window's view (waitView)
 	checkCalls(t, "before resume", rec.calls, call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`})
 
 	// resume runs the rest on the loop, up to the next suspension.
@@ -229,6 +241,7 @@ func TestSuspend(t *testing.T) {
 	}
 	lastResume()
 	pump(c)
+	pump(c) // previous-window's view (waitView)
 	if len(rec.calls) != 3 || rec.calls[2].Method != "session.new_window" {
 		t.Errorf("after second resume: %v", rec.calls)
 	}
@@ -306,6 +319,7 @@ func TestSuspendInSubList(t *testing.T) {
 	if err := c.runList(c.newCtx(SrcPrompt), l); err != nil {
 		t.Fatal(err)
 	}
+	pump(c) // next-window's view (waitView)
 	checkCalls(t, "before resume", rec.calls,
 		call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`},
 		call{"session.focus_previous_window", `{"session_id":"sess","wrap":true}`})
@@ -328,6 +342,7 @@ func TestListWhileSuspended(t *testing.T) {
 	if err := c.runList(x, accepted); err != nil {
 		t.Fatal(err)
 	}
+	pump(c) // next-window's view (waitView)
 	checkCalls(t, "accepted", rec.calls,
 		call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`},
 		call{"session.new_window", `{"layout":` + shellJSON + `,"session_id":"sess"}`})

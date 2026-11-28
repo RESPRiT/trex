@@ -149,6 +149,11 @@ type sessionState struct {
 	bells map[string]bool
 	// focusing is select-pane's focus call in flight (pendingFocus).
 	focusing pendingFocus
+	// lists are the command lists waiting for the view, or behind one
+	// that is, in order (waitView), and listTimer the head's deadline
+	// (armListWait).
+	lists     []*listRun
+	listTimer listTimer
 	// procs holds the foreground processes' names, for automatic window
 	// names (procs.go).
 	procs procCache
@@ -240,6 +245,12 @@ type Client struct {
 	inputCh  chan uv.Event
 	input    inputState // parses inputCh's raw bytes (input.go)
 	mouse    mouseState // the mouse's gesture, and the status line's last frame (mouse.go)
+	// holding is the list, and its command, that the call whose then is
+	// running holds (goViewThen): a call the then sends holds it too.
+	holding struct {
+		r   *listRun
+		cmd uint64
+	}
 }
 
 var errDetached = errors.New("detached")
@@ -461,6 +472,7 @@ func (c *Client) cleanup() {
 				ps.stream = nil
 			}
 		}
+		c.dropLists("") // nothing waiting runs, and no deadline is left (waitView)
 		closeSession(c.sessionState)
 	}
 }
@@ -554,9 +566,11 @@ func (c *Client) setSession(s *sessionState) {
 }
 
 // closeSession closes s's pane modes, streams, and panes, removing each as
-// it goes so nothing is closed twice. It collects the modes first so a
-// Close that changes the map can't upset the walk.
+// it goes so nothing is closed twice, and stops its lists' deadline. It
+// collects the modes first so a Close that changes the map can't upset
+// the walk.
 func closeSession(s *sessionState) {
+	s.listTimer.t.Stop()
 	closeModes(s)
 	closePanes(s)
 }
@@ -675,9 +689,14 @@ func (c *Client) flashErr(err error) {
 // While the session has no windows (the server keeps a session whose
 // last window closed), the server refuses the focus and navigation calls
 // with conflict ("the session has no windows"): those refusals show as
-// one short hint instead (msgNoWindows). Every other refusal shows as
-// the server put it, including a conflict for session.new_window, which
-// means a limit was reached.
+// one short hint instead (msgNoWindows). A not_found for a call trex
+// made on its own account (backgroundMethods) is only logged. A
+// not_found for a block or a window that has gone shows as tmux puts
+// it, "can't find pane" or "can't find window" (notFoundText), as when
+// kill-pane closes a pane already closing; the raw error, with its ID,
+// is logged. Every other
+// refusal shows as the server put it, including a conflict for
+// session.new_window, which means a limit was reached.
 //
 // A refused own_block is only logged: the claim was trex's, not the
 // user's, and a refusal (a block that closed meanwhile, say) leaves
@@ -706,7 +725,47 @@ func (c *Client) handleAsyncErr(err error) {
 		c.flash(c.msgNoWindows())
 		return
 	}
+	if errors.As(err, &ce) && backgroundMethods[ce.Method] && errors.As(err, &apiErr) && apiErr.Code == "not_found" {
+		log.Printf("async, for a block gone: %v", err)
+		return
+	}
+	if msg := notFoundText(err); msg != "" {
+		log.Printf("async: %v", err) // flash logs only tmux's text
+		c.flash(msg)
+		return
+	}
 	c.flash(err.Error())
+}
+
+// notFoundText is tmux's text for the server's not_found for a block or
+// a window, "" for any other error. The message says which: the server
+// names the missing block's or window's ID in it ("block not found:
+// block:…", "block block:… not found in any window", "window window:…
+// not found"), whichever method refused, while a not_found for anything
+// else (a block flavor, a layer) names no such ID.
+func notFoundText(err error) string {
+	var apiErr *rex.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != "not_found" {
+		return ""
+	}
+	switch {
+	case strings.Contains(apiErr.Message, "block:"):
+		return "can't find pane"
+	case strings.Contains(apiErr.Message, "window:"):
+		return "can't find window"
+	}
+	return ""
+}
+
+// backgroundMethods are the calls trex sends on its own account, not for
+// a user's command or input: a not_found for one is only logged
+// (handleAsyncErr), since the block went away between the view and the
+// call and nothing the user did failed, as when a view makes trex size
+// the pane left after a close and the next command closes that one
+// too. (session.own_block, trex's claim, is the other such call, and
+// any refusal of it is only logged, before this is consulted.)
+var backgroundMethods = map[string]bool{
+	"com.superlogical.terminal.resize": true,
 }
 
 // noWindowMethods are the calls trex sends that the server refuses with
@@ -859,7 +918,11 @@ func (c *Client) fetchView() {
 	request(c, "session.view", map[string]any{"session_id": c.session}, func(v rex.View, err error) {
 		if err != nil {
 			log.Printf("session.view: %v", err)
-			if errors.Is(err, errConnReplaced) || c.viewRetry != nil || c.viewFails >= viewRetries {
+			if errors.Is(err, errConnReplaced) || c.viewRetry != nil {
+				return
+			}
+			if c.viewFails >= viewRetries {
+				c.viewGivenUp(seq)
 				return
 			}
 			d := viewRetryMin << c.viewFails
@@ -882,6 +945,7 @@ func (c *Client) fetchView() {
 		if installed {
 			c.view = &v
 		}
+		c.settleLists() // before the claim: see waitView
 		due := c.takeOwed()
 		if due {
 			c.claimWhy = claimUse
@@ -1156,31 +1220,70 @@ func (c *Client) use() {
 // is a plain Go.
 func (x *Ctx) goView(method string, payload any) { x.goViewThen(method, payload, nil) }
 
-// goViewThen is goView, and for a call it counts, then (if not nil) runs
-// on the loop right after the answer is taken (viewAnswered), however the
-// call is answered, lost included. It reports whether the call is
-// counted, and so whether then will run.
-func (x *Ctx) goViewThen(method string, payload any, then func()) bool {
+// goViewThen is goView, and then, if not nil, is told how the call
+// ended, once, on the loop, whatever the Source: its result or the
+// server's refusal (an *rex.APIError, which handleAsyncErr also shows);
+// rex.ErrConnLost for a call the connection lost; errNoConn for one
+// made with no connection; or errViewReplaced, without the result, once
+// the connection or the session state is not the one the call was sent
+// on, so that nothing acts on a stale answer believing it fresh. A lost
+// call is told rex.ErrConnLost whether or not the connection has been
+// replaced since.
+//
+// then runs before the call is uncounted (viewAnswered): a counted call
+// then sends keeps a call out, so a chain of calls, which is one
+// command, claims once, at the view its last reply names (see use). A
+// call then sends also holds the list this call holds (Client.holding),
+// so the rest of the list waits for the whole chain (waitView), which
+// is told of this call's end next.
+//
+// It reports whether the call is counted (see use).
+func (x *Ctx) goViewThen(method string, payload any, then func(result json.RawMessage, err error)) bool {
 	c := x.c
 	c.focusing.block = "" // any view-changing call may move focus (pendingFocus)
-	if !x.Src.isUse() || !c.online() {
+	counted := x.Src.isUse() && c.online()
+	hold := x.holdFor() // the list this call holds (waitView), if any
+	if !counted && then == nil && hold == nil {
 		c.link.Go(method, payload)
 		return false
 	}
-	c.expireUse()
-	c.viewCalls++
-	c.viewSent = time.Now()
+	if counted {
+		c.expireUse()
+		c.viewCalls++
+		c.viewSent = time.Now()
+	}
 	gen, sess, epoch := c.gen, c.sessionState, c.viewEpoch
+	var cmd uint64
+	if hold != nil {
+		cmd = hold.cmd
+	}
 	c.link.GoThen(method, payload, func(result json.RawMessage, err error) {
 		c.post(func() {
-			c.viewAnswered(gen, sess, epoch, result, err)
+			r, e := result, err
+			if !errors.Is(err, rex.ErrConnLost) && (c.gen != gen || c.sessionState != sess) {
+				r, e = nil, errViewReplaced
+			}
 			if then != nil {
-				then()
+				prev := c.holding
+				c.holding.r, c.holding.cmd = hold, cmd // a call then sends holds the list too
+				then(r, e)
+				c.holding = prev
+			}
+			if hold != nil {
+				c.viewOutcome(hold, cmd, r, e)
+			}
+			if counted {
+				c.viewAnswered(gen, sess, epoch, result, err)
 			}
 		})
 	})
-	return true
+	return counted
 }
+
+// errViewReplaced is what goViewThen's then is told for a call whose
+// connection or session state was replaced before its answer reached
+// the loop.
+var errViewReplaced = errors.New("connection or session replaced")
 
 // viewAnswered takes the reply to a goView call made on connection gen
 // for session state sess in epoch; a reply for an older one is dropped,

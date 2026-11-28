@@ -90,14 +90,10 @@ shows `unknown command: …` and nothing on the line runs. The first
 command, and any before a command that changes the view (a split, a
 window or pane change, a kill), run against the pane that was focused
 when the prompt opened, even if the focus has moved since; those after
-act as a key binding's do. Until a command list waits for the view to
-change (coming), later commands in a typed `a ; b` line still see the
-view from before `a`: avoid lines such as `select-window -t 0 ;
-kill-pane`, which kills the pane focused before the window changed.
-Enter on
-an empty line does nothing; Escape or `C-c` cancels; Up and Down walk the
-prompt's history, kept while trex runs. The line edits with tmux's emacs
-keys, without Tab completion.
+act as a key binding's do, on the view the command before them made (see
+below). Enter on an empty line does nothing; Escape or `C-c` cancels; Up
+and Down walk the prompt's history, kept while trex runs. The line edits
+with tmux's emacs keys, without Tab completion.
 
 `prefix ?` (`list-keys -N`) lists the key bindings with their
 descriptions over the screen, the status line left showing: the prefix
@@ -183,9 +179,12 @@ clamped to the pane's edges, where tmux ignores the motion; with the
 pointer beyond the pane's top or bottom (on another pane, a border
 or the status line) the selection keeps scrolling, a line every 50 ms,
 where tmux stops (on the pane's top or bottom row it scrolls as tmux
-does, a line when the pointer moves onto the row); and the wheel (like
+does, a line when the pointer moves onto the row); the wheel (like
 motion and releases) leaves a pending prefix pending, where tmux's wheel takes it, so a trackpad's
-trailing scroll doesn't eat the prefix. tmux's right-click menus,
+trailing scroll doesn't eat the prefix; and a mouse binding's command
+list acts on the view as it was at the click, so one such as
+`select-window -t = ; split-window` splits in the window that was
+shown, not the one clicked. tmux's right-click menus,
 middle-click paste and ctrl- or alt-drag (new and moved panes) don't
 exist in trex, and double and triple clicks (selecting a word or a
 line) aren't there yet.
@@ -244,9 +243,12 @@ with windows `a`, `b` and `123` is not found (tmux picks `123`), though a
 window named `5` is still `-t 5` when there is no window 5. Offsets larger than the number of windows or
 panes wrap around; numbers too large to read are not found (tmux takes
 them as 0). A command from a prompt counts from the window and pane the
-prompt was opened in, even if another client has switched windows since,
-and fails if that pane has closed. Errors are tmux's: `prefix 9` with no
-window 9 says `can't find window: 9`. Not yet: `!` and `{last}` (the
+prompt was opened in, until a command that changes the view has run,
+even if another client has switched windows since, and fails if that
+pane has closed; but a prompt opened while a command list was still
+waiting (see below) acts on the view as it is when its turn comes.
+Errors are tmux's: `prefix 9` with no window 9 says `can't find window: 9`.
+Not yet: `!` and `{last}` (the
 last window or pane, which nothing tracks yet: they say not found). Not
 supported: `@`, `%` and `$` IDs, patterns such as `ed*`, `{marked}` and
 `~`, `{left-of}` and the other position words, other sessions, and
@@ -259,6 +261,28 @@ window's focused one (zooming a window's focused pane leaves you where
 you are). `resize-pane -Z -t` on a pane of a zoomed window that isn't
 the focused one unzooms the window and focuses that pane, where tmux
 unzooms and keeps the active pane.
+
+In a list typed at the prompt (`prefix :`) or run by a binding
+(`a ; b`), each command waits for the server to show what the one before
+it changed, so `new-window ; split-window` splits the new window. If a
+command fails, the connection drops, or the server doesn't answer within
+ten seconds (`commands not run (the server didn't answer)`; the command
+it waited on may still take effect), the rest doesn't run. Keys you type
+meanwhile are not held back, and go to whichever pane is focused at that
+moment. The prompt (`prefix :`) and help (`prefix ?`) open at once and
+take the keys typed next. Copy mode (`prefix [`) is entered at once on
+the pane focused at that moment, and holds the keys only while that pane
+stays focused: after `new-window ; split-window`, once the new split is
+focused, keys go to it (tmux, which waits, enters copy mode on the new
+pane). A binding that reaches a prompt or copy mode through `if-shell`
+waits like any other, and keys typed meanwhile go to the pane. A binding
+that changes the view, or a line entered at the prompt, takes its turn
+behind the waiting list, acts on the view the list made, and is dropped
+with it if the server doesn't answer. Two bindings pressed in quick
+succession don't wait for each other: `prefix c` then `prefix %` before
+the server answers splits the old window (tmux splits the new one), and
+`prefix x` twice closes one pane and says `can't find pane` (tmux, with
+`x` bound to plain `kill-pane`, closes two).
 
 A paste (the terminal's bracketed paste) goes to the focused pane as
 pasted text, never as keys, so a newline or the prefix key in it is just

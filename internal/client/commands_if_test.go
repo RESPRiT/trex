@@ -33,16 +33,23 @@ func TestIfShell(t *testing.T) {
 		// Nested, each running before what follows it.
 		{`if -F 1 "if -F 0 'next-window' 'new-window'; next-window"; previous-window`, []call{newW, nextW, prevW}, ""},
 		{`if -F '#{||:0,#{&&:1,1}}' "if -F '#{!:1}' 'next-window'"; previous-window`, []call{prevW}, ""},
-		// A branch that fails stops the list there.
-		{`if -F 1 "next-window; test-fail; new-window"; previous-window`, []call{nextW}, "failed"},
+		// A branch that fails stops the list there: an error before the
+		// list waits for a view is returned, and one after it is shown.
+		{`if -F 1 "test-fail; new-window"; previous-window`, nil, "failed"},
+		{`if -F 1 "next-window; test-fail; new-window"; previous-window`, []call{nextW}, "shown: failed"},
 		{`if -F 1 "next-window; no-such-command"; previous-window`, nil, "if-shell: unknown command: no-such-command"},
-		{`next-window; if-shell 1 new-window; previous-window`, []call{nextW}, "if-shell: only -F is supported"},
+		{`next-window; if-shell 1 new-window; previous-window`, []call{nextW}, "shown: if-shell: only -F is supported"},
 		{`if -F 1`, nil, "command if-shell: too few arguments"},
 		{`if -F -t = 1 next-window`, nil, "if-shell: no mouse target"},
 	} {
 		c, rec := testClient(t, "ctrl+b")
 		err := runCmd(c, SrcPrompt, tc.line)
-		if (err == nil) != (tc.err == "") || err != nil && !strings.HasPrefix(err.Error(), tc.err) {
+		pump(c) // the rest after a view-changing command (waitView)
+		if shown, ok := strings.CutPrefix(tc.err, "shown: "); ok {
+			if err != nil || c.message != shown {
+				t.Errorf("%s: error %v, message %q, want %q shown", tc.line, err, c.message, shown)
+			}
+		} else if (err == nil) != (tc.err == "") || err != nil && !strings.HasPrefix(err.Error(), tc.err) {
 			t.Errorf("%s: error %v, want %q", tc.line, err, tc.err)
 		}
 		checkCalls(t, tc.line, rec.calls, tc.want...)
@@ -56,6 +63,7 @@ func TestIfShellSuspendAndQuit(t *testing.T) {
 	if err := runCmd(c, SrcPrompt, `if -F 1 "next-window; test-suspend; new-window"; previous-window`); err != nil {
 		t.Fatal(err)
 	}
+	pump(c) // next-window's view (waitView)
 	checkCalls(t, "before resume", rec.calls, nextW)
 	lastResume()
 	pump(c)
@@ -67,6 +75,7 @@ func TestIfShellSuspendAndQuit(t *testing.T) {
 	checkCalls(t, "nested, before resume", rec.calls)
 	lastResume()
 	pump(c)
+	pump(c) // each command's view in turn (waitView)
 	checkCalls(t, "nested, after resume", rec.calls, nextW, newW, prevW)
 
 	rec.calls = nil

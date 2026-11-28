@@ -1,6 +1,7 @@
 package client
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -130,8 +131,8 @@ type pendingFocus struct {
 }
 
 // focusBlock focuses block, unless a focus call for it is in flight.
-// Only a call goView counts (one the user ran here, online) is tracked:
-// it is the one whose answer clears the state.
+// Only a call goView counts (one the user ran here, online) is tracked;
+// its then, told however the call ends, clears the state.
 func (x *Ctx) focusBlock(block string) {
 	c := x.c
 	if f := c.focusing; f.block == block && f.gen == c.gen {
@@ -140,7 +141,7 @@ func (x *Ctx) focusBlock(block string) {
 	seq := c.focusing.seq + 1
 	payload := map[string]any{"session_id": c.session, "block_id": block}
 	sess := c.sessionState
-	tracked := x.goViewThen("session.focus_block", payload, func() {
+	tracked := x.goViewThen("session.focus_block", payload, func(json.RawMessage, error) {
 		if c.sessionState == sess && c.focusing.seq == seq {
 			c.focusing.block = ""
 		}

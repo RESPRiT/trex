@@ -25,7 +25,7 @@ import (
 )
 
 func init() {
-	commands.Register(command.Spec{Name: "command-prompt", Flags: "1NPI:T:p:", MaxArgs: 1,
+	commands.Register(command.Spec{Name: "command-prompt", Flags: "1NPI:T:p:", MaxArgs: 1, TakesInput: true,
 		Usage: "[-1NP] [-I inputs] [-p prompts] [-T prompt-type] [template]"}, cmdCommandPrompt)
 	bindDefault("prefix", ":", "command-prompt", "Prompt for a command")
 }
@@ -41,15 +41,19 @@ func init() {
 // The answers go into the template (see command.ExpandTemplate), which
 // is then parsed and run against the pane the prompt was opened on, even
 // if another pane has the focus by then, until a command that may change
-// the view has run (withPromptPane). Without a template the answer
+// the view has run (withPromptPane); but a prompt opened while lists
+// wait for the view runs its template as a binding's list, against the
+// view current when its turn comes (waitView). Without a template the answer
 // is the command line. Formats such as #W in -p, -I or the template are
 // not expanded: they are taken literally.
 //
 // The rest of the command list waits for the prompt, and runs after the
-// template has run, or after a cancel. If the template itself waits (a
-// nested command-prompt), the rest of the outer list doesn't wait for it:
-// it runs once the template has been started. A prompt already open is
-// left alone.
+// template has run, or after a cancel. When the rest may change the
+// view, the template's commands, its last included, wait for the view
+// theirs make, and the rest takes its turn behind them (waitView). If
+// the template itself waits for the user (a nested command-prompt), the
+// rest of the outer list doesn't wait for it: it runs once the template
+// has been started. A prompt already open is left alone.
 func cmdCommandPrompt(x *Ctx, a *command.Args) error {
 	c := x.c
 	if _, open := c.overlay.(*Prompt); open {
@@ -92,6 +96,16 @@ func cmdCommandPrompt(x *Ctx, a *command.Args) error {
 			}
 		}
 	}
+	held := x.run // the list this suspends, if any: its rest runs after the template's
+	// The template's pane: the prompt's, unless the prompt opened while
+	// a list ahead of its own waits (waitView) and nothing named a pane
+	// for it (a mouse event, an outer prompt's pin): the template then
+	// resolves its targets when its turn comes, as a binding's list does,
+	// against the view the lists ahead made.
+	opts := []ctxOption{withPromptPane(target)}
+	if len(c.lists) > 0 && c.lists[0] != held && x.pane == "" && x.Mouse == nil {
+		opts = nil
+	}
 	resume := x.Suspend()
 	o.Done = func(c *Client, answers []string) {
 		defer resume()
@@ -100,8 +114,9 @@ func cmdCommandPrompt(x *Ctx, a *command.Args) error {
 			c.flash(err.Error())
 			return
 		}
-		px := c.newCtx(x.Src.template(), withPromptPane(target))
-		if err := c.runList(px, l); err != nil {
+		px := c.newCtx(x.Src.template(), opts...)
+		followed := held != nil && mayChangeView(held.rest)
+		if err := c.runListFollowed(px, l, followed); err != nil {
 			px.onErr(err)
 		}
 	}

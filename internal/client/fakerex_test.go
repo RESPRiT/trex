@@ -181,6 +181,9 @@ func (l *fakeLink) GoThen(method string, payload any, then func(json.RawMessage,
 	}
 	refused := l.refuse[method]
 	l.mu.Unlock()
+	if refused == nil && l.srv != nil {
+		refused = l.srv.refusal(method, b)
+	}
 	if refused != nil {
 		l.asyncErrs <- &rex.CallError{Method: method, Err: refused}
 		then(nil, refused)
@@ -639,6 +642,10 @@ type fakeRex struct {
 	desired   map[string]map[string]size // block -> client -> the size it last requested
 	keys      []keyAt                    // client.key calls, with the focused block's size then
 	newBlocks int
+	// paneCalls models block.close, session.focus_block and
+	// session.zoom_block, and the not_found for a block not in the view
+	// (refusal); without it they change nothing.
+	paneCalls bool
 	// holdEvents holds session_view_changed until releaseEvents, so a
 	// reply can arrive before the event for its change.
 	holdEvents bool
@@ -908,6 +915,146 @@ func (f *fakeRex) handleGo(l *fakeLink, method string, b []byte) {
 		n := f.newBlocks
 		f.mu.Unlock()
 		f.addWindow(fmt.Sprintf("nw%d", n), fmt.Sprintf("n%d", n), l.clientID)
+	}
+	f.mu.Lock()
+	panes := f.paneCalls
+	f.mu.Unlock()
+	if !panes {
+		return
+	}
+	switch method {
+	case "block.close":
+		f.removeBlock(p.BlockID)
+	case "session.focus_block":
+		f.focusBlock(p.BlockID)
+	case "session.zoom_block":
+		f.zoom(p.BlockID, p.WindowID)
+	}
+}
+
+// refusal is the server's not_found for a block call naming a block
+// that isn't in the view, as a Rex server words it, or nil (always nil
+// without paneCalls). GoThen calls only.
+func (f *fakeRex) refusal(method string, b []byte) error {
+	var p struct {
+		BlockID  string `json:"block_id"`
+		AnchorID string `json:"anchor_id"`
+	}
+	json.Unmarshal(b, &p)
+	block := p.BlockID
+	if method == "session.new_split" {
+		block = p.AnchorID
+	}
+	if block == "" {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if wi, _ := f.findBlock(block); wi >= 0 || !f.paneCalls {
+		return nil
+	}
+	if method == "block.close" {
+		return &rex.APIError{Code: "not_found", Message: "block not found: " + block, Status: 404}
+	}
+	return &rex.APIError{Code: "not_found", Message: "block " + block + " not found in any window", Status: 404}
+}
+
+// findBlock returns the window and layer indexes of block, -1 if it is
+// in none. Call with f.mu held.
+func (f *fakeRex) findBlock(block string) (wi, li int) {
+	for wi, w := range f.layout.Windows {
+		for li, l := range w.Layers {
+			if slices.ContainsFunc(l.Blocks, func(b rex.Block) bool { return b.BlockID == block }) {
+				return wi, li
+			}
+		}
+	}
+	return -1, -1
+}
+
+// removeBlock closes block, as block.close does: its sibling takes its
+// place and, if it was focused, the focus; a window left empty closes,
+// and the next one (or the one before) becomes active if it was.
+func (f *fakeRex) removeBlock(block string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	wi, li := f.findBlock(block)
+	if wi < 0 {
+		return
+	}
+	w := &f.layout.Windows[wi]
+	l := &w.Layers[li]
+	var cut func(n *rex.Node) bool
+	cut = func(n *rex.Node) bool {
+		if n == nil || n.Split == nil {
+			return false
+		}
+		switch {
+		case n.Split.Before.BlockID == block:
+			*n = n.Split.After
+			return true
+		case n.Split.After.BlockID == block:
+			*n = n.Split.Before
+			return true
+		}
+		return cut(&n.Split.Before) || cut(&n.Split.After)
+	}
+	cut(l.Layout)
+	l.Blocks = slices.DeleteFunc(l.Blocks, func(b rex.Block) bool { return b.BlockID == block })
+	if w.TiledZoomedBlockID == block {
+		w.TiledZoomedBlockID, w.ZoomedBlockID = "", ""
+	}
+	if len(l.Blocks) == 0 {
+		id := w.WindowID
+		f.layout.Windows = slices.Delete(f.layout.Windows, wi, wi+1)
+		if f.layout.ActiveWindowID == id {
+			f.layout.ActiveWindowID = ""
+			if n := len(f.layout.Windows); n > 0 {
+				f.layout.ActiveWindowID = f.layout.Windows[min(wi, n-1)].WindowID
+			}
+		}
+	} else if w.FocusedBlockID == block {
+		w.FocusedBlockID = l.Blocks[0].BlockID
+	}
+	f.changed()
+}
+
+// focusBlock focuses block and makes its window active.
+func (f *fakeRex) focusBlock(block string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	wi, _ := f.findBlock(block)
+	if wi < 0 {
+		return
+	}
+	f.layout.Windows[wi].FocusedBlockID = block
+	f.layout.ActiveWindowID = f.layout.Windows[wi].WindowID
+	f.changed()
+}
+
+// zoom toggles the zoom of window's focused block, or zooms block,
+// focusing it, as session.zoom_block does for the tiled layer.
+func (f *fakeRex) zoom(block, window string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for wi := range f.layout.Windows {
+		w := &f.layout.Windows[wi]
+		if window != "" && w.WindowID == window {
+			if w.TiledZoomedBlockID != "" {
+				w.TiledZoomedBlockID, w.ZoomedBlockID = "", ""
+			} else {
+				w.TiledZoomedBlockID, w.ZoomedBlockID = w.FocusedBlockID, w.FocusedBlockID
+			}
+			f.changed()
+			return
+		}
+	}
+	if wi, _ := f.findBlock(block); wi >= 0 {
+		w := &f.layout.Windows[wi]
+		w.FocusedBlockID = block
+		w.TiledZoomedBlockID, w.ZoomedBlockID = block, block
+		f.layout.ActiveWindowID = w.WindowID
+		f.changed()
 	}
 }
 
