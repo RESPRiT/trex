@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"slices"
 	"syscall"
 	"time"
 
@@ -22,14 +23,22 @@ var stopSignals = []os.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT}
 var stopDeadline = 2 * time.Second
 
 // stopWatch turns the stop signals into the loop's C. Its goroutine
-// passes the first one on, then gives the signals back their default
-// action, so that a second one ends the process at once, and then, if
-// trex is still attached after stopDeadline, exits by itself (expire).
-// A signal ignored when trex started (nohup) stays ignored.
+// passes the first one on, then gives SIGTERM and SIGINT back their
+// default action, so that a second one, sent because trex is stuck, ends
+// the process at once, and then, if trex is still attached after
+// stopDeadline, exits by itself (expire). A signal ignored when trex
+// started (nohup) stays ignored.
+//
+// SIGHUP stays caught until unwatch, and any further one is swallowed:
+// a hangup comes twice when trex is a job of an interactive shell (bash
+// and zsh pass it on to their jobs, and the kernel sends it again to the
+// foreground process group when the shell, the session leader, exits),
+// and the terminal going away while trex is leaving is no reason to end
+// without saying goodbye. The deadline still bounds the exit.
 //
 // The reset is signal.Reset, which is process-wide: after the first stop
-// signal, any other handler in the process for SIGHUP, SIGTERM or SIGINT
-// is gone too. That is fine for the trex binary, but a caveat for anyone
+// signal, any other handler in the process for SIGTERM or SIGINT is gone
+// too. That is fine for the trex binary, but a caveat for anyone
 // embedding Attach.
 //
 // Only a stop signal starts the deadline. A detach, or the session
@@ -56,6 +65,10 @@ type stopWatch struct {
 
 func (w *stopWatch) lock()   { w.mu <- struct{}{} }
 func (w *stopWatch) unlock() { <-w.mu }
+
+// killSignals are the stop signals whose second one kills (see
+// stopWatch).
+var killSignals = []os.Signal{syscall.SIGTERM, syscall.SIGINT}
 
 // watchStop starts watching for the stop signals. status gives the exit
 // status for one (nil: 1).
@@ -88,14 +101,30 @@ func (w *stopWatch) run() {
 	case <-w.quit:
 		return
 	}
-	signals.Reset(w.watched...)
+	var kill []os.Signal
+	for _, s := range w.watched {
+		if slices.Contains(killSignals, s) {
+			kill = append(kill, s)
+		}
+	}
+	if len(kill) > 0 { // Reset with no signals would reset them all
+		signals.Reset(kill...)
+	}
 	w.C <- sig // room for one, and only one is sent
 	t := time.NewTimer(stopDeadline)
 	defer t.Stop()
-	select {
-	case <-t.C:
-		w.expire(sig)
-	case <-w.quit:
+	for {
+		select {
+		case s := <-w.sigs:
+			// A repeated SIGHUP, or a signal that came just before the
+			// reset.
+			log.Printf("%v: already leaving", s)
+		case <-t.C:
+			w.expire(sig)
+			return
+		case <-w.quit:
+			return
+		}
 	}
 }
 
@@ -137,7 +166,8 @@ func (w *stopWatch) makeRaw(fd int) (*term.State, error) {
 }
 
 // unwatch stops watching: no forced exit can happen after it returns, and
-// signals not yet reset get their default action back.
+// the signals still caught (SIGHUP, or all of them if none came) get
+// their default action back.
 func (w *stopWatch) unwatch() {
 	w.lock()
 	w.stopped = true

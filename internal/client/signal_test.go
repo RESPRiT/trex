@@ -396,6 +396,7 @@ type fakeSignals struct {
 	chans     map[os.Signal][]chan<- os.Signal
 	stopChans map[chan<- os.Signal]bool // channels given a stop signal
 	resets    []os.Signal
+	resetAll  bool // Reset was called with no signals
 	defaulted []os.Signal
 }
 
@@ -430,6 +431,10 @@ func (f *fakeSignals) notify(ch chan<- os.Signal, sigs ...os.Signal) {
 func (f *fakeSignals) reset(sigs ...os.Signal) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if len(sigs) == 0 {
+		f.resetAll = true
+		f.chans = map[os.Signal][]chan<- os.Signal{}
+	}
 	for _, sig := range sigs {
 		delete(f.chans, sig)
 		f.resets = append(f.resets, sig)
@@ -469,34 +474,55 @@ func (f *fakeSignals) send(sig os.Signal) (caught bool) {
 // apart from any real one.
 func testStatus(sig os.Signal) int { return 200 + int(sig.(syscall.Signal)) }
 
-// The watch passes the first signal on and then gives every stop signal
-// its default action back, so a second one ends the process.
+// The watch passes the first signal on and then gives SIGTERM and SIGINT
+// their default action back, so a second one ends the process. SIGHUP
+// stays caught, and a further one is swallowed, whatever came first: a
+// hangup comes twice under an interactive shell.
 func TestStopWatchSecondSignal(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		fs := installFakeSignals(t, nil)
-		w := watchStop(testStatus)
-		defer w.unwatch()
-		if !fs.send(syscall.SIGTERM) {
-			t.Fatal("SIGTERM not watched")
-		}
-		synctest.Wait()
-		select {
-		case sig := <-w.C:
-			if sig != syscall.SIGTERM {
-				t.Errorf("passed on %v", sig)
-			}
-		default:
-			t.Fatal("the signal wasn't passed on")
-		}
-		if !slices.Equal(fs.resets, stopSignals) {
-			t.Errorf("reset %v, want %v", fs.resets, stopSignals)
-		}
-		for _, sig := range stopSignals {
-			if fs.send(sig) {
-				t.Errorf("a second signal, %v, was caught", sig)
-			}
-		}
-	})
+	hup, term, intr := syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT
+	for _, tc := range []struct {
+		first, second os.Signal
+		kills         bool
+	}{
+		{hup, hup, false},
+		{term, hup, false},
+		{intr, hup, false},
+		{hup, term, true},
+		{hup, intr, true},
+		{term, term, true},
+		{intr, intr, true},
+		{term, intr, true},
+	} {
+		t.Run(fmt.Sprintf("%v then %v", tc.first, tc.second), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fs := installFakeSignals(t, nil)
+				w := watchStop(testStatus)
+				defer w.unwatch()
+				if !fs.send(tc.first) {
+					t.Fatalf("%v not watched", tc.first)
+				}
+				synctest.Wait()
+				select {
+				case sig := <-w.C:
+					if sig != tc.first {
+						t.Errorf("passed on %v", sig)
+					}
+				default:
+					t.Fatal("the signal wasn't passed on")
+				}
+				if !slices.Equal(fs.resets, killSignals) {
+					t.Errorf("reset %v, want %v", fs.resets, killSignals)
+				}
+				if caught := fs.send(tc.second); caught == tc.kills {
+					t.Errorf("second signal %v caught %v, want %v", tc.second, caught, !tc.kills)
+				}
+				synctest.Wait()
+				if len(w.C) != 0 {
+					t.Errorf("the second signal was passed on too")
+				}
+			})
+		})
+	}
 }
 
 // A stop signal ignored when trex started (nohup) is neither watched nor
@@ -506,15 +532,32 @@ func TestStopWatchIgnored(t *testing.T) {
 		fs := installFakeSignals(t, nil)
 		fs.ignored[syscall.SIGHUP] = true
 		w := watchStop(testStatus)
-		defer w.unwatch()
 		if len(fs.chans[syscall.SIGHUP]) != 0 {
 			t.Error("an ignored SIGHUP is watched")
 		}
 		fs.send(syscall.SIGTERM)
 		synctest.Wait()
-		if len(w.C) != 1 || slices.Contains(fs.resets, os.Signal(syscall.SIGHUP)) {
+		if len(w.C) != 1 || !slices.Equal(fs.resets, killSignals) {
 			t.Errorf("%d signals passed on; reset %v", len(w.C), fs.resets)
 		}
+		w.unwatch()
+
+		// With SIGTERM and SIGINT ignored, nothing is reset: Reset with
+		// no signals would reset them all.
+		fs = installFakeSignals(t, nil)
+		fs.ignored[syscall.SIGTERM], fs.ignored[syscall.SIGINT] = true, true
+		w = watchStop(testStatus)
+		for _, sig := range killSignals {
+			if len(fs.chans[sig]) != 0 {
+				t.Errorf("an ignored %v is watched", sig)
+			}
+		}
+		fs.send(syscall.SIGHUP)
+		synctest.Wait()
+		if len(w.C) != 1 || len(fs.resets) != 0 || fs.resetAll {
+			t.Errorf("%d signals passed on; reset %v, all %v", len(w.C), fs.resets, fs.resetAll)
+		}
+		w.unwatch()
 	})
 }
 
@@ -541,6 +584,26 @@ func TestStopWatchDeadline(t *testing.T) {
 		}
 		if at, _ := log.when("exit 202"); at.Sub(t0) != stopDeadline {
 			t.Errorf("exited after %v, want %v", at.Sub(t0), stopDeadline)
+		}
+		w.unwatch()
+
+		// After a SIGHUP, a second one doesn't stop the deadline: exit
+		// with SIGHUP's status stopDeadline after the first.
+		log = &eventLog{}
+		w = watchStop(testStatus)
+		w.lock()
+		w.restore = func() { log.add("restore") }
+		w.unlock()
+		t0 = time.Now()
+		w.sigs <- syscall.SIGHUP
+		settle(time.Second)
+		w.sigs <- syscall.SIGHUP
+		settle(time.Minute)
+		if got := log.only("restore", "exit 201"); !slices.Equal(got, []string{"restore", "exit 201"}) {
+			t.Errorf("after SIGHUP: events %v", got)
+		}
+		if at, _ := log.when("exit 201"); at.Sub(t0) != stopDeadline {
+			t.Errorf("after SIGHUP: exited after %v, want %v", at.Sub(t0), stopDeadline)
 		}
 		w.unwatch()
 
@@ -859,19 +922,43 @@ func TestRealStopWatch(t *testing.T) {
 	signal.Notify(safety, syscall.SIGHUP)
 	defer signal.Stop(safety)
 
+	hup := func() {
+		t.Helper()
+		if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-safety:
+		case <-time.After(10 * time.Second):
+			t.Fatal("SIGHUP not delivered within 10s")
+		}
+	}
+
 	w := watchStop(testStatus)
 	w.unwatch()
-	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-safety:
-	case <-time.After(10 * time.Second):
-		t.Fatal("SIGHUP not delivered within 10s")
-	}
+	hup()
 	select {
 	case sig := <-w.C:
 		t.Errorf("%v reached the watch after unwatch", sig)
+	default:
+	}
+
+	// While watching, a second SIGHUP is caught too: it neither reaches
+	// the loop nor kills the process (which the safety net couldn't stop
+	// had the first reset SIGHUP: Reset removes every handler). Unwatched
+	// well within stopDeadline.
+	w = watchStop(testStatus)
+	defer w.unwatch()
+	hup()
+	select {
+	case <-w.C:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first SIGHUP didn't reach the watch")
+	}
+	hup()
+	select {
+	case sig := <-w.C:
+		t.Errorf("a second %v reached the watch", sig)
 	default:
 	}
 }
@@ -989,4 +1076,44 @@ func TestAttachRawDeadline(t *testing.T) {
 			t.Errorf("exited %v after the signal, want %v", at.Sub(t0), stopDeadline+time.Millisecond)
 		}
 	})
+}
+
+// A hangup under an interactive shell comes twice; a SIGHUP after a
+// SIGTERM too is no reason to die: either way the second, arriving while
+// Attach is leaving, is swallowed, and Attach says goodbye (each stream
+// and the connection closed once) and returns the first signal.
+func TestAttachRepeatedHangup(t *testing.T) {
+	for _, first := range []os.Signal{syscall.SIGHUP, syscall.SIGTERM} {
+		t.Run(first.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newAttachEnv(t)
+				hold, release := e.gate()
+				e.l.closeBlock = hold // leave is still under way when the second comes
+				done := e.start()
+				settle(time.Second)
+				if !e.sigs.send(first) {
+					t.Fatalf("%v not watched", first)
+				}
+				synctest.Wait()
+				if !e.sigs.send(syscall.SIGHUP) {
+					t.Error("the second SIGHUP took its default action")
+				}
+				release()
+				if err := wait(t, done); !signalled(err, first) {
+					t.Errorf("attach = %v, want a SignalError for %v", err, first)
+				}
+				for _, b := range []string{"b0", "b2"} {
+					if n := e.f.mustStream(t, b, 0).closeCount(); n != 1 {
+						t.Errorf("%s closed %d times", b, n)
+					}
+				}
+				if closes, abandons := e.l.closed(); closes != 1 || abandons != 0 {
+					t.Errorf("connection: %d close frames, %d abandons", closes, abandons)
+				}
+				if got := e.log.only(fmt.Sprintf("exit %d", testStatus(first))); len(got) != 0 || len(e.sigs.defaulted) != 0 {
+					t.Errorf("forced exit %v; default actions %v", got, e.sigs.defaulted)
+				}
+			})
+		})
+	}
 }

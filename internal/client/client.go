@@ -267,9 +267,10 @@ func newClient(opts Options) (*Client, error) {
 // From the start, SIGHUP, SIGTERM and SIGINT end the client (see
 // stopWatch): if it hasn't returned stopDeadline after one, Attach
 // restores the terminal's mode (only the mode) and exits the process
-// with opts.SignalStatus, without leaving the connection; a second one
-// takes its default action. The first one removes every handler in the
-// process for those signals (signal.Reset).
+// with opts.SignalStatus, without leaving the connection. After the
+// first, a SIGTERM or SIGINT takes its default action, while a further
+// SIGHUP is swallowed. The first one removes every handler in the
+// process for SIGTERM and SIGINT (signal.Reset).
 func Attach(conn *rex.Conn, session string, in, out *os.File, opts Options) error {
 	if conn == nil {
 		return attach(nil, "", session, in, out, opts)
