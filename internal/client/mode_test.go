@@ -223,7 +223,7 @@ func TestPaneModeKeys(t *testing.T) {
 	rec.calls = nil
 	c.view.Windows[0].FocusedBlockID = "b2"
 	press(c, "j")
-	checkCalls(t, "bound mode key", rec.calls, call{"session.focus_next_window", `{"session_id":"sess"}`})
+	checkCalls(t, "bound mode key", rec.calls, call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`})
 
 	// Unbound keys and pastes are dropped, not sent to the program.
 	rec.calls = nil

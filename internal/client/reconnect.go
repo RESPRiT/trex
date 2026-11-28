@@ -64,8 +64,10 @@ type reconnState struct {
 	attemptDone chan struct{}
 
 	// lost counts user commands whose replies were lost with the
-	// connection; reattach tells the user once.
-	lost int
+	// connection; reattach tells the user once. lostResize is set if a
+	// resize was lost: a resumed client then sends its sizes again.
+	lost       int
+	lostResize bool
 }
 
 // attempt is the outcome of one reconnect attempt.
@@ -95,6 +97,9 @@ func (c *Client) connLost(err error) {
 	for _, m := range c.link.LostCalls() {
 		if !quietMethods[m] {
 			c.rc.lost++
+		}
+		if m == "com.superlogical.terminal.resize" {
+			c.rc.lostResize = true
 		}
 	}
 	c.setLink(nil, "")
@@ -228,17 +233,23 @@ func (c *Client) handleAttempt(a attempt) {
 }
 
 // reattach installs a reconnected, attached connection and brings the view
-// back.
+// back. Takes and goView calls pending on the old connection are
+// forgotten: their answers went with it.
 //
 // A resumed client keeps its streams, which the server kept for it, and
-// the server has given back its blocks, unless another client took one
-// meanwhile: those are left to the next typed key (reclaim), as when
-// another client takes a block while trex is attached. Blocks with no
-// owner are claimed now.
+// its sizes, which the server kept as its own, unless a resize was lost:
+// then it forgets them all, so each is sent again when next due. The
+// server has given back its blocks, unless another client took one
+// meanwhile. It is the same client, still attached, so it claims only
+// for use (see claim): if a command's view-changing call was unanswered
+// or its claim still owed, it claims once now, at the attach view, which
+// shows what the call did.
 //
-// A new client starts as a fresh attach does: its streams belong to the
-// old client, which the server ends, so they are closed and reopened, and
-// every visible block is claimed and sized again.
+// A new client starts as a fresh attach does, except that it wasn't the
+// user's doing: its streams belong to the old client, which the server
+// ends, so they are closed and reopened, the server has none of its
+// sizes, and it requests the visible blocks nobody owns
+// (claimReconnect), taking none from another client.
 //
 // Either way pane modes and the overlay stay, and closeGoneModes, from
 // the fresh view, decides which modes go.
@@ -248,24 +259,26 @@ func (c *Client) reattach(a attempt) {
 	c.rc.upSince = time.Now()
 	v := a.view
 	c.view = &v
-	if a.link.Resumed() {
-		// claimed stays as it was: blocks the server gave back are ours
-		// again, and one trex had claimed that another client took
-		// meanwhile waits for a typed key. Only a block nobody owns now
-		// is claimed again at once.
-		for _, w := range v.Windows {
-			for _, l := range w.Layers {
-				for _, b := range l.Blocks {
-					if b.Owner == "" {
-						delete(c.claimed, b.BlockID)
-					}
-				}
-			}
-		}
-	} else {
+	clear(c.pending)
+	c.expireUse()
+	used := c.viewCalls > 0 || c.owed
+	c.viewCalls, c.owed, c.owedRev, c.owedSeq = 0, false, 0, 0
+	c.viewRetry.Stop() // the attach brought a view
+	c.viewRetry, c.viewFails = nil, 0
+	lostResize := c.rc.lostResize
+	c.rc.lostResize = false
+	if !a.link.Resumed() {
 		closePanes(c.sessionState)
 		clear(c.sizes)
-		clear(c.claimed)
+		clear(c.othersSize)
+		c.claimWhy = claimReconnect
+	} else {
+		if lostResize {
+			clear(c.sizes)
+		}
+		if used {
+			c.claimWhy = claimUse
+		}
 	}
 	if c.rc.lost > 0 {
 		c.rc.lost = 0
@@ -278,7 +291,7 @@ func (c *Client) reattach(a attempt) {
 
 // msgLost tells the user that a command's reply was lost with the
 // connection: the server may or may not have run it.
-const msgLost = "a command may not have run: lost connection to the Rex server"
+const msgLost = "command may not have run (connection was lost)"
 
 // sessionGone ends the client because its session no longer exists: it
 // was destroyed while attached, or wasn't there after a reconnect. It

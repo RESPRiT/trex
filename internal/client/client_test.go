@@ -143,9 +143,9 @@ func TestPrefixCommands(t *testing.T) {
 		want   []call
 	}{
 		{"c", "w0", []call{{"session.new_window", `{"layout":` + shellJSON + `,"session_id":"sess"}`}}},
-		{"n", "w0", []call{{"session.focus_next_window", `{"session_id":"sess"}`}}},
-		{"p", "w0", []call{{"session.focus_previous_window", `{"session_id":"sess"}`}}},
-		{"o", "w0", []call{{"session.focus_next_pane", `{"session_id":"sess"}`}}},
+		{"n", "w0", []call{{"session.focus_next_window", `{"session_id":"sess","wrap":true}`}}},
+		{"p", "w0", []call{{"session.focus_previous_window", `{"session_id":"sess","wrap":true}`}}},
+		{"o", "w0", []call{{"session.focus_next_pane", `{"session_id":"sess","wrap":true}`}}},
 		{"%", "w0", []call{{"session.new_split", `{"anchor_id":"b0","direction":"horizontal","focus":true,"layout":` + shellJSON + `,"session_id":"sess","side":"after"}`}}},
 		{`"`, "w0", []call{{"session.new_split", `{"anchor_id":"b0","direction":"vertical","focus":true,"layout":` + shellJSON + `,"session_id":"sess","side":"after"}`}}},
 		{"%", "", nil},
@@ -285,26 +285,33 @@ func TestForwardKeysAndPaste(t *testing.T) {
 }
 
 // A typed key takes back panes another client has claimed before it is
-// sent, so the pane has trex's size when the key arrives.
+// sent, with no resize: trex sent b2 its size before, and the server
+// applies it when trex becomes the owner. The take isn't sent again
+// while it is pending, even though the view still shows the other
+// client.
 func TestReclaimBeforeKey(t *testing.T) {
 	c, rec := testClient(t, "ctrl+b")
 	c.view.Windows[0].Layers[0].Blocks[1].Owner = "rex-app"
 
-	press(c, "ctrl+b", "c") // trex's own commands don't reclaim
+	press(c, "ctrl+b", "c") // a command takes only once its view arrives
 	checkCalls(t, "prefix command", rec.calls, call{"session.new_window", `{"layout":` + shellJSON + `,"session_id":"sess"}`})
 
 	rec.calls = nil
 	press(c, "a")
 	checkCalls(t, "typed key", rec.calls,
 		call{"session.own_block", `{"block_ids":["b2"],"mode":"take","session_id":"sess"}`},
-		call{"com.superlogical.terminal.resize", `{"args":{"columns":19,"rows":9},"block_id":"b2","session_id":"sess"}`},
 		call{"client.key", keyJSON(t, "a")})
+
+	rec.calls = nil
+	press(c, "b")
+	checkCalls(t, "second key, take pending", rec.calls, call{"client.key", keyJSON(t, "b")})
 
 	// Once the view shows trex as the owner, keys go straight through.
 	c.view.Windows[0].Layers[0].Blocks[1].Owner = "me"
+	c.applyView()
 	rec.calls = nil
-	press(c, "b")
-	checkCalls(t, "second key", rec.calls, call{"client.key", keyJSON(t, "b")})
+	press(c, "c")
+	checkCalls(t, "third key", rec.calls, call{"client.key", keyJSON(t, "c")})
 }
 
 func TestCommandArgs(t *testing.T) {
@@ -327,7 +334,7 @@ func TestCommandArgs(t *testing.T) {
 		{"select-pane -U -D", nil, "select-pane: only one of -U, -D, -L, -R, or -t"},
 		{"select-pane -L -t :.+", nil, "select-pane: only one of -U, -D, -L, -R, or -t"},
 		{"resize-pane", nil, ""},
-		{"kill-pane; next-window", []call{{"block.close", `{"block_id":"b0","session_id":"sess","undoable":true}`}, {"session.focus_next_window", `{"session_id":"sess"}`}}, ""},
+		{"kill-pane; next-window", []call{{"block.close", `{"block_id":"b0","session_id":"sess","undoable":true}`}, {"session.focus_next_window", `{"session_id":"sess","wrap":true}`}}, ""},
 		{"select-pane -t 3; next-window", nil, "can't find pane: 3"},
 	}
 	for _, tt := range tests {
@@ -431,7 +438,7 @@ func TestDefaultsFromFiles(t *testing.T) {
 	if err := c.runList(c.newCtx(SrcKey), b.Cmds); err != nil {
 		t.Fatal(err)
 	}
-	checkCalls(t, "default from a file", rec.calls, call{"session.focus_next_window", `{"session_id":"sess"}`})
+	checkCalls(t, "default from a file", rec.calls, call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`})
 
 	// A bad default fails at startup rather than going missing.
 	saved := defaults

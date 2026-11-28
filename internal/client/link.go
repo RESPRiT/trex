@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/RESPRiT/trex/internal/rex"
@@ -11,8 +12,10 @@ import (
 // *rex.Conn, noLink while there is none, or a test's fake. setLink is the
 // only place one is installed.
 type link interface {
-	// Go and Call are *rex.Conn's: Go sends without waiting, Call waits.
+	// Go, GoThen, and Call are *rex.Conn's: Go sends without waiting,
+	// GoThen also hears the outcome, exactly once, and Call waits.
 	Go(method string, payload any)
+	GoThen(method string, payload any, then func(json.RawMessage, error))
 	Call(ctx context.Context, method string, payload, out any) error
 	// Events and AsyncErrs are *rex.Conn's channels, nil for noLink. Events
 	// is closed when the connection ends; Err then says why.
@@ -56,7 +59,10 @@ var errNoConn = errors.New("not connected to the Rex server")
 // nothing and everything else fails with errNoConn.
 type noLink struct{}
 
-func (noLink) Go(string, any)                               {}
+func (noLink) Go(string, any) {}
+func (noLink) GoThen(_ string, _ any, then func(json.RawMessage, error)) {
+	then(nil, errNoConn)
+}
 func (noLink) Call(context.Context, string, any, any) error { return errNoConn }
 func (noLink) Events() <-chan rex.Event                     { return nil }
 func (noLink) AsyncErrs() <-chan error                      { return nil }

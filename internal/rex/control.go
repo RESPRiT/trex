@@ -64,10 +64,11 @@ type result struct {
 
 // pendingCall is a request waiting for its response: a Call's, which
 // waits on ch, or a Go's (ch nil), whose failure readLoop reports on
-// AsyncErrs itself.
+// AsyncErrs itself, and which a GoThen's then also hears about.
 type pendingCall struct {
 	ch     chan result
 	method string
+	then   func(json.RawMessage, error)
 }
 
 // ErrConnLost is the error a call gets when the connection ended, or
@@ -363,15 +364,23 @@ func (c *Conn) readLoop() {
 		c.ws.CloseNow()
 		c.pmu.Lock()
 		c.ended = true
+		var thens []func(json.RawMessage, error)
 		for id, p := range c.pending {
 			if p.ch != nil {
 				p.ch <- result{err: ErrConnLost}
 			} else {
 				c.lost = append(c.lost, p.method)
+				if p.then != nil {
+					thens = append(thens, p.then)
+				}
 			}
 			delete(c.pending, id)
 		}
 		c.pmu.Unlock()
+		// Once LostCalls holds them, and before Events closes.
+		for _, then := range thens {
+			then(nil, ErrConnLost)
+		}
 		// Last, so that once Events is closed, Err is set, Reconnect
 		// works, and LostCalls is complete.
 		c.closeEvents()
@@ -451,19 +460,26 @@ func (c *Conn) LostCalls() []string {
 }
 
 // answer delivers a response: to the Call waiting on it, or for a Go
-// call, its failure to AsyncErrs.
+// call, its failure to AsyncErrs, and then the response to a GoThen's
+// then.
 func (c *Conn) answer(p pendingCall, r result) {
 	switch {
 	case p.ch != nil:
 		p.ch <- r
+		return
 	case r.err != nil:
 		c.asyncErr(&CallError{Method: p.method, Err: r.err})
+	}
+	if p.then != nil {
+		p.then(r.payload, r.err)
 	}
 }
 
 // send writes a request. A Call passes wait, and gets the channel its
-// response comes on.
-func (c *Conn) send(method string, payload any, wait bool) (chan result, error) {
+// response comes on; a GoThen passes then. A call lost here, before it
+// was written, is the caller's to report to then: send returns
+// ErrConnLost for it.
+func (c *Conn) send(method string, payload any, wait bool, then func(json.RawMessage, error)) (chan result, error) {
 	id := strconv.FormatUint(c.nextID.Add(1), 10)
 	req := map[string]any{"type": "request", "id": id, "method": method}
 	if payload != nil {
@@ -485,7 +501,7 @@ func (c *Conn) send(method string, payload any, wait bool) (chan result, error) 
 		c.pmu.Unlock()
 		return nil, ErrConnLost
 	}
-	c.pending[id] = pendingCall{ch: ch, method: method}
+	c.pending[id] = pendingCall{ch: ch, method: method, then: then}
 	c.pmu.Unlock()
 	// Writes are serialized so ordered methods (keys, focus, layout) reach
 	// the server in the order they were issued.
@@ -494,16 +510,20 @@ func (c *Conn) send(method string, payload any, wait bool) (chan result, error) 
 	c.wmu.Unlock()
 	if err != nil {
 		// Unless readLoop has already taken the call as lost, it is
-		// lost now: once, either way.
+		// lost now: once, either way. If readLoop took it, it reported
+		// it (to ch, LostCalls, and then), so this is no error here.
 		c.pmu.Lock()
-		if _, ok := c.pending[id]; ok {
+		_, ok := c.pending[id]
+		if ok {
 			delete(c.pending, id)
 			if !wait {
 				c.lost = append(c.lost, method)
 			}
 		}
 		c.pmu.Unlock()
-		return nil, fmt.Errorf("%w: %w", ErrConnLost, err)
+		if ok {
+			return nil, fmt.Errorf("%w: %w", ErrConnLost, err)
+		}
 	}
 	return ch, nil
 }
@@ -511,7 +531,7 @@ func (c *Conn) send(method string, payload any, wait bool) (chan result, error) 
 // Call invokes a method and waits for its result. If out is non-nil the
 // result is decoded into it.
 func (c *Conn) Call(ctx context.Context, method string, payload, out any) error {
-	ch, err := c.send(method, payload, true)
+	ch, err := c.send(method, payload, true, nil)
 	if err != nil {
 		return fmt.Errorf("%s: %w", method, err)
 	}
@@ -536,8 +556,37 @@ func (c *Conn) Call(ctx context.Context, method string, payload, out any) error 
 // connection ends or made after, isn't reported there: LostCalls lists it,
 // exactly once, by the time Events is closed.
 func (c *Conn) Go(method string, payload any) {
-	if _, err := c.send(method, payload, false); err != nil && !errors.Is(err, ErrConnLost) {
+	c.GoThen(method, payload, nil)
+}
+
+// GoThen is Go, and also calls then exactly once with the outcome:
+//
+//   - with the result, or the server's *APIError (which also goes to
+//     AsyncErrs, as for Go), on the read goroutine before it reads the
+//     next message;
+//   - with ErrConnLost, on the read goroutine, for a call still unanswered
+//     when the connection ends (whether the server went away, the pinger
+//     gave up on it, or Abandon or Close ended it), once LostCalls holds
+//     the call and before Events is closed;
+//   - with ErrConnLost, on the caller before GoThen returns, for a call
+//     made after the connection ended, or whose write failed before the
+//     read goroutine took it as lost; LostCalls holds it, and Events may
+//     already be closed; or with the error, there too, for one that
+//     couldn't be encoded (which also goes to AsyncErrs).
+//
+// then must not block. It may call LostCalls and Err, but nothing else on
+// the Conn: it runs on the read goroutine, holding up every response and
+// event behind it. A nil then makes GoThen exactly Go.
+func (c *Conn) GoThen(method string, payload any, then func(result json.RawMessage, err error)) {
+	_, err := c.send(method, payload, false, then)
+	if err == nil {
+		return
+	}
+	if !errors.Is(err, ErrConnLost) {
 		c.asyncErr(&CallError{Method: method, Err: err})
+	}
+	if then != nil {
+		then(nil, err)
 	}
 }
 

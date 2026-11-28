@@ -442,6 +442,19 @@ func TestLostCalls(t *testing.T) {
 	})
 }
 
+// closedHooks holds per-Conn hooks for eventsClosed, which is set once,
+// before any test runs: a test setting eventsClosed itself would race
+// with read loops that earlier tests left running.
+var closedHooks sync.Map // *Conn -> func()
+
+func init() {
+	eventsClosed = func(c *Conn) {
+		if h, ok := closedHooks.Load(c); ok {
+			h.(func())()
+		}
+	}
+}
+
 // LostCalls is complete when Events closes, not just soon after: the
 // test stops the reader right as it closes Events and looks then.
 func TestLostCallsCompleteWhenEventsClose(t *testing.T) {
@@ -451,14 +464,11 @@ func TestLostCallsCompleteWhenEventsClose(t *testing.T) {
 		c := dialControl(t, f)
 		release := make(chan struct{})
 		got := make(chan []string, 1)
-		saved := eventsClosed
-		eventsClosed = func(cc *Conn) {
-			if cc == c {
-				got <- c.LostCalls()
-				<-release
-			}
-		}
-		defer func() { eventsClosed = saved }()
+		closedHooks.Store(c, func() {
+			got <- c.LostCalls()
+			<-release
+		})
+		defer closedHooks.Delete(c)
 		for range 10 {
 			c.Go("x.held", nil)
 		}

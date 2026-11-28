@@ -78,9 +78,14 @@ func ms(v ...int) []time.Duration {
 	return d
 }
 
-func take(blocks ...string) call {
+func take(blocks ...string) call { return ownCall("take", blocks) }
+
+// ask is own_block with mode request.
+func ask(blocks ...string) call { return ownCall("request", blocks) }
+
+func ownCall(mode string, blocks []string) call {
 	b, _ := json.Marshal(blocks)
-	return call{"session.own_block", `{"block_ids":` + string(b) + `,"mode":"take","session_id":"sess"}`}
+	return call{"session.own_block", `{"block_ids":` + string(b) + `,"mode":"` + mode + `","session_id":"sess"}`}
 }
 
 func isResize(cl call, block string) bool {
@@ -266,9 +271,9 @@ func TestReconnectResumed(t *testing.T) {
 	})
 }
 
-// A new client closes and reopens its streams and claims and sizes its
-// blocks as a fresh attach does, but keeps pane modes and the overlay; a
-// pane that isn't ready still reads as nil.
+// A new client closes and reopens its streams and requests and sizes its
+// blocks, but keeps pane modes and the overlay; a pane that isn't ready
+// still reads as nil.
 func TestReconnectNewClient(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, f, l := loopClient(t)
@@ -288,7 +293,7 @@ func TestReconnectNewClient(t *testing.T) {
 		if !s0.isClosed() || opens["b0"] != 2 || opens["b2"] != 2 {
 			t.Errorf("old stream closed %v, opens %v", s0.isClosed(), opens)
 		}
-		if calls := nl.sent(); len(calls) != 3 || calls[0] != take("b0", "b2") {
+		if calls := nl.sent(); len(calls) != 3 || calls[0] != ask("b0", "b2") {
 			t.Errorf("after reattach sent %v", calls)
 		}
 		onLoop(t, c, func() {
@@ -303,8 +308,9 @@ func TestReconnectNewClient(t *testing.T) {
 	})
 }
 
-// Blocks claimed at the first attach are claimed again by a new client.
-func TestNewClientReclaimsBlocks(t *testing.T) {
+// Blocks taken at the first attach are requested by a new client, which
+// takes nothing: it wasn't the user's doing.
+func TestNewClientRequestsBlocks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, f, l := loopClient(t, withLayout(ownersView("", "", "")))
 		f.setPlan(dialStep{}, dialStep{forget: true})
@@ -315,14 +321,14 @@ func TestNewClientReclaimsBlocks(t *testing.T) {
 		}
 		l.drop()
 		settle(time.Second)
-		if calls := f.newest().sent(); len(calls) == 0 || calls[0] != take("b0", "b2", "b3") {
-			t.Errorf("after a new-client reconnect sent %v, want %v first", calls, take("b0", "b2", "b3"))
+		if calls := f.newest().sent(); len(calls) == 0 || calls[0] != ask("b0", "b2", "b3") {
+			t.Errorf("after a new-client reconnect sent %v, want %v first", calls, ask("b0", "b2", "b3"))
 		}
 	})
 }
 
 // A client down longer than the server keeps it comes back as a new one:
-// its panes are reopened once each and its blocks claimed again.
+// its panes are reopened once each and its blocks requested.
 func TestReconnectAfterTokenExpired(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, f, l := loopClient(t)
@@ -337,8 +343,8 @@ func TestReconnectAfterTokenExpired(t *testing.T) {
 		if opens["b0"] != 2 || opens["b2"] != 2 {
 			t.Errorf("opens %v, want each block reopened once", opens)
 		}
-		if calls := f.newest().sent(); len(calls) == 0 || calls[0] != take("b0", "b2") {
-			t.Errorf("sent %v, want the blocks claimed again", calls)
+		if calls := f.newest().sent(); len(calls) == 0 || calls[0] != ask("b0", "b2") {
+			t.Errorf("sent %v, want the blocks requested", calls)
 		}
 		onLoop(t, c, func() {
 			if c.clientID != "new1" || c.link.Resumed() {
@@ -348,9 +354,10 @@ func TestReconnectAfterTokenExpired(t *testing.T) {
 	})
 }
 
-// After a resumed reconnect trex claims a block with no owner, leaves one
-// another client took to the next typed key, and leaves its own alone.
-// After a new-client reconnect it claims them all, as a fresh attach does.
+// After a resumed reconnect trex claims nothing: a block with no owner
+// and one another client took both wait for the next typed key, which
+// takes them with no resize, since the server kept trex's sizes. After a
+// new-client reconnect to a restarted server it requests them all.
 func TestReconnectOwnership(t *testing.T) {
 	for _, newClient := range []bool{false, true} {
 		t.Run(fmt.Sprintf("newClient=%v", newClient), func(t *testing.T) {
@@ -367,18 +374,18 @@ func TestReconnectOwnership(t *testing.T) {
 				nl := f.newest()
 				calls := nl.sent()
 				if newClient {
-					if len(calls) != 4 || calls[0] != take("b0", "b2", "b3") {
+					if len(calls) != 4 || calls[0] != ask("b0", "b2", "b3") {
 						t.Errorf("new client sent %v", calls)
 					}
 					return
 				}
-				if len(calls) != 2 || calls[0] != take("b2") || !isResize(calls[1], "b2") {
-					t.Errorf("resumed client sent %v, want b2 claimed and sized", calls)
+				if len(calls) != 0 {
+					t.Errorf("resumed client sent %v, want nothing", calls)
 				}
 				send(t, c, "a")
 				calls = nl.sent()
-				if len(calls) != 3 || calls[0] != take("b3") || !isResize(calls[1], "b3") || calls[2] != (call{"client.key", keyJSON(t, "a")}) {
-					t.Errorf("a typed key sent %v, want b3 taken back, sized, then the key", calls)
+				if len(calls) != 2 || calls[0] != take("b2", "b3") || calls[1] != (call{"client.key", keyJSON(t, "a")}) {
+					t.Errorf("a typed key sent %v, want b2 and b3 taken, then the key", calls)
 				}
 			})
 		})
@@ -408,8 +415,8 @@ func TestOwnedBlocksNotStolenBack(t *testing.T) {
 					t.Errorf("another client's take sent %v, want nothing", calls)
 				}
 				send(t, c, "a")
-				if calls := nl.sent(); len(calls) != 3 || calls[0] != take("b2") || !isResize(calls[1], "b2") || calls[2] != (call{"client.key", keyJSON(t, "a")}) {
-					t.Errorf("a typed key sent %v, want b2 taken back, sized, then the key", calls)
+				if calls := nl.sent(); len(calls) != 2 || calls[0] != take("b2") || calls[1] != (call{"client.key", keyJSON(t, "a")}) {
+					t.Errorf("a typed key sent %v, want b2 taken back, then the key", calls)
 				}
 			})
 		})
@@ -789,32 +796,44 @@ func TestNoWindows(t *testing.T) {
 					t.Errorf("new-window at a limit: message %q", msg)
 				}
 				send(t, c, "a")
+				// The new window's block is its creator's: ours (the fake
+				// makes it on new-window), or another client's.
+				block := "n1"
 				if ours {
 					send(t, c, "ctrl+b", "c")
-					if got := methods(l.sent()); !slices.Equal(got, []string{"client.key", "session.new_window"}) {
-						t.Errorf("sent %v", got)
-					}
+				} else {
+					l.sent()
+					block = "b9"
+					f.addWindow("w9", block, "rex-app")
 				}
-				f.addWindow("w9", "b9")
 				settle(time.Second)
 				_, opens, _ := f.state()
-				if opens["b9"] != 1 {
+				if opens[block] != 1 {
 					t.Errorf("opens %v", opens)
 				}
-				if got := l.sent(); !slices.Contains(got, take("b9")) {
-					t.Errorf("sent %v, want a claim of b9", got)
+				// Ours is sized; another client's is left alone. Neither
+				// is claimed.
+				got := l.sent()
+				if ours && !slices.Equal(methods(got), []string{"client.key", "session.new_window", "com.superlogical.terminal.resize"}) ||
+					!ours && len(got) != 0 {
+					t.Errorf("sent %v", got)
 				}
 				onLoop(t, c, func() {
-					if c.lay == nil || c.focused() != "b9" {
+					if c.lay == nil || c.focused() != block {
 						t.Errorf("layout %v, focused %q", c.lay, c.focused())
 					}
 				})
 				if msg := refuse("session.focus_next_pane"); msg != "session.focus_next_pane: conflict: no" {
 					t.Errorf("with a window: message %q", msg)
 				}
+				// Typing takes another client's block, then sends the key.
 				send(t, c, "a")
-				if got := methods(l.sent()); !slices.Equal(got, []string{"client.key"}) {
-					t.Errorf("typing sent %v", got)
+				want := []string{"client.key"}
+				if !ours {
+					want = []string{"session.own_block", "com.superlogical.terminal.resize", "client.key"}
+				}
+				if got := methods(l.sent()); !slices.Equal(got, want) {
+					t.Errorf("typing sent %v, want %v", got, want)
 				}
 			})
 		})
@@ -1012,14 +1031,16 @@ func TestLostCommand(t *testing.T) {
 	}
 }
 
-// An error from the server that arrived just before the drop is still
-// shown, whichever the loop takes first.
+// An error from the server that arrived just before the drop is logged,
+// not shown, whichever the loop takes first, so the status line says
+// "reconnecting…".
 func TestAPIErrorBeforeDrop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, f, l := loopClient(t)
 		f.setPlan(dialStep{hang: true})
 		startLoop(t, c)
 		synctest.Wait()
+		logs := captureLog(t)
 		refused := &rex.CallError{Method: "session.new_split", Err: &rex.APIError{Code: "conflict", Message: "no room", Status: 409}}
 		onLoop(t, c, func() { // both ready when the loop next selects
 			l.asyncErrs <- refused
@@ -1027,10 +1048,13 @@ func TestAPIErrorBeforeDrop(t *testing.T) {
 		})
 		synctest.Wait()
 		onLoop(t, c, func() {
-			if m := c.statusModel(); m.Message != refused.Error() {
-				t.Errorf("message %q, want %q", m.Message, refused.Error())
+			if m := c.statusModel(); m.Message != "" || !slices.Contains(m.Indicators, "reconnecting…") {
+				t.Errorf("message %q, indicators %q; want no message and reconnecting…", m.Message, m.Indicators)
 			}
 		})
+		if got := logs.matching(refused.Error()); len(got) != 1 {
+			t.Errorf("log lines with the error: %q, want one", got)
+		}
 	})
 }
 
@@ -1426,31 +1450,60 @@ func TestAttachLeavesOnReturn(t *testing.T) {
 	}
 }
 
-// After a resume, switching to a window trex never showed, whose block
-// another client owns, takes and sizes it, as it would have without the
-// reconnect.
-func TestResumeThenNewWindow(t *testing.T) {
-	for _, reconnect := range []bool{false, true} {
-		t.Run(fmt.Sprintf("reconnect=%v", reconnect), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				c, f, l := loopClient(t, func(f *fakeRex) {
-					f.layout.Windows[1].Layers[0].Blocks[0].Owner = "rex-app"
-				})
-				startLoop(t, c)
-				synctest.Wait()
-				if reconnect {
-					l.drop()
+// Switching to a window whose block another client owns takes it only
+// if the switch was made here, by a prefix command: exactly one take,
+// for the panes shown after the switch, and a resize, since trex never
+// sized b1. A switch another client made takes nothing, nor sizes b1,
+// until a key is typed, which then arrives at trex's size. The same
+// after a resume.
+func TestWindowSwitchTakes(t *testing.T) {
+	for _, here := range []bool{false, true} {
+		for _, reconnect := range []bool{false, true} {
+			t.Run(fmt.Sprintf("here=%v/reconnect=%v", here, reconnect), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					c, f, l := loopClient(t, func(f *fakeRex) {
+						f.layout.Windows[1].Layers[0].Blocks[0].Owner = "rex-app"
+					})
+					startLoop(t, c)
+					synctest.Wait()
+					if reconnect {
+						l.drop()
+						settle(time.Second)
+					}
+					// The window switched from has another client's pane
+					// too: the switch takes only the panes it shows.
+					othersTake(f, "b2", 50, 20)
 					settle(time.Second)
-				}
-				nl := f.newest()
-				nl.sent()
-				f.setActive("w1")
-				settle(time.Second)
-				if calls := nl.sent(); len(calls) != 2 || calls[0] != take("b1") || !isResize(calls[1], "b1") {
-					t.Errorf("switching to w1 sent %v, want b1 taken and sized", calls)
-				}
+					nl := f.newest()
+					nl.sent()
+					if here {
+						send(t, c, "ctrl+b", "n")
+					} else {
+						f.setActive("w1")
+					}
+					settle(time.Second)
+					calls := nl.sent()
+					if here {
+						if len(calls) != 3 || calls[0] != (call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`}) ||
+							calls[1] != take("b1") || !isResize(calls[2], "b1") {
+							t.Errorf("prefix n sent %v, want the switch, then b1 taken and sized", calls)
+						}
+						return
+					}
+					if len(calls) != 0 {
+						t.Errorf("another client's switch sent %v, want nothing", calls)
+					}
+					f.keysSeen()
+					send(t, c, "a")
+					if calls := nl.sent(); len(calls) != 3 || calls[0] != take("b1") || !isResize(calls[1], "b1") {
+						t.Errorf("a typed key sent %v, want b1 taken and sized, then the key", calls)
+					}
+					if keys := f.keysSeen(); len(keys) != 1 || keys[0] != (keyAt{"b1", size{40, 9}}) {
+						t.Errorf("the server got keys %v, want one for b1 at 40x9", keys)
+					}
+				})
 			})
-		})
+		}
 	}
 }
 

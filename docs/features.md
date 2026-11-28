@@ -420,7 +420,7 @@ feature request.
 
 ### #40 Multiple clients per window size policy
 
-**Status Quo:** trex claims panes on attach and on keypress (tmux `window-size latest`).
+**Status Quo:** trex claims panes on attach and on use: a key or paste sent to a pane, or a command run here (tmux `window-size latest`). `claimMode` in internal/client is where a policy would decide.
 
 **Proposed Change:** Add an option for `smallest`/`manual`, or never claim (view at the owner's size, letterboxed).
 

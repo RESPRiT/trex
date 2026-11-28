@@ -60,6 +60,7 @@ func (c *Client) handleInput(ev uv.Event) {
 		c.handleKey(uv.Key(e))
 	case uv.PasteEvent:
 		if block := c.focused(); block != "" && c.paneModes[block] == nil {
+			c.use()
 			c.link.Go("block.event", map[string]any{
 				"session_id": c.session,
 				"block_id":   block,
@@ -84,7 +85,7 @@ func (c *Client) handleKey(k uv.Key) {
 			c.flash("unknown command: " + k.String())
 			return
 		}
-		c.runBinding(b, k)
+		c.runBinding(SrcKey, b, k)
 		return
 	}
 	if name == c.prefixName {
@@ -94,23 +95,24 @@ func (c *Client) handleKey(k uv.Key) {
 	}
 	if m := c.paneModes[c.focused()]; m != nil {
 		if b := c.binding(m.Table(), name); b != nil {
-			c.runBinding(b, k)
+			c.runBinding(SrcModeKey, b, k)
 		}
 		return
 	}
 	if b := c.binding("root", name); b != nil {
-		c.runBinding(b, k)
+		c.runBinding(SrcKey, b, k)
 		return
 	}
-	c.reclaim()
+	c.use()
 	c.sendKey(k)
 }
 
-// runBinding runs a key binding's commands, showing an error in the status
+// runBinding runs a key binding's commands, from src (SrcKey, or
+// SrcModeKey for a pane mode's table), showing an error in the status
 // line. It always redraws, so a command that changes only its own state (a
 // pane mode's) needn't remember to.
-func (c *Client) runBinding(b *command.Binding, k uv.Key) {
-	x := c.newCtx(SrcKey)
+func (c *Client) runBinding(src Source, b *command.Binding, k uv.Key) {
+	x := c.newCtx(src)
 	x.Key, x.Event = b.Key, uv.KeyPressEvent(k)
 	c.dirty = true
 	if err := c.runList(x, b.Cmds); err != nil {

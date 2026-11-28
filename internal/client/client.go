@@ -89,8 +89,48 @@ type sessionState struct {
 	lay     *layout.Result
 	panes   map[string]*paneState
 	opening map[string]bool
-	sizes   map[string]size // sizes trex has requested
-	claimed map[string]bool // blocks trex has claimed
+	// sizes is the size trex last sent each block, which the server
+	// keeps as this client's for the block, applying it whenever the
+	// client becomes the owner.
+	sizes map[string]size
+	// othersSize holds the blocks the view last showed another client
+	// owning, whose size is in effect rather than trex's: if one is left
+	// with no owner, the server applies nobody's, so trex sends its own.
+	// It misses an owner that came and went between two views trex
+	// fetched: such a block keeps that owner's size until trex next
+	// sends its own.
+	othersSize map[string]bool
+	// pending holds the takes trex has sent and not seen answered (see
+	// claim), and claimWhy what the next online applyView claims for.
+	pending  map[string]pendingTake
+	claimWhy claimReason
+	// viewCalls counts the view-changing calls of commands the user ran
+	// here that are unanswered (see goView), the newest sent at viewSent;
+	// past viewCallTimeout they are written off, and viewEpoch, which each
+	// call carries, moves on so that their late replies count for
+	// nothing. answeredAt is when the last one was answered, however.
+	//
+	// owed is set once one was accepted, and then trex claims at the first
+	// view whose revision is at least owedRev, the highest revision the
+	// replies named, and that a fetch sent at or after owedSeq brought
+	// (for a reply that names no revision), once none is outstanding.
+	// fetchSeq numbers the fetches sent, and viewSeq is the newest whose
+	// answer the view shown is at least as new as. Once none is
+	// outstanding, a debt older than owedTimeout since answeredAt is
+	// dropped (expireUse).
+	viewCalls  int
+	viewSent   time.Time
+	viewEpoch  uint64
+	answeredAt time.Time
+	owed       bool
+	owedRev    uint64
+	owedSeq    uint64
+	fetchSeq   uint64
+	viewSeq    uint64
+	// viewRetry is the next try of a session.view that failed, and
+	// viewFails how many have failed in a row (see fetchView).
+	viewRetry *timer
+	viewFails int
 	// retry paces reopening blocks whose streams failed (see paneFailed).
 	retry map[string]*paneRetry
 	// paneModes are by block ID, apart from paneState, so a mode outlives
@@ -100,14 +140,16 @@ type sessionState struct {
 
 func newSessionState(session string, view *rex.View) *sessionState {
 	return &sessionState{
-		session:   session,
-		view:      view,
-		panes:     map[string]*paneState{},
-		opening:   map[string]bool{},
-		sizes:     map[string]size{},
-		claimed:   map[string]bool{},
-		retry:     map[string]*paneRetry{},
-		paneModes: map[string]PaneMode{},
+		session:    session,
+		view:       view,
+		panes:      map[string]*paneState{},
+		opening:    map[string]bool{},
+		sizes:      map[string]size{},
+		othersSize: map[string]bool{},
+		pending:    map[string]pendingTake{},
+		claimWhy:   claimAttach,
+		retry:      map[string]*paneRetry{},
+		paneModes:  map[string]PaneMode{},
 	}
 }
 
@@ -581,8 +623,27 @@ func (c *Client) flashErr(err error) {
 // one short hint instead (msgNoWindows). Every other refusal shows as
 // the server put it, including a conflict for session.new_window, which
 // means a limit was reached.
+//
+// A refused own_block is only logged: the claim was trex's, not the
+// user's, and a refusal (a block that closed meanwhile, say) leaves
+// nothing to do but forget the pending takes, so the next use claims
+// again from the view as it is then.
+//
+// A refusal that came with the connection's end (connLost drains them,
+// and the loop may take one just before it sees the end) is only logged
+// too, so that the status line shows "reconnecting…" rather than an
+// error about a call made on the connection that is gone.
 func (c *Client) handleAsyncErr(err error) {
 	var ce *rex.CallError
+	if errors.As(err, &ce) && ce.Method == "session.own_block" {
+		log.Printf("async: %v", err)
+		clear(c.pending)
+		return
+	}
+	if c.link.Err() != nil {
+		log.Printf("async, with the connection lost: %v", err)
+		return
+	}
 	var apiErr *rex.APIError
 	if len(c.view.Windows) == 0 && errors.As(err, &ce) && noWindowMethods[ce.Method] &&
 		errors.As(err, &apiErr) && apiErr.Code == "conflict" {
@@ -698,6 +759,7 @@ func (c *Client) handleEvent(ev rex.Event) {
 			Revision uint64 `json:"revision"`
 		}
 		if json.Unmarshal(ev.Payload, &p) == nil && p.Revision > c.view.Revision {
+			c.viewFails = 0 // a new change: its fetch gets every retry
 			c.fetchView()
 		}
 	case "session_destroyed":
@@ -710,14 +772,60 @@ func (c *Client) handleEvent(ev rex.Event) {
 	}
 }
 
+// Retrying a session.view that failed. Variables so tests can name them.
+var (
+	// viewRetryMin is the wait before the first retry, doubling for each
+	// failure after, for at most viewRetries retries. With request's 10s
+	// timeout, a fetch and its retries take at most 4 x 10s + 7s.
+	viewRetryMin = time.Second
+	viewRetries  = 3
+)
+
+// fetchView fetches the view, to install it if it is newer than the one
+// shown. A fetch that fails is tried again, through the loop, paced
+// (viewRetryMin, doubling) and at most viewRetries times in a row, one
+// retry at a time; a new change resets the count (handleEvent). A retry
+// does nothing once the connection or the session state was replaced:
+// reattach and setSession bring their own view. Without the retries, a
+// failed fetch would leave the view stale until the next change.
+//
+// Fetches are numbered (fetchSeq): once one has answered, the view shown
+// is at least as new as its answer, whether it installed it or had a
+// newer one (viewSeq).
 func (c *Client) fetchView() {
+	c.fetchSeq++
+	seq := c.fetchSeq
 	request(c, "session.view", map[string]any{"session_id": c.session}, func(v rex.View, err error) {
 		if err != nil {
 			log.Printf("session.view: %v", err)
+			if errors.Is(err, errConnReplaced) || c.viewRetry != nil || c.viewFails >= viewRetries {
+				return
+			}
+			d := viewRetryMin << c.viewFails
+			c.viewFails++
+			gen, sess := c.gen, c.sessionState
+			c.viewRetry = c.after(d, func() {
+				if c.gen != gen || c.sessionState != sess {
+					return
+				}
+				c.viewRetry = nil
+				c.fetchView()
+			})
 			return
 		}
-		if v.Revision >= c.view.Revision {
+		c.viewFails = 0
+		c.viewRetry.Stop()
+		c.viewRetry = nil
+		c.viewSeq = max(c.viewSeq, seq)
+		installed := v.Revision >= c.view.Revision
+		if installed {
 			c.view = &v
+		}
+		due := c.takeOwed()
+		if due {
+			c.claimWhy = claimUse
+		}
+		if installed || due {
 			c.retryFailed()
 			c.applyView()
 		}
@@ -729,83 +837,307 @@ func (c *Client) activeWindow() *rex.Window {
 }
 
 // applyView recomputes the layout, opens streams for newly visible panes,
-// and claims and sizes them. It claims only a visible block trex has
-// never claimed and doesn't own: one the view says trex owns is marked
-// claimed, so that once another client takes it, only a typed key takes
-// it back (reclaim), never a view change. Without a connection it only
-// lays out: reattach claims and sizes again what needs it.
+// claims for claimWhy (see claim), and sizes them. It sends a pane its
+// size only when trex owns it, nobody does, or trex's take of it is
+// pending, and only when that size changed: a pane another client owns
+// keeps that client's size, and the server applies trex's size by
+// itself when trex becomes its owner (by a take, a restore, or passing
+// down the line). A pane another client owned, left with no owner,
+// counts as changed (othersSize). Without a connection it only lays
+// out: reattach claims and sizes again what needs it.
 func (c *Client) applyView() {
 	c.dirty = true
 	c.closeGoneModes()
 	win := c.activeWindow()
-	if win == nil {
-		c.lay = nil
-		return
+	c.lay = nil
+	if win != nil {
+		c.lay = layout.Compute(win, layout.Rect{X: 0, Y: 0, W: c.w, H: c.h - 1})
 	}
-	c.lay = layout.Compute(win, layout.Rect{X: 0, Y: 0, W: c.w, H: c.h - 1})
 	if !c.online() {
 		return
 	}
-
-	owners := map[string]string{}
-	for _, l := range win.Layers {
-		for _, b := range l.Blocks {
-			owners[b.BlockID] = b.Owner
-		}
-	}
-	var claim []string
-	for _, lp := range c.lay.Panes {
-		id := lp.BlockID
-		if _, ok := c.panes[id]; !ok && !c.opening[id] {
-			c.open(id)
-		}
-		switch {
-		case owners[id] == c.clientID:
-			c.claimed[id] = true
-		case !c.claimed[id]:
-			claim = append(claim, id)
-		}
-	}
-	if len(claim) > 0 {
-		c.link.Go("session.own_block", map[string]any{"session_id": c.session, "block_ids": claim, "mode": "take"})
-		for _, id := range claim {
-			c.claimed[id] = true
-			delete(c.sizes, id) // send the size again now that we own it
-		}
-	}
-	for _, lp := range c.lay.Panes {
-		want := size{lp.Rect.W, lp.Rect.H}
-		if c.sizes[lp.BlockID] == want {
+	why := c.claimWhy
+	c.claimWhy = claimNone
+	owners := blockOwners(c.view)
+	c.settleTakes(owners)
+	for id, o := range owners {
+		if o != "" && o != c.clientID {
+			c.othersSize[id] = true
 			continue
 		}
-		c.sizes[lp.BlockID] = want
+		if o == "" && c.othersSize[id] {
+			delete(c.sizes, id) // the other client's size stayed: send ours
+		}
+		delete(c.othersSize, id)
+	}
+	if win == nil {
+		return
+	}
+	for _, lp := range c.lay.Panes {
+		if _, ok := c.panes[lp.BlockID]; !ok && !c.opening[lp.BlockID] {
+			c.open(lp.BlockID)
+		}
+	}
+	c.claim(why, owners)
+	for _, lp := range c.lay.Panes {
+		id, want := lp.BlockID, size{lp.Rect.W, lp.Rect.H}
+		if o := owners[id]; o != "" && o != c.clientID && !c.taking(id) {
+			continue // another client's: it keeps that client's size
+		}
+		if c.sizes[id] == want {
+			continue
+		}
+		c.sizes[id] = want
 		c.link.Go("com.superlogical.terminal.resize", map[string]any{
 			"session_id": c.session,
-			"block_id":   lp.BlockID,
+			"block_id":   id,
 			"args":       map[string]any{"columns": want.w, "rows": want.h},
 		})
 	}
 }
 
-// reclaim takes back the visible panes if another client has taken them,
-// such as the Rex app. It runs when the user types in trex, so the panes
-// follow whichever client was used last, like tmux's window-size latest.
-//
-// It also gives blocks whose streams failed another try (retryFailed).
-func (c *Client) reclaim() {
-	win := c.activeWindow()
-	if win == nil {
-		return
-	}
-	c.retryFailed()
-	for _, l := range win.Layers {
-		for _, b := range l.Blocks {
-			if b.Owner != "" && b.Owner != c.clientID && c.claimed[b.BlockID] {
-				delete(c.claimed, b.BlockID)
+// blockOwners maps each block in v's windows to its owner, "" for none.
+func blockOwners(v *rex.View) map[string]string {
+	owners := map[string]string{}
+	for _, w := range v.Windows {
+		for _, l := range w.Layers {
+			for _, b := range l.Blocks {
+				owners[b.BlockID] = b.Owner
 			}
 		}
 	}
+	return owners
+}
+
+// claimReason is why trex claims the visible panes (see claim).
+type claimReason int
+
+const (
+	claimNone      claimReason = iota
+	claimAttach                // the user attached
+	claimReconnect             // a new client after a reconnect
+	claimUse                   // the user used this client (see use)
+)
+
+// claimMode is how trex claims for why: own_block's mode, or "" for no
+// claim. It is the one place a size policy decides.
+func claimMode(why claimReason) string {
+	switch why {
+	case claimAttach, claimUse:
+		return "take"
+	case claimReconnect:
+		return "request"
+	}
+	return ""
+}
+
+// claimTimeout is how long a take stays pending at most (see claim).
+// A variable so tests can name it.
+var claimTimeout = 3 * time.Second
+
+// pendingTake is a take trex sent: the owner the view showed for the
+// block then, and when.
+type pendingTake struct {
+	owner string
+	at    time.Time
+}
+
+// claim claims the visible panes for why, with claimMode's mode.
+//
+// trex claims blocks (session.own_block) only when the user attaches, or
+// uses this client (see use); then it takes the visible panes. A new
+// client after a reconnect only requests what nobody owns. A view change
+// never claims: a block trex created is already its own, since the
+// server makes the creator the owner. A take still pending is not sent
+// again until the view shows the block's owner changed, the server
+// refuses it, the connection is replaced, or claimTimeout passes.
+//
+// A pane trex owns is never claimed, nor one whose take is pending;
+// "request" asks only for panes nobody owns, and isn't pending, since
+// nothing sends it again.
+func (c *Client) claim(why claimReason, owners map[string]string) {
+	mode := claimMode(why)
+	if mode == "" {
+		return
+	}
+	var ids []string
+	for _, lp := range c.lay.Panes {
+		id, o := lp.BlockID, owners[lp.BlockID]
+		if o == c.clientID || c.taking(id) || mode == "request" && o != "" {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	c.link.Go("session.own_block", map[string]any{"session_id": c.session, "block_ids": ids, "mode": mode})
+	if mode == "take" {
+		for _, id := range ids {
+			c.pending[id] = pendingTake{owner: owners[id], at: time.Now()}
+		}
+	}
+}
+
+// taking reports whether trex's take of block is pending.
+func (c *Client) taking(block string) bool {
+	p, ok := c.pending[block]
+	return ok && time.Since(p.at) < claimTimeout
+}
+
+// settleTakes forgets the pending takes the view has answered: the
+// block's owner changed since the take was sent (to trex or to another
+// client), or the block is gone; and those past claimTimeout.
+func (c *Client) settleTakes(owners map[string]string) {
+	for id, p := range c.pending {
+		if o, ok := owners[id]; !ok || o != p.owner || !c.taking(id) {
+			delete(c.pending, id)
+		}
+	}
+}
+
+// Bounds on use's debts (see expireUse). Variables so tests can name
+// them.
+var (
+	// owedTimeout is how long after the last reply a claim waits for its
+	// view: longer than a fetch with all its retries takes (fetchView),
+	// so it is dropped only when the view isn't coming.
+	owedTimeout = time.Minute
+	// viewCallTimeout is how long goView calls may stay unanswered on a
+	// live connection before they are written off. The server holds a
+	// call behind an ordered one still running, such as an action from
+	// the configuration waiting on a prompt, which "can be minutes"
+	// (llms.txt); this is generously longer.
+	viewCallTimeout = 10 * time.Minute
+)
+
+// expireUse writes off goView calls unanswered past viewCallTimeout, and
+// drops a claim owed whose view hasn't come within owedTimeout of the
+// last answer (a result or a refusal) once no call is outstanding, so
+// its clock runs only while it waits for the view alone; while a call is
+// outstanding, the write-off bounds it. It logs each. It only ever
+// cancels a claim, never makes one: the user's next use claims anyway.
+func (c *Client) expireUse() {
+	now := time.Now()
+	if c.viewCalls > 0 && now.Sub(c.viewSent) >= viewCallTimeout {
+		log.Printf("ownership: %d view-changing calls unanswered for %v: written off", c.viewCalls, viewCallTimeout)
+		c.viewCalls = 0
+		c.viewEpoch++
+	}
+	if c.owed && c.viewCalls == 0 && now.Sub(c.answeredAt) >= owedTimeout {
+		log.Printf("ownership: the view a command made didn't come within %v of its last answer: claim dropped", owedTimeout)
+		c.owed, c.owedRev, c.owedSeq = false, 0, 0
+	}
+}
+
+// use is the user using this client, which makes trex take the panes it
+// shows, so that they follow the client used last, like tmux's
+// window-size latest. These are use, and nothing else:
+//
+//   - a key forwarded to the pane, a paste forwarded to the pane, and
+//     send-prefix run by the user here (Source.isUse): use takes the
+//     panes shown now, before the input is sent, so that it arrives at
+//     trex's size;
+//   - a view-changing call (goView) of a command the user ran here, from
+//     a root or prefix key binding (SrcKey) or a prompt's accepted
+//     template (SrcPrompt): once the server has answered every such
+//     call, trex takes the panes of the first view at or past the
+//     revision the replies named, or for a reply naming none, of a view
+//     fetched after it (viewAnswered, fetchView), so a window switch made
+//     here takes the window it shows. A call the server
+//     accepts that changes nothing takes the panes shown, as a key does;
+//     a refused one takes nothing, and one lost with the connection
+//     claims once at a resumed attach view. A command that makes no such
+//     call (copy-mode, refresh-client, opening a prompt, one that fails
+//     here) takes nothing;
+//   - later, a mouse click (#8).
+//
+// A known limit: a key forwarded to the pane goes first to the user's Rex
+// configuration, whose Lua bindings may act on it, such as by switching
+// windows on the server. trex took the panes it showed when the key was
+// typed, and doesn't claim the window that key leads to until the next
+// use.
+//
+// Not use: keys a pane mode or an overlay consumes (copy-mode motion,
+// typing in a prompt); commands run from a pane mode's key table, or
+// from a prompt such a key opened (SrcModeKey); and the config
+// (SrcConfig). Without a connection use does nothing: the input is
+// dropped, and a reconnect claims as it does.
+//
+// use also gives blocks whose streams failed another try (retryFailed).
+func (c *Client) use() {
+	if !c.online() {
+		return
+	}
+	c.retryFailed()
+	c.claimWhy = claimUse
 	c.applyView()
+}
+
+// goView sends a command's call that may change the view. It is the one
+// way commands send one. For a command the user ran here (Source.isUse),
+// it counts the call until its reply (GoThen), which makes trex claim the
+// view the call made (see use); otherwise, and without a connection, it
+// is a plain Go.
+func (x *Ctx) goView(method string, payload any) {
+	c := x.c
+	if !x.Src.isUse() || !c.online() {
+		c.link.Go(method, payload)
+		return
+	}
+	c.expireUse()
+	c.viewCalls++
+	c.viewSent = time.Now()
+	gen, sess, epoch := c.gen, c.sessionState, c.viewEpoch
+	c.link.GoThen(method, payload, func(result json.RawMessage, err error) {
+		c.post(func() { c.viewAnswered(gen, sess, epoch, result, err) })
+	})
+}
+
+// viewAnswered takes the reply to a goView call made on connection gen
+// for session state sess in epoch; a reply for an older one is dropped,
+// since reattach or setSession started over, or expireUse wrote it off.
+// An accepted call owes a claim at the revision its reply names, or, for
+// a reply that names none (as client.action's), at the view a fetch sent
+// after the reply brings, since the reply shows the call's effect is in:
+// it sends that fetch, and one already out doesn't count. A refused call
+// owes nothing. Every answer moves answeredAt. A lost one stays
+// counted: the connection has ended, and its loss may reach the loop
+// before connLost does, so reattach settles it, claiming once at a
+// resumed attach view (see reattach).
+func (c *Client) viewAnswered(gen uint64, sess *sessionState, epoch uint64, result json.RawMessage, err error) {
+	if c.gen != gen || c.sessionState != sess || c.viewEpoch != epoch || c.viewCalls == 0 || errors.Is(err, rex.ErrConnLost) {
+		return
+	}
+	c.viewCalls--
+	c.answeredAt = time.Now()
+	if err == nil {
+		var r struct {
+			Revision *uint64 `json:"revision"`
+		}
+		if json.Unmarshal(result, &r) == nil && r.Revision != nil {
+			c.owed, c.owedRev = true, max(c.owedRev, *r.Revision)
+		} else {
+			c.owed, c.owedSeq = true, c.fetchSeq+1
+			c.fetchView()
+		}
+	}
+	if c.takeOwed() {
+		c.claimWhy = claimUse
+		c.applyView()
+	}
+}
+
+// takeOwed reports whether the claim owed is due: no goView call is
+// outstanding and the view has reached the revision owed and the fetch
+// owed (owedSeq), within the bounds (expireUse). It clears the debt if so.
+func (c *Client) takeOwed() bool {
+	c.expireUse()
+	if !c.owed || c.viewCalls > 0 || c.view.Revision < c.owedRev || c.viewSeq < c.owedSeq {
+		return false
+	}
+	c.owed, c.owedRev, c.owedSeq = false, 0, 0
+	return true
 }
 
 // open opens block's stream off the loop, on the current connection, and
@@ -894,7 +1226,7 @@ func (c *Client) handleOpened(o opened) {
 
 // handleChunk feeds a chunk to its pane. A stream that ends for good
 // leaves a paneState with the error, shown in the pane. The failure never
-// reopens it by itself: retryFailed does, on the next forwarded key, view
+// reopens it by itself: retryFailed does, on the next forwarded input, view
 // change, resize, or reconnect, so a block that keeps failing is opened
 // once per such event. But a stream opened on an older connection is
 // opened again on the current one at once, since it may have failed only
@@ -978,8 +1310,8 @@ func (c *Client) paneFailed(block string, upSince time.Time) {
 }
 
 // retryFailed forgets the panes whose streams failed for good, so that
-// the applyView that follows opens them again: on a forwarded key
-// (reclaim), a view change, a resize, or a reconnect, never because of a
+// the applyView that follows opens them again: on a forwarded key or
+// paste (use), a view change, a resize, or a reconnect, never because of a
 // failure. A block is retried only once its pacing allows (paneFailed);
 // before that it keeps showing its error. And while its open is out
 // (c.opening), it isn't in c.panes, so nothing opens it again. Without a

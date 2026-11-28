@@ -313,6 +313,8 @@ func (f *fakeServer) control(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		switch {
+		case req.Method == "x.revision": // answers as a view-changing call does
+			resp, _ = json.Marshal(map[string]any{"type": "response", "id": req.ID, "payload": map[string]any{"revision": 7}})
 		case req.Method != "data.connect":
 			resp = fail("method_not_found", 404)
 		case !f.budget():

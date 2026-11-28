@@ -15,6 +15,9 @@ type Spec struct {
 	MinArgs int
 	MaxArgs int    // -1 for no limit
 	Usage   string // "[-hv]", shown after the name
+	// ViewChanging marks a command that may send a call changing what
+	// the session's view shows (a window, a pane, focus, zoom).
+	ViewChanging bool
 }
 
 // UsageLine returns the command's name and usage, for errors and help.

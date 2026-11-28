@@ -9,10 +9,10 @@ import (
 )
 
 func init() {
-	commands.Register(command.Spec{Name: "split-window", Alias: "splitw", Flags: "hv", Usage: "[-hv]"}, cmdSplitWindow)
-	commands.Register(command.Spec{Name: "select-pane", Alias: "selectp", Flags: "DLRUt:", Usage: "[-DLRU] [-t target-pane]"}, cmdSelectPane)
-	commands.Register(command.Spec{Name: "resize-pane", Alias: "resizep", Flags: "Z", Usage: "[-Z]"}, cmdResizePane)
-	commands.Register(command.Spec{Name: "kill-pane", Alias: "killp"}, cmdKillPane)
+	commands.Register(command.Spec{Name: "split-window", Alias: "splitw", Flags: "hv", Usage: "[-hv]", ViewChanging: true}, cmdSplitWindow)
+	commands.Register(command.Spec{Name: "select-pane", Alias: "selectp", Flags: "DLRUt:", Usage: "[-DLRU] [-t target-pane]", ViewChanging: true}, cmdSelectPane)
+	commands.Register(command.Spec{Name: "resize-pane", Alias: "resizep", Flags: "Z", Usage: "[-Z]", ViewChanging: true}, cmdResizePane)
+	commands.Register(command.Spec{Name: "kill-pane", Alias: "killp", ViewChanging: true}, cmdKillPane)
 	commands.Register(command.Spec{Name: "send-keys", Alias: "send", Flags: "XN:t:", MaxArgs: -1,
 		Usage: "-X [-N repeat-count] [-t target-pane] command [argument ...]"}, cmdSendKeys)
 
@@ -38,7 +38,7 @@ func cmdSplitWindow(x *Ctx, a *command.Args) error {
 	if a.Has('h') {
 		dir = "horizontal"
 	}
-	x.c.link.Go("session.new_split", map[string]any{
+	x.goView("session.new_split", map[string]any{
 		"session_id": x.c.session, "anchor_id": block, "direction": dir, "side": "after", "layout": shellLayout(), "focus": true,
 	})
 	return nil
@@ -68,9 +68,9 @@ func cmdSelectPane(x *Ctx, a *command.Args) error {
 	case n > 1:
 		return errors.New("select-pane: only one of -U, -D, -L, -R, or -t")
 	case dir != "":
-		x.c.link.Go("session.focus_direction", map[string]any{"session_id": x.c.session, "direction": dir, "wrap": true})
+		x.goView("session.focus_direction", map[string]any{"session_id": x.c.session, "direction": dir, "wrap": true})
 	case t == ":.+":
-		x.c.link.Go("session.focus_next_pane", map[string]any{"session_id": x.c.session})
+		x.goView("session.focus_next_pane", map[string]any{"session_id": x.c.session, "wrap": true})
 	case hasT:
 		// No other target resolves yet; when one does, focus it here.
 		_, err := x.Pane(a)
@@ -89,7 +89,7 @@ func cmdResizePane(x *Ctx, a *command.Args) error {
 	if err != nil || block == "" || win == nil {
 		return err
 	}
-	x.c.link.Go("session.zoom_block", map[string]any{"session_id": x.c.session, "block_id": block, "zoom": win.TiledZoomedBlockID == ""})
+	x.goView("session.zoom_block", map[string]any{"session_id": x.c.session, "block_id": block, "zoom": win.TiledZoomedBlockID == ""})
 	return nil
 }
 
@@ -98,7 +98,7 @@ func cmdKillPane(x *Ctx, a *command.Args) error {
 	if err != nil || block == "" {
 		return err
 	}
-	x.c.link.Go("block.close", map[string]any{"session_id": x.c.session, "block_id": block, "undoable": true})
+	x.goView("block.close", map[string]any{"session_id": x.c.session, "block_id": block, "undoable": true})
 	return nil
 }
 

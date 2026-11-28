@@ -98,7 +98,7 @@ func cmdCommandPrompt(x *Ctx, a *command.Args) error {
 			c.flash(err.Error())
 			return
 		}
-		px := c.newCtx(SrcPrompt, withPane(target))
+		px := c.newCtx(x.Src.template(), withPane(target))
 		if err := c.runList(px, l); err != nil {
 			px.onErr(err)
 		}

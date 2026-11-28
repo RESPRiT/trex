@@ -139,9 +139,20 @@ regex` where tmux says nothing; a search taking more than a second stops
 with `search timed out`; and the last search isn't kept when copy mode is
 left and entered again.
 
-While attached, trex owns the panes it shows, so they take its size. When
-another client (such as Rex.app) takes them back, typing in trex reclaims
-them, like tmux's `window-size latest`.
+Panes follow the client used last, like tmux's `window-size latest`:
+trex takes the panes it shows, so they take its size, when it attaches
+and when you use it: typing or pasting into a pane, or running a trex
+command that changes what is shown (from a key binding or the command
+prompt), once the server has done it, so `prefix n` takes the window it
+switches to. Commands that change nothing on the server, such as
+`copy-mode` and `refresh-client`, take nothing, and nor do keys that a
+mode such as copy mode handles. Until then a pane another client (such
+as Rex.app) owns keeps that client's size, even when that client splits
+it or switches window; a pane nobody owns takes trex's size without
+being taken. One known limit: a key typed into a pane goes first to your
+Rex configuration, whose Lua bindings may act on it, say by switching
+windows; trex takes the panes it showed when you typed the key, and the
+window that key leads to only at your next use.
 
 ## How it works
 

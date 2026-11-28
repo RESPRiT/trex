@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -44,6 +45,27 @@ type fakeLink struct {
 	holdReplies bool
 	unanswered  []string
 	lost        []string
+	// holdOwn holds own_block calls unapplied, as a server that hasn't
+	// got to them yet, until releaseOwn.
+	holdOwn bool
+	heldOwn []string
+	// GoThen calls: thens lists their methods; refuse refuses a method
+	// (to AsyncErrs and its then); holdView holds a method's calls
+	// unapplied and unanswered until applyHeld and answerHeld. Calls
+	// held, applied but unanswered, or held by holdReplies are lost when
+	// the link ends, their thens told then.
+	thens  []string
+	refuse map[string]error
+	// noRevision answers a method's GoThen calls with no revision.
+	noRevision map[string]bool
+	// gateView holds each session.view's answer, as the view was when
+	// the call was made, until the test closes its channel in viewGates.
+	gateView  bool
+	viewGates []chan struct{}
+	holdView  map[string]bool
+	held      []thenCall
+	applied   []thenCall
+	waiting   []thenCall
 	// closeBlock, if set, holds Close until it is closed, like a wedged
 	// server. onClose, if set, is called first.
 	closeBlock chan struct{}
@@ -53,13 +75,25 @@ type fakeLink struct {
 	asyncErrs chan error
 }
 
+// thenCall is a GoThen call the fake hasn't answered yet, with the
+// revision it made once applied.
+type thenCall struct {
+	method string
+	b      []byte
+	then   func(json.RawMessage, error)
+	rev    uint64
+}
+
 func newFakeLink() *fakeLink {
 	return &fakeLink{
-		replies:   map[string]string{},
-		errs:      map[string]error{},
-		hang:      map[string]bool{},
-		events:    make(chan rex.Event, 256),
-		asyncErrs: make(chan error, 64),
+		refuse:     map[string]error{},
+		noRevision: map[string]bool{},
+		holdView:   map[string]bool{},
+		replies:    map[string]string{},
+		errs:       map[string]error{},
+		hang:       map[string]bool{},
+		events:     make(chan rex.Event, 256),
+		asyncErrs:  make(chan error, 64),
 	}
 }
 
@@ -91,13 +125,164 @@ func (l *fakeLink) Go(method string, payload any) {
 	if held {
 		l.unanswered = append(l.unanswered, method)
 	}
+	if !held && method == "session.own_block" && l.holdOwn {
+		l.heldOwn = append(l.heldOwn, string(b))
+		held = true
+	}
 	l.mu.Unlock()
-	if l.srv != nil && !held && method == "session.own_block" {
-		var p struct {
-			BlockIDs []string `json:"block_ids"`
-		}
-		json.Unmarshal(b, &p)
-		l.srv.own(l.clientID, p.BlockIDs)
+	if l.srv != nil && !held {
+		l.srv.handleGo(l, method, b)
+	}
+}
+
+// GoThen is Go that answers then: refused (refuse), held (holdView,
+// holdReplies), or applied at once and answered with the revision after
+// it, as the server does. Without a server it answers {}.
+func (l *fakeLink) GoThen(method string, payload any, then func(json.RawMessage, error)) {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		panic(err)
+	}
+	l.mu.Lock()
+	if l.stale("GoThen " + method) {
+		l.mu.Unlock()
+		return
+	}
+	l.calls = append(l.calls, call{method, string(b)})
+	l.thens = append(l.thens, method)
+	tc := thenCall{method: method, b: b, then: then}
+	switch {
+	case l.holdReplies:
+		l.unanswered = append(l.unanswered, method)
+		l.waiting = append(l.waiting, tc)
+		l.mu.Unlock()
+		return
+	case l.holdView[method]:
+		l.held = append(l.held, tc)
+		l.mu.Unlock()
+		return
+	}
+	refused := l.refuse[method]
+	l.mu.Unlock()
+	if refused != nil {
+		l.asyncErrs <- &rex.CallError{Method: method, Err: refused}
+		then(nil, refused)
+		return
+	}
+	tc = l.apply(tc)
+	l.answer(tc)
+}
+
+// apply applies a GoThen call on the server and notes the revision after.
+func (l *fakeLink) apply(tc thenCall) thenCall {
+	if l.srv != nil {
+		l.srv.handleGo(l, tc.method, tc.b)
+		tc.rev = l.srv.revision()
+	}
+	return tc
+}
+
+// answer answers an applied GoThen call with its revision.
+func (l *fakeLink) answer(tc thenCall) {
+	l.mu.Lock()
+	bare := l.noRevision[tc.method]
+	l.mu.Unlock()
+	if l.srv == nil || bare {
+		tc.then(json.RawMessage(`{}`), nil)
+		return
+	}
+	tc.then(json.RawMessage(fmt.Sprintf(`{"revision":%d}`, tc.rev)), nil)
+}
+
+// applyHeld applies the calls holdView held, without answering them, and
+// stops holding.
+func (l *fakeLink) applyHeld() {
+	l.mu.Lock()
+	held := l.held
+	l.held, l.holdView = nil, map[string]bool{}
+	l.mu.Unlock()
+	for _, tc := range held {
+		tc = l.apply(tc)
+		l.mu.Lock()
+		l.applied = append(l.applied, tc)
+		l.mu.Unlock()
+	}
+}
+
+// answerHeld answers the calls applyHeld applied.
+func (l *fakeLink) answerHeld() {
+	l.mu.Lock()
+	applied := l.applied
+	l.applied = nil
+	l.mu.Unlock()
+	for _, tc := range applied {
+		l.answer(tc)
+	}
+}
+
+// releaseOne applies and answers the first call holdView held, and keeps
+// holding the rest.
+func (l *fakeLink) releaseOne() {
+	l.mu.Lock()
+	if len(l.held) == 0 {
+		l.mu.Unlock()
+		l.t.Errorf("releaseOne: nothing held")
+		return
+	}
+	tc := l.held[0]
+	l.held = l.held[1:]
+	l.mu.Unlock()
+	l.answer(l.apply(tc))
+}
+
+// releaseHeld applies and answers the calls holdView held.
+func (l *fakeLink) releaseHeld() {
+	l.applyHeld()
+	l.answerHeld()
+}
+
+// thenMethods returns the methods sent with GoThen so far and forgets
+// them.
+func (l *fakeLink) thenMethods() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	m := l.thens
+	l.thens = nil
+	return m
+}
+
+// loseThens takes the GoThen calls the link hasn't answered as lost: in
+// LostCalls, then their thens told, as rex.Conn does when the connection
+// ends.
+func (l *fakeLink) loseThens() {
+	l.mu.Lock()
+	var thens []thenCall
+	for _, tc := range append(append(l.held, l.applied...), l.waiting...) {
+		thens = append(thens, tc)
+	}
+	for _, tc := range append(l.held, l.applied...) {
+		l.lost = append(l.lost, tc.method) // waiting ones are in unanswered
+	}
+	l.held, l.applied, l.waiting = nil, nil, nil
+	l.mu.Unlock()
+	for _, tc := range thens {
+		tc.then(nil, rex.ErrConnLost)
+	}
+}
+
+// releaseOwn applies the own_block calls holdOwn held, in order, and
+// stops holding them.
+func (l *fakeLink) releaseOwn() {
+	l.mu.Lock()
+	held := l.heldOwn
+	l.heldOwn, l.holdOwn = nil, false
+	ended := l.ended
+	l.mu.Unlock()
+	if ended {
+		return
+	}
+	for _, b := range held {
+		l.srv.handleGo(l, "session.own_block", []byte(b))
 	}
 }
 
@@ -126,6 +311,20 @@ func (l *fakeLink) Call(ctx context.Context, method string, payload, out any) er
 			reply, ok = l.srv.attachReply(l.clientID), true
 		case "session.view":
 			reply, ok = l.srv.viewReply(), true
+			l.mu.Lock()
+			var gate chan struct{}
+			if l.gateView {
+				gate = make(chan struct{})
+				l.viewGates = append(l.viewGates, gate)
+			}
+			l.mu.Unlock()
+			if gate != nil {
+				select {
+				case <-gate:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
 		}
 	}
 	if !ok {
@@ -170,8 +369,11 @@ func (l *fakeLink) Close() error {
 	l.mu.Lock()
 	l.closes++
 	l.mu.Unlock()
-	if l.end() && l.srv != nil {
-		l.srv.leave(l)
+	if l.end() {
+		l.loseThens()
+		if l.srv != nil {
+			l.srv.leave(l)
+		}
 	}
 	return nil
 }
@@ -181,8 +383,11 @@ func (l *fakeLink) Abandon() {
 	l.mu.Lock()
 	l.abandons++
 	l.mu.Unlock()
-	if l.end() && l.srv != nil {
-		l.srv.lost(l)
+	if l.end() {
+		l.loseThens()
+		if l.srv != nil {
+			l.srv.lost(l)
+		}
 	}
 }
 
@@ -250,6 +455,9 @@ func (l *fakeLink) dropWith(err error) {
 	l.ended = true
 	l.err = err
 	l.lost, l.unanswered = l.unanswered, nil
+	l.mu.Unlock()
+	l.loseThens()
+	l.mu.Lock()
 	close(l.events)
 	l.mu.Unlock()
 	if l.srv != nil {
@@ -324,12 +532,25 @@ const keepClient = 60 * time.Second
 var errOverBudget = errors.New("fake server: budget spent")
 
 // fakeRex is a fake Rex server behind fakeLinks. It keeps clients by
-// reconnect token for keepClient after their connection drops, and the
-// owner of each block: own_block takes blocks; a client whose connection
-// drops loses its blocks, and gets back on resume those nobody took
-// meanwhile; one that leaves loses them for good. Each change emits
-// session_view_changed with the next revision to every live link, and the
-// first window's label names the revision. It answers reconnects from a
+// reconnect token for keepClient after their connection drops, and
+// ownership as the real server does (checked on rex 0.1.0-preview.25):
+//
+//   - own_block "take" makes the caller the owner; "request" only of
+//     blocks with none; an ID that isn't a block fails it with
+//     bad_request, changing nothing. Either puts the caller in line. A
+//     call that changes no owner emits nothing.
+//   - A client that creates a block (new_split, new_window) owns it.
+//   - A block whose owner drops or leaves passes to the connected client
+//     in line that claimed it most recently, takes ahead of requests, or
+//     to nobody. A dropped owner that resumes gets it back, even from the
+//     client it passed to, unless someone claimed it since.
+//   - resize applies at once if the caller owns the block or nobody
+//     does, and is kept as the caller's size; a client that becomes the
+//     owner gets its kept size applied.
+//
+// Clients other than links (setOwner's) count as connected. Each change
+// emits session_view_changed with the next revision to every live link,
+// and the first window's label names the revision. It answers reconnects from a
 // script, opens fake streams, and enforces dial and open budgets: the call
 // that spends one fails the test and quits the client, so a client that
 // loops ends at once, with bounded memory, even on the fake clock.
@@ -350,8 +571,17 @@ type fakeRex struct {
 
 	layout rex.View          // windows and blocks; Revision is the first revision
 	owners map[string]string // block -> owner, "" for none
-	lostBy map[string]string // block -> the client whose drop left it with no owner
+	lostBy map[string]string // block -> the client whose drop lost it, until someone claims it
+	line   map[string][]lineEntry
 	rev    uint64
+
+	size      map[string]size            // block -> its terminal's size
+	desired   map[string]map[string]size // block -> client -> the size it last requested
+	keys      []keyAt                    // client.key calls, with the focused block's size then
+	newBlocks int
+	// holdEvents holds session_view_changed until releaseEvents, so a
+	// reply can arrive before the event for its change.
+	holdEvents bool
 
 	opens     map[string]int
 	openTimes map[string][]time.Time
@@ -378,6 +608,9 @@ func newFakeRex(t *testing.T, c *Client) *fakeRex {
 		layout:    l,
 		owners:    map[string]string{},
 		lostBy:    map[string]string{},
+		line:      map[string][]lineEntry{},
+		size:      map[string]size{},
+		desired:   map[string]map[string]size{},
 		opens:     map[string]int{},
 		openTimes: map[string][]time.Time{},
 		openErr:   map[string]error{},
@@ -396,6 +629,9 @@ func (f *fakeRex) start() {
 		for _, l := range w.Layers {
 			for _, b := range l.Blocks {
 				f.owners[b.BlockID] = b.Owner
+				if b.Owner != "" {
+					f.joinLine(b.BlockID, b.Owner, true)
+				}
 			}
 		}
 	}
@@ -441,10 +677,19 @@ func (f *fakeRex) view() rex.View {
 	return v
 }
 
-// changed bumps the revision and tells every live link. Call with f.mu
-// held.
+// changed bumps the revision and tells every live link, unless events
+// are held (holdEvents). Call with f.mu held.
 func (f *fakeRex) changed() {
 	f.rev++
+	if f.holdEvents {
+		return
+	}
+	f.emitChanged()
+}
+
+// emitChanged sends session_view_changed with the revision to every live
+// link. Call with f.mu held.
+func (f *fakeRex) emitChanged() {
 	p, _ := json.Marshal(map[string]any{"revision": f.rev})
 	ev := rex.Event{Session: "sess", Type: "session_view_changed", Payload: p}
 	for _, l := range f.links {
@@ -466,31 +711,245 @@ func (f *fakeRex) attachReply(clientID string) string {
 	return fmt.Sprintf(`{"client_id":%q,"view":%s}`, clientID, b)
 }
 
-// own is session.own_block with mode take.
-func (f *fakeRex) own(clientID string, blocks []string) {
+// lineEntry is a client in line for a block, and how it claimed it.
+type lineEntry struct {
+	client string
+	take   bool
+}
+
+// keyAt is a client.key the server got: the focused block then, and its
+// size.
+type keyAt struct {
+	block string
+	size  size
+}
+
+// handleGo acts on a Go call from l that changes the server's state.
+func (f *fakeRex) handleGo(l *fakeLink, method string, b []byte) {
+	var p struct {
+		BlockID   string   `json:"block_id"`
+		BlockIDs  []string `json:"block_ids"`
+		Mode      string   `json:"mode"`
+		AnchorID  string   `json:"anchor_id"`
+		Direction string   `json:"direction"`
+		WindowID  string   `json:"window_id"`
+		Wrap      bool     `json:"wrap"`
+		Args      struct {
+			Columns int `json:"columns"`
+			Rows    int `json:"rows"`
+		} `json:"args"`
+	}
+	json.Unmarshal(b, &p)
+	switch method {
+	case "session.own_block":
+		if err := f.own(l.clientID, p.BlockIDs, p.Mode); err != nil {
+			l.asyncErrs <- &rex.CallError{Method: method, Err: err}
+		}
+	case "com.superlogical.terminal.resize":
+		f.resize(l.clientID, p.BlockID, size{p.Args.Columns, p.Args.Rows})
+	case "client.key":
+		f.key()
+	case "session.new_split":
+		f.mu.Lock()
+		f.newBlocks++
+		block := fmt.Sprintf("n%d", f.newBlocks)
+		f.mu.Unlock()
+		f.split(p.AnchorID, block, p.Direction, l.clientID)
+	case "session.focus_next_window", "session.focus_previous_window", "session.focus_window":
+		f.mu.Lock()
+		ws := f.layout.Windows
+		i := slices.IndexFunc(ws, func(w rex.Window) bool { return w.WindowID == f.layout.ActiveWindowID })
+		var to string
+		switch step := map[string]int{"session.focus_next_window": 1, "session.focus_previous_window": -1}[method]; {
+		case step == 0:
+			to = p.WindowID
+		case len(ws) == 0:
+		case i+step >= 0 && i+step < len(ws):
+			to = ws[i+step].WindowID
+		case p.Wrap:
+			to = ws[(i+step+len(ws))%len(ws)].WindowID
+		}
+		f.mu.Unlock()
+		if to != "" {
+			f.setActive(to)
+		}
+	case "session.new_window":
+		f.mu.Lock()
+		f.newBlocks++
+		n := f.newBlocks
+		f.mu.Unlock()
+		f.addWindow(fmt.Sprintf("nw%d", n), fmt.Sprintf("n%d", n), l.clientID)
+	}
+}
+
+// own is session.own_block with mode "take" or "request".
+func (f *fakeRex) own(clientID string, blocks []string, mode string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, b := range blocks {
-		f.owners[b] = clientID
-		delete(f.lostBy, b)
+		if _, ok := f.owners[b]; !ok {
+			return &rex.APIError{Code: "bad_request", Message: "no block " + b, Status: 400}
+		}
 	}
-	f.changed()
+	n := 0
+	for _, b := range blocks {
+		take := mode != "request"
+		f.joinLine(b, clientID, take)
+		if f.owners[b] == clientID || !take && f.owners[b] != "" {
+			continue
+		}
+		f.setOwnerLocked(b, clientID)
+		delete(f.lostBy, b)
+		n++
+	}
+	if n > 0 {
+		f.changed()
+	}
+	return nil
+}
+
+// joinLine puts client last in block's line. Call with f.mu held.
+func (f *fakeRex) joinLine(block, client string, take bool) {
+	f.line[block] = append(slices.DeleteFunc(f.line[block], func(e lineEntry) bool { return e.client == client }), lineEntry{client, take})
+}
+
+// setOwnerLocked makes owner own block, applying its kept size. Call
+// with f.mu held.
+func (f *fakeRex) setOwnerLocked(block, owner string) {
+	f.owners[block] = owner
+	if d, ok := f.desired[block][owner]; ok && owner != "" {
+		f.size[block] = d
+	}
+}
+
+// next is who block passes to when its owner, gone, gives it up: the
+// connected client in line that claimed it most recently, takes first,
+// or "" for nobody. Call with f.mu held.
+func (f *fakeRex) next(block, gone string) string {
+	for _, take := range []bool{true, false} {
+		ln := f.line[block]
+		for i := len(ln) - 1; i >= 0; i-- {
+			e := ln[i]
+			if _, away := f.lostAt[e.client]; e.take == take && e.client != gone && !away {
+				return e.client
+			}
+		}
+	}
+	return ""
+}
+
+// dropFromLines takes client out of every line. Call with f.mu held.
+func (f *fakeRex) dropFromLines(client string) {
+	for b, ln := range f.line {
+		f.line[b] = slices.DeleteFunc(ln, func(e lineEntry) bool { return e.client == client })
+	}
+}
+
+// resize is a client's terminal resize.
+func (f *fakeRex) resize(clientID, block string, s size) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.desired[block] == nil {
+		f.desired[block] = map[string]size{}
+	}
+	f.desired[block][clientID] = s
+	if o := f.owners[block]; o == clientID || o == "" {
+		f.size[block] = s
+	}
+}
+
+// key records a client.key with the focused block's size then.
+func (f *fakeRex) key() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if w := f.layout.Window(f.layout.ActiveWindowID); w != nil {
+		f.keys = append(f.keys, keyAt{w.FocusedBlockID, f.size[w.FocusedBlockID]})
+	}
+}
+
+// sizeOf returns block's terminal size.
+func (f *fakeRex) sizeOf(block string) size {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.size[block]
+}
+
+// keysSeen returns the client.key calls so far and forgets them.
+func (f *fakeRex) keysSeen() []keyAt {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := f.keys
+	f.keys = nil
+	return k
+}
+
+// split puts a new block, owned by owner, beside anchor, focused, as
+// new_split does.
+func (f *fakeRex) split(anchor, block, direction, owner string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var place func(n *rex.Node) bool
+	place = func(n *rex.Node) bool {
+		if n == nil {
+			return false
+		}
+		if n.Split != nil {
+			return place(&n.Split.Before) || place(&n.Split.After)
+		}
+		if n.BlockID != anchor {
+			return false
+		}
+		*n = rex.Node{Split: &rex.Split{Direction: direction, Ratio: 0.5, Before: rex.Node{BlockID: anchor}, After: rex.Node{BlockID: block}}}
+		return true
+	}
+	for wi := range f.layout.Windows {
+		w := &f.layout.Windows[wi]
+		for li := range w.Layers {
+			if place(w.Layers[li].Layout) {
+				w.Layers[li].Blocks = append(w.Layers[li].Blocks, rex.Block{BlockID: block})
+				w.FocusedBlockID = block
+				f.created(block, owner)
+				f.changed()
+				return
+			}
+		}
+	}
+	f.t.Errorf("split: no block %s", anchor)
+}
+
+// created records a new block owned by owner, its creator. Call with
+// f.mu held.
+func (f *fakeRex) created(block, owner string) {
+	f.owners[block] = owner
+	if owner != "" {
+		f.joinLine(block, owner, true)
+	}
 }
 
 // setOwner makes owner (a client ID, or "" for none) own block, as
 // another client taking or giving it up would.
+//
+// Giving it up ("") takes nobody from the line: use it for a block whose
+// owner left with nobody in line.
 func (f *fakeRex) setOwner(block, owner string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.owners[block] = owner
+	if owner != "" {
+		f.joinLine(block, owner, true)
+	}
+	f.setOwnerLocked(block, owner)
 	delete(f.lostBy, block)
 	f.changed()
 }
 
-// setActive makes window the session's active one.
+// setActive makes window the session's active one. Already active, it
+// changes nothing.
 func (f *fakeRex) setActive(window string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.layout.ActiveWindowID == window {
+		return
+	}
 	f.layout.ActiveWindowID = window
 	f.changed()
 }
@@ -504,16 +963,36 @@ func (f *fakeRex) closeWindows() {
 	f.changed()
 }
 
-// addWindow adds a window holding one new block, and makes it active, as
-// new-window does, from this client or another.
-func (f *fakeRex) addWindow(window, block string) {
+// addWindow adds a window holding one new block, owned by owner (its
+// creator, or "" for none), and makes it active, as new-window does,
+// from this client or another.
+func (f *fakeRex) addWindow(window, block, owner string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.created(block, owner)
 	f.layout.Windows = append(f.layout.Windows, rex.Window{WindowID: window, FocusedBlockID: block, Layers: []rex.Layer{{
 		Kind: "tiled", Layout: &rex.Node{BlockID: block}, Blocks: []rex.Block{{BlockID: block}},
 	}}})
 	f.layout.ActiveWindowID = window
 	f.changed()
+}
+
+// revision returns the session's revision.
+func (f *fakeRex) revision() uint64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.rev
+}
+
+// setHoldEvents holds session_view_changed events, or with false sends
+// one for the revision now and stops holding.
+func (f *fakeRex) setHoldEvents(hold bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.holdEvents = hold
+	if !hold {
+		f.emitChanged()
+	}
 }
 
 // touch makes some other change to the view.
@@ -524,7 +1003,8 @@ func (f *fakeRex) touch() {
 }
 
 // lost is l's connection dropping: its client keeps its token for
-// keepClient, and its blocks have no owner meanwhile.
+// keepClient, and its blocks pass to the next in line, or to nobody,
+// meanwhile.
 func (f *fakeRex) lost(l *fakeLink) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -532,7 +1012,8 @@ func (f *fakeRex) lost(l *fakeLink) {
 	n := 0
 	for b, o := range f.owners {
 		if o == l.clientID {
-			f.owners[b], f.lostBy[b] = "", l.clientID
+			f.setOwnerLocked(b, f.next(b, l.clientID))
+			f.lostBy[b] = l.clientID
 			n++
 		}
 	}
@@ -541,16 +1022,17 @@ func (f *fakeRex) lost(l *fakeLink) {
 	}
 }
 
-// leave is l's client leaving: its token stops working and its blocks
-// have no owner.
+// leave is l's client leaving: its token stops working, it leaves every
+// line, and its blocks pass to the next in line, or to nobody.
 func (f *fakeRex) leave(l *fakeLink) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.clients, l.token)
 	delete(f.lostAt, l.clientID)
+	f.dropFromLines(l.clientID)
 	for b, o := range f.owners {
 		if o == l.clientID {
-			f.owners[b] = ""
+			f.setOwnerLocked(b, f.next(b, l.clientID))
 		}
 		if f.lostBy[b] == l.clientID {
 			delete(f.lostBy, b)
@@ -600,6 +1082,8 @@ func (f *fakeRex) dial(ctx context.Context, token string) (link, error) {
 		clear(f.clients)
 		clear(f.lostAt)
 		clear(f.lostBy)
+		clear(f.line)
+		clear(f.desired)
 		for b := range f.owners {
 			f.owners[b] = ""
 		}
@@ -617,18 +1101,17 @@ func (f *fakeRex) dial(ctx context.Context, token string) (link, error) {
 					delete(f.lostBy, b)
 				}
 			}
+			f.dropFromLines(id)
 		}
 		delete(f.lostAt, id)
 	}
 	if resumed {
 		n := 0
 		for b, by := range f.lostBy {
-			if by == id && f.owners[b] == "" {
-				f.owners[b] = id
-				n++
-			}
 			if by == id {
+				f.setOwnerLocked(b, id)
 				delete(f.lostBy, b)
+				n++
 			}
 		}
 		if n > 0 {

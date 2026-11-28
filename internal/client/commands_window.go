@@ -8,10 +8,10 @@ import (
 )
 
 func init() {
-	commands.Register(command.Spec{Name: "new-window", Alias: "neww"}, cmdNewWindow)
-	commands.Register(command.Spec{Name: "next-window", Alias: "next"}, cmdNextWindow)
-	commands.Register(command.Spec{Name: "previous-window", Alias: "prev"}, cmdPreviousWindow)
-	commands.Register(command.Spec{Name: "select-window", Alias: "selectw", Flags: "t:", Usage: "[-t target-window]"}, cmdSelectWindow)
+	commands.Register(command.Spec{Name: "new-window", Alias: "neww", ViewChanging: true}, cmdNewWindow)
+	commands.Register(command.Spec{Name: "next-window", Alias: "next", ViewChanging: true}, cmdNextWindow)
+	commands.Register(command.Spec{Name: "previous-window", Alias: "prev", ViewChanging: true}, cmdPreviousWindow)
+	commands.Register(command.Spec{Name: "select-window", Alias: "selectw", Flags: "t:", Usage: "[-t target-window]", ViewChanging: true}, cmdSelectWindow)
 
 	bindDefault("prefix", "c", "new-window", "Create a new window")
 	bindDefault("prefix", "n", "next-window", "Select the next window")
@@ -23,17 +23,19 @@ func init() {
 }
 
 func cmdNewWindow(x *Ctx, _ *command.Args) error {
-	x.c.link.Go("session.new_window", map[string]any{"session_id": x.c.session, "layout": shellLayout()})
+	x.goView("session.new_window", map[string]any{"session_id": x.c.session, "layout": shellLayout()})
 	return nil
 }
 
+// cmdNextWindow and cmdPreviousWindow wrap around, as tmux does (the
+// server doesn't unless asked).
 func cmdNextWindow(x *Ctx, _ *command.Args) error {
-	x.c.link.Go("session.focus_next_window", map[string]any{"session_id": x.c.session})
+	x.goView("session.focus_next_window", map[string]any{"session_id": x.c.session, "wrap": true})
 	return nil
 }
 
 func cmdPreviousWindow(x *Ctx, _ *command.Args) error {
-	x.c.link.Go("session.focus_previous_window", map[string]any{"session_id": x.c.session})
+	x.goView("session.focus_previous_window", map[string]any{"session_id": x.c.session, "wrap": true})
 	return nil
 }
 
@@ -49,6 +51,6 @@ func cmdSelectWindow(x *Ctx, a *command.Args) error {
 	if err != nil {
 		return err
 	}
-	x.c.link.Go("session.focus_window", map[string]any{"session_id": x.c.session, "window_id": w.WindowID})
+	x.goView("session.focus_window", map[string]any{"session_id": x.c.session, "window_id": w.WindowID})
 	return nil
 }

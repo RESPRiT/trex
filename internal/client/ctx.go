@@ -11,10 +11,26 @@ import (
 type Source int
 
 const (
-	SrcKey Source = iota
-	SrcPrompt
-	SrcConfig
+	SrcKey     Source = iota // a root or prefix key binding
+	SrcPrompt                // a prompt's accepted template
+	SrcConfig                // the config
+	SrcModeKey               // a pane mode's key table, or a prompt one opened
 )
+
+// isUse reports whether a command from s is the user using this client
+// (see use): one run from a root or prefix binding, or typed into a
+// prompt here. A pane mode's keys act on the mode, not the pane.
+func (s Source) isUse() bool { return s == SrcKey || s == SrcPrompt }
+
+// template is the source of a prompt's template, for a prompt opened
+// from s: typed into a prompt (SrcPrompt), unless a pane mode's key
+// opened it, as copy mode's search does, which stays SrcModeKey.
+func (s Source) template() Source {
+	if s == SrcModeKey {
+		return SrcModeKey
+	}
+	return SrcPrompt
+}
 
 // Ctx is what a command runs with, like tmux's cmdq item: the client, what
 // ran the command, and the list it is in.

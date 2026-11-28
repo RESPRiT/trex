@@ -134,7 +134,7 @@ func TestRunListStops(t *testing.T) {
 	if err == nil || err.Error() != "failed" {
 		t.Errorf("error %v", err)
 	}
-	checkCalls(t, "stop at error", rec.calls, call{"session.focus_next_window", `{"session_id":"sess"}`})
+	checkCalls(t, "stop at error", rec.calls, call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`})
 
 	// The key path reports the error.
 	mustBind(t, c, "prefix", "f1", "test-fail")
@@ -159,7 +159,7 @@ func TestSuspend(t *testing.T) {
 	if err := c.runList(x, l); err != nil {
 		t.Fatal(err)
 	}
-	checkCalls(t, "before resume", rec.calls, call{"session.focus_next_window", `{"session_id":"sess"}`})
+	checkCalls(t, "before resume", rec.calls, call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`})
 
 	// resume runs the rest on the loop, up to the next suspension.
 	resume := lastResume
@@ -169,8 +169,8 @@ func TestSuspend(t *testing.T) {
 	}
 	pump(c)
 	checkCalls(t, "after resume", rec.calls,
-		call{"session.focus_next_window", `{"session_id":"sess"}`},
-		call{"session.focus_previous_window", `{"session_id":"sess"}`})
+		call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`},
+		call{"session.focus_previous_window", `{"session_id":"sess","wrap":true}`})
 
 	// Only the first call of a resume counts.
 	resume()
@@ -258,8 +258,8 @@ func TestSuspendInSubList(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkCalls(t, "before resume", rec.calls,
-		call{"session.focus_next_window", `{"session_id":"sess"}`},
-		call{"session.focus_previous_window", `{"session_id":"sess"}`})
+		call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`},
+		call{"session.focus_previous_window", `{"session_id":"sess","wrap":true}`})
 	lastResume()
 	pump(c)
 	if len(rec.calls) != 3 || rec.calls[2].Method != "session.new_window" {
@@ -280,7 +280,7 @@ func TestListWhileSuspended(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkCalls(t, "accepted", rec.calls,
-		call{"session.focus_next_window", `{"session_id":"sess"}`},
+		call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`},
 		call{"session.new_window", `{"layout":` + shellJSON + `,"session_id":"sess"}`})
 	resume()
 	pump(c)
@@ -298,11 +298,11 @@ func TestSuspendTwice(t *testing.T) {
 	spare, first := spareResume, lastResume
 	first()
 	pump(c)
-	checkCalls(t, "first resume", rec.calls, call{"session.focus_next_window", `{"session_id":"sess"}`})
+	checkCalls(t, "first resume", rec.calls, call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`})
 	later := lastResume
 	spare()
 	pump(c)
-	checkCalls(t, "spare resume", rec.calls, call{"session.focus_next_window", `{"session_id":"sess"}`})
+	checkCalls(t, "spare resume", rec.calls, call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`})
 	later()
 	pump(c)
 	if len(rec.calls) != 2 || rec.calls[1].Method != "session.new_window" {
