@@ -48,6 +48,12 @@ drew, so a copy can include characters trex didn't show. On a terminal
 that lays out right-to-left text itself, right-to-left text that relies
 on LRM or RLM may show its punctuation on the other side.
 
+Areas a program erases, inserts or scrolls in with a background color
+set (a screen cleared in a color, a status bar filled to the edge, vim's
+line ends with a colored background) keep that background color, as
+the terminal types Rex gives panes (`xterm-rex`, or `xterm-256color`
+where that isn't installed) advertise (`bce`).
+
 Panes and your terminal can disagree about what is one character. On
 a terminal that clusters graphemes itself (Ghostty, kitty, WezTerm), a
 pane with grapheme clustering off (a program reset mode 2027) shows a

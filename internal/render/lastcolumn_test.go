@@ -88,39 +88,13 @@ func replay(t *testing.T, d *PaneDrawer, on bool, frames ...*Frame) (*Frame, []b
 }
 
 // erasedBg gives each cell of o, drawn from term, that holds only a
-// background (what CSI K leaves with a background set) that background:
-// a PaneDrawer reads such a cell as a default blank.
+// background (what CSI K leaves with a background set) that background,
+// as rawCells reads it from the terminal, not as PaneDrawer draws it.
 func erasedBg(t *testing.T, term *libghostty.Terminal, o *Frame) {
 	t.Helper()
-	for i := range o.Cells {
-		if o.Cells[i].Width == 0 {
-			continue
-		}
-		ref, err := term.GridRef(libghostty.Point{Tag: libghostty.PointTagActive, X: uint16(i % o.W), Y: uint32(i / o.W)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, err := ref.Cell()
-		if err != nil {
-			t.Fatal(err)
-		}
-		tag, err := raw.ContentTag()
-		if err != nil {
-			t.Fatal(err)
-		}
-		switch tag {
-		case libghostty.CellContentBgColorPalette:
-			p, err := raw.ColorPalette()
-			if err != nil {
-				t.Fatal(err)
-			}
-			o.Cells[i].Style.Bg = Color{Kind: ColorPalette, V: uint32(p)}
-		case libghostty.CellContentBgColorRGB:
-			c, err := raw.ColorRGB()
-			if err != nil {
-				t.Fatal(err)
-			}
-			o.Cells[i].Style.Bg = Color{Kind: ColorRGB, V: uint32(c.R)<<16 | uint32(c.G)<<8 | uint32(c.B)}
+	for i, rc := range rawCells(t, term, o.W, o.H) {
+		if o.Cells[i].Width != 0 && (rc.tag == libghostty.CellContentBgColorPalette || rc.tag == libghostty.CellContentBgColorRGB) {
+			o.Cells[i].Style.Bg = rc.style.Bg
 		}
 	}
 }

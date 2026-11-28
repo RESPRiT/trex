@@ -114,6 +114,8 @@ type PaneDrawer struct {
 	gbuf  []uint32
 	tbuf  []byte
 
+	layout cellLayout // where a packed cell keeps its content tag
+
 	states  map[*libghostty.RenderState]*stateLinks
 	scopes  map[string]*scopeLinks
 	draw    uint64 // Draws so far
@@ -135,7 +137,7 @@ func NewPaneDrawer() (*PaneDrawer, error) {
 		return nil, err
 	}
 	return &PaneDrawer{
-		rows: ri, cells: rc,
+		rows: ri, cells: rc, layout: packedCell(),
 		states: map[*libghostty.RenderState]*stateLinks{}, scopes: map[string]*scopeLinks{},
 		budget: linkBudget,
 	}, nil
@@ -582,7 +584,8 @@ func asciiFold(s, t string) bool {
 }
 
 // cell returns the current cell, and if the row is linked, whether the
-// cell has a hyperlink.
+// cell has a hyperlink. A cell holding a background colour alone (see
+// emptyBg) is a blank of that background.
 func (d *PaneDrawer) cell(linked bool) (c Cell, hasLink bool, err error) {
 	raw, err := d.cells.Raw()
 	if err != nil {
@@ -616,6 +619,17 @@ func (d *PaneDrawer) cell(linked bool) (c Cell, hasLink bool, err error) {
 	}
 	if len(d.gbuf) == 0 {
 		c.Text = " "
+		// No text: the content tag says whether the cell holds a
+		// background colour alone. Only a cell without text pays
+		// for reading it.
+		bg, styled, err := emptyBg(raw, &d.layout)
+		if err != nil {
+			return Cell{}, false, err
+		}
+		if !styled {
+			c.Style.Bg = bg
+			return c, hasLink, nil
+		}
 	} else if c.Text == "" {
 		d.tbuf = d.tbuf[:0]
 		for _, cp := range d.gbuf {
@@ -632,6 +646,57 @@ func (d *PaneDrawer) cell(linked bool) (c Cell, hasLink bool, err error) {
 		c.Style = convertStyle(st)
 	}
 	return c, hasLink, nil
+}
+
+// emptyBg reads the content tag of raw, a cell without text, and
+// returns the background of a cell that holds a background colour alone,
+// or styled true for a cell to take its style from the terminal's style
+// table as any other.
+//
+// Erasing, inserting, deleting and scrolling with a background colour
+// set (background colour erase) leave such cells: libghostty stores the
+// colour in the cell, with no style, hyperlink or other attribute (see
+// Screen.blankCell), so the cell is drawn as a blank of that background
+// alone. A palette colour stays an index, as convertColor keeps it.
+//
+// The tag and colour are decoded with l from the packed cell Raw
+// already copied out (see cellLayout), so an empty cell costs no cgo
+// call or allocation more than before; the getters are the fallback.
+func emptyBg(raw *libghostty.Cell, l *cellLayout) (bg Color, styled bool, err error) {
+	v := raw.PackedValue()
+	var tag libghostty.CellContentTag
+	if l.ok {
+		tag = libghostty.CellContentTag(l.tag.get(v))
+	} else if tag, err = raw.ContentTag(); err != nil {
+		return Color{}, false, err
+	}
+	switch tag {
+	case libghostty.CellContentCodepoint, libghostty.CellContentCodepointGrapheme:
+		return Color{}, true, nil
+	case libghostty.CellContentBgColorPalette:
+		if l.ok {
+			return Color{Kind: ColorPalette, V: uint32(l.index.get(v))}, false, nil
+		}
+		p, err := raw.ColorPalette()
+		if err != nil {
+			return Color{}, false, err
+		}
+		return Color{Kind: ColorPalette, V: uint32(p)}, false, nil
+	case libghostty.CellContentBgColorRGB:
+		if l.ok {
+			return Color{Kind: ColorRGB, V: uint32(l.red.get(v)<<16 | l.grn.get(v)<<8 | l.blu.get(v))}, false, nil
+		}
+		rgb, err := raw.ColorRGB()
+		if err != nil {
+			return Color{}, false, err
+		}
+		return Color{Kind: ColorRGB, V: uint32(rgb.R)<<16 | uint32(rgb.G)<<8 | uint32(rgb.B)}, false, nil
+	default:
+		// A tag this code doesn't know, from a newer libghostty:
+		// the cell has no text, so it is drawn as a plain blank.
+		// TestContentTags fails until the tag is handled here.
+		return Color{}, false, nil
+	}
 }
 
 func convertStyle(st *libghostty.Style) Style {
