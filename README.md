@@ -292,6 +292,35 @@ bytes outside printable ASCII are percent-encoded) is shown as plain
 text, never cut short. On a screen with many links, or very long ones,
 links can appear a few frames after the text does.
 
+A window you haven't named is called after the program in the foreground
+of its focused pane, as tmux's `automatic-rename` does: `0:zsh*` at a
+prompt, `0:vim*` while vim runs, back to `0:zsh*` when it exits, in the
+status line and the title alike, for every window of the session, shown
+or not. The name is taken as tmux takes it, from the program's
+`argv[0]`: leading `-` and spaces dropped, cut at the first space, then
+the last part of the path. So a login shell is `zsh`, a Python script is
+`python3` (run as `python3 x.py`, `./x.py`, or through
+`#!/usr/bin/python3`), a `#!/bin/sh` script is `sh`, and `exec -a
+fakename sleep` is `fakename`; a program whose path is too long for Rex
+to report whole shows its file name. Until trex knows the name, the
+pane's own name (`shell`) stands in. Names are filtered as titles are:
+control, bidirectional and invisible characters are dropped. Where trex
+differs from tmux: a program run by a relative path shows the last part
+only (`mysleep`, `-dash`, where tmux shows `./mysleep`, `./-dash`); Rex
+reports the command a wrapper runs, so `git log` shows `pager` and
+`timeout 100 sleep 100` shows `sleep` (tmux: `git`, `timeout`), and
+likewise `sudo`; and a pane in copy mode shows its program, not
+`[tmux]`. As in tmux, a program that starts another without printing
+anything may keep the old name until Rex next reports a change. Naming a
+window (`rex window rename`, or in Rex.app) turns this off for that
+window; naming it `''` gives it back Rex's default name, and its
+automatic name. Which windows are unnamed is a guess: Rex gives every
+window a label, a default made from its ID (`Window d4de2287`), and
+doesn't say which labels are defaults, so trex treats exactly that label
+(`Window ` and the last 8 characters of the window's ID) as no name, and
+a window you named that way yourself gets an automatic name too.
+Automatic names can't be turned off (tmux's `automatic-rename off`) yet.
+
 trex sets your terminal's title, as tmux does with `set-titles on`, to
 `<session>:<index>:<window> - "<pane title>"`: the session, the active
 window's index and name as the status line shows them, and the title the
@@ -334,7 +363,7 @@ show.
 | `internal/lineedit` | `prompt.c`, `prompt-history.c` | The prompt's line editor (tmux's emacs keys) and its history |
 | `internal/status` | `status.c` | Draws the status line from a model of the session and its windows |
 | `internal/copymode` | `window-copy.c`, `grid-reader.c` | Copy mode's cursor motion, scrolling, search, selection, and the text a copy copies, over a frozen grid, run by tmux's copy-mode command names |
-| `internal/client` | `server-client.c`, `cmd-queue.c`, `cmd-find.c`, `cmd-*.c`, `status.c` | The single-owner event loop, with posted callbacks, timers, and requests; trex's commands (`commands_*.go`), their targets, and default bindings; the client overlay and per-pane modes; the prompt and `command-prompt`; copy mode over a clone of the pane's terminal; passing programs' clipboard copies, the title and bells to the outer terminal between frames |
+| `internal/client` | `server-client.c`, `cmd-queue.c`, `cmd-find.c`, `cmd-*.c`, `status.c` | The single-owner event loop, with posted callbacks, timers, and requests; trex's commands (`commands_*.go`), their targets, and default bindings; the client overlay and per-pane modes; the prompt and `command-prompt`; copy mode over a clone of the pane's terminal; passing programs' clipboard copies, the title and bells to the outer terminal between frames; windows' automatic names |
 
 The protocol is documented by the server itself: fetch
 `http://localhost/llms.txt` over its unix socket.

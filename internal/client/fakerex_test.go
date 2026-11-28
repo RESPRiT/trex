@@ -323,6 +323,8 @@ func (l *fakeLink) Call(ctx context.Context, method string, payload, out any) er
 		switch method {
 		case "session.attach":
 			reply, ok = l.srv.attachReply(l.clientID), true
+		case processMethod:
+			return l.srv.process(b, out)
 		case "session.view":
 			reply, ok = l.srv.viewReply(), true
 			l.mu.Lock()
@@ -628,6 +630,12 @@ type fakeRex struct {
 	// (fakeStream).
 	streamHold    chan struct{}
 	onStreamClose func()
+	// procs is each terminal block's foreground process name, as the
+	// process method answers it ("" for none: foreground null); a block
+	// not in it is refused. procCalls lists the blocks asked, in order.
+	procs     map[string]string
+	procCalls []string
+	procGen   uint64
 }
 
 func newFakeRex(t *testing.T, c *Client) *fakeRex {
@@ -742,6 +750,69 @@ func (f *fakeRex) attachReply(clientID string) string {
 	defer f.mu.Unlock()
 	b, _ := json.Marshal(f.view())
 	return fmt.Sprintf(`{"client_id":%q,"view":%s}`, clientID, b)
+}
+
+// process answers a process call: the block's foreground process from
+// procs, or a refusal for a block not in it.
+func (f *fakeRex) process(payload []byte, out any) error {
+	var a struct {
+		BlockID string `json:"block_id"`
+	}
+	json.Unmarshal(payload, &a)
+	f.mu.Lock()
+	f.procCalls = append(f.procCalls, a.BlockID)
+	name, ok := f.procs[a.BlockID]
+	f.mu.Unlock()
+	if !ok {
+		return &rex.APIError{Code: "not_found", Message: "not a terminal"}
+	}
+	return json.Unmarshal([]byte(processJSON(name)), out)
+}
+
+// processJSON is a process reply whose foreground is called name (null
+// for "").
+func processJSON(name string) string {
+	if name == "" {
+		return `{"last_exit":null,"foreground":null}`
+	}
+	b, _ := json.Marshal(map[string]any{"last_exit": nil, "foreground": map[string]any{
+		"pid": 1, "user_id": 1000, "name": name, "argv0": "-" + name}})
+	return string(b)
+}
+
+// setProc makes name block's foreground process and sends process_changed
+// to every live link, as the terminal does.
+func (f *fakeRex) setProc(block, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.procs == nil {
+		f.procs = map[string]string{}
+	}
+	f.procs[block] = name
+	f.procGen++
+	ev := procEvent(block, f.procGen, name)
+	for _, l := range f.links {
+		l.emit(ev)
+	}
+}
+
+// procCallsSeen returns the blocks asked with process so far.
+func (f *fakeRex) procCallsSeen() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.procCalls...)
+}
+
+// procEvent is the terminal's process_changed for block: generation gen,
+// its foreground process called name (null for "").
+func procEvent(block string, gen uint64, name string) rex.Event {
+	var fg any
+	if name != "" {
+		fg = map[string]any{"pid": 1, "user_id": 1000, "name": name, "argv0": "-" + name}
+	}
+	b, _ := json.Marshal(map[string]any{"block_id": block, "creator_name": terminalCreator, "name": "process_changed",
+		"payload": map[string]any{"generation": gen, "foreground": fg}})
+	return rex.Event{Session: "sess", Type: "block_event", Payload: b}
 }
 
 // lineEntry is a client in line for a block, and how it claimed it.

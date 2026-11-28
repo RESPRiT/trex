@@ -6,7 +6,6 @@ import (
 	"github.com/RESPRiT/trex/internal/layout"
 	"github.com/RESPRiT/trex/internal/pane"
 	"github.com/RESPRiT/trex/internal/render"
-	"github.com/RESPRiT/trex/internal/rex"
 	"github.com/RESPRiT/trex/internal/status"
 )
 
@@ -136,9 +135,10 @@ func (c *Client) pane(block string) *pane.Pane {
 
 func (c *Client) statusModel() status.Model {
 	m := status.Model{Session: c.view.Label}
-	for _, w := range c.view.Windows {
+	for i := range c.view.Windows {
+		w := &c.view.Windows[i]
 		m.Windows = append(m.Windows, status.Window{
-			Label:  windowLabel(&w),
+			Label:  c.windowLabel(w),
 			Active: w.WindowID == c.view.ActiveWindowID,
 			Bell:   c.bells[w.WindowID],
 		})
@@ -153,24 +153,4 @@ func (c *Client) statusModel() status.Model {
 		m.Indicators = append(m.Indicators, c.opts.Prefix)
 	}
 	return m
-}
-
-// windowLabel is what the status line and the title call w: its label,
-// or else its name (windowName).
-func windowLabel(w *rex.Window) string {
-	if w.Label != "" {
-		return w.Label
-	}
-	return windowName(w)
-}
-
-func windowName(w *rex.Window) string {
-	for _, l := range w.Layers {
-		for _, b := range l.Blocks {
-			if b.BlockID == w.FocusedBlockID && b.Label != "" {
-				return b.Label
-			}
-		}
-	}
-	return "window"
 }

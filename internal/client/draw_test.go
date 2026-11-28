@@ -34,7 +34,10 @@ func legacyDrawStatus(c *Client, f *render.Frame) {
 	for i, w := range c.view.Windows {
 		label := w.Label
 		if label == "" {
-			label = windowName(&w)
+			label = "window"
+			if b := focusedBlock(&w); b != nil && b.Label != "" {
+				label = b.Label
+			}
 		}
 		s := strconv.Itoa(i) + ":" + label
 		st := styleStatus

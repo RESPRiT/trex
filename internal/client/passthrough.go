@@ -204,6 +204,8 @@ func (c *Client) handleBlockEvent(raw json.RawMessage) {
 		c.programClipboard(ev.BlockID, ev.Payload)
 	case "bell":
 		c.bell(ev.BlockID)
+	case "process_changed":
+		c.processChanged(ev.BlockID, ev.Payload)
 	}
 }
 
@@ -214,7 +216,8 @@ func (c *Client) handleBlockEvent(raw json.RawMessage) {
 // (id 0), as an event to read (see programClipboard). Others are skipped:
 // the view's events are small. The newest copy may be newer than an event
 // still on its way, whose older copy is then sent after it (see "Program
-// copies, newest wins").
+// copies, newest wins"). For the terminal's process_changed, it is the
+// block's foreground process: trex asks for it again (askProc).
 func (c *Client) handleEventDropped(ev rex.Event) {
 	var p struct {
 		EventType      string `json:"event_type"`
@@ -231,12 +234,18 @@ func (c *Client) handleEventDropped(ev rex.Event) {
 	if sid == "" {
 		sid = ev.Session
 	}
-	if sid != c.session || p.EventType != "block_event" || p.BlockEventName != "clipboard_written" ||
+	if sid != c.session || p.EventType != "block_event" ||
 		p.BlockID == "" || p.CreatorName != "" && p.CreatorName != terminalCreator {
 		return
 	}
-	log.Printf("clipboard %q: its event was dropped: reading the newest copy", p.BlockID)
-	c.wantClipboard(clipTarget{block: p.BlockID})
+	switch p.BlockEventName {
+	case "clipboard_written":
+		log.Printf("clipboard %q: its event was dropped: reading the newest copy", p.BlockID)
+		c.wantClipboard(clipTarget{block: p.BlockID})
+	case "process_changed":
+		log.Printf("process %q: its event was dropped: asking again", p.BlockID)
+		c.askProc(p.BlockID)
+	}
 }
 
 // clipboardWritten is the terminal's clipboard_written event: a program
@@ -574,7 +583,7 @@ func (c *Client) titleString() string {
 		if w.WindowID != c.view.ActiveWindowID {
 			continue
 		}
-		t += fmt.Sprintf(":%d:%s", i, windowLabel(w))
+		t += fmt.Sprintf(":%d:%s", i, c.windowLabel(w))
 		if p := c.pane(w.FocusedBlockID); p != nil {
 			if pt, err := p.Term.Title(); err == nil && pt != "" {
 				t += ` - "` + pt + `"`

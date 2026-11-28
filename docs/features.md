@@ -180,7 +180,7 @@ feature request.
 
 ### #17 Automatic window names
 
-**Status Quo:** Windows without a label show the Rex default.
+**Status Quo:** A window whose label is Rex's default (`Window ` and the last 8 characters of its ID: a heuristic, as the view doesn't mark defaults) is called after its focused pane's foreground process, in the status line and the title, from `argv0` as tmux's automatic-rename takes it, filtered as titles are (internal/client/procs.go). trex asks `terminal.process` once per focused terminal block it doesn't know, then follows `process_changed` events, up to about 10 a second, each costing no call and at most a frame. Naming a window turns it off; `rex window rename WINDOW ''` turns it back on. Not built: `[tmux]` for a pane in a mode, the `automatic-rename` option, the pane title as a name.
 
 **Proposed Change:** Unlabeled windows show the focused pane's foreground process or title (`terminal.process` / `terminal.title`), like tmux `automatic-rename`.
 

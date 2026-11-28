@@ -149,6 +149,9 @@ type sessionState struct {
 	bells map[string]bool
 	// focusing is select-pane's focus call in flight (pendingFocus).
 	focusing pendingFocus
+	// procs holds the foreground processes' names, for automatic window
+	// names (procs.go).
+	procs procCache
 }
 
 func newSessionState(session string, view *rex.View) *sessionState {
@@ -891,7 +894,8 @@ func (c *Client) activeWindow() *rex.Window {
 }
 
 // applyView recomputes the layout, clears the bells of the active window
-// and of windows gone (settleBells), opens streams for newly visible panes,
+// and of windows gone (settleBells), asks for the foreground processes
+// that name windows (settleProcs), opens streams for newly visible panes,
 // claims for claimWhy (see claim), and sizes them. It sends a pane its
 // size only when trex owns it, nobody does, or trex's take of it is
 // pending, and only when that size changed: a pane another client owns
@@ -904,6 +908,7 @@ func (c *Client) applyView() {
 	c.dirty = true
 	c.closeGoneModes()
 	c.settleBells()
+	c.settleProcs()
 	c.focusShown()
 	win := c.activeWindow()
 	c.lay = nil
