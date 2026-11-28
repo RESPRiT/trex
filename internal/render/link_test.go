@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -19,7 +20,6 @@ type emu struct {
 	w, h  int
 	cells []emuCell
 	x, y  int
-	last  int // the cell last written, or -1
 	style Style
 	link  string // "id=…;uri" of the open link, or ""
 }
@@ -32,7 +32,7 @@ type emuCell struct {
 }
 
 func newEmu(w, h int) *emu {
-	e := &emu{w: w, h: h, cells: make([]emuCell, w*h), last: -1}
+	e := &emu{w: w, h: h, cells: make([]emuCell, w*h)}
 	e.erase()
 	return e
 }
@@ -115,7 +115,7 @@ func (e *emu) csi(params string, final byte) error {
 		if err1 != nil || err2 != nil || x < 1 || y < 1 || x > e.w || y > e.h {
 			return fmt.Errorf("CUP %q", params)
 		}
-		e.x, e.y, e.last = x-1, y-1, -1
+		e.x, e.y = x-1, y-1
 	case 'J':
 		if params != "2" {
 			return fmt.Errorf("ED %q", params)
@@ -170,14 +170,21 @@ func (e *emu) sgr(params string) error {
 	return nil
 }
 
-// put writes r at the cursor. A combining mark joins the cell last
-// written; 日 is the one wide character.
+// put writes r at the cursor. 日 is the one wide character. A character
+// of no width (a mark, a format character, a selector) joins the
+// character left of the cursor, as terminals do, whatever wrote it: so
+// one written just after a cursor move joins the cell before, which
+// match then catches. One with nothing to its left is an error.
 func (e *emu) put(r rune) error {
-	if r == '\u0301' {
-		if e.last < 0 {
-			return fmt.Errorf("combining mark with no cell before it")
+	if zeroWidth(r) {
+		x := e.x - 1
+		if x > 0 && e.cells[e.y*e.w+x].width == 0 {
+			x-- // the spacer's wide character
 		}
-		e.cells[e.last].text += string(r)
+		if x < 0 {
+			return fmt.Errorf("%U with nothing left of the cursor", r)
+		}
+		e.cells[e.y*e.w+x].text += string(r)
 		return nil
 	}
 	w := 1
@@ -201,20 +208,52 @@ func (e *emu) put(r rune) error {
 	if w == 2 {
 		row[e.x+1] = emuCell{width: 0, style: e.style, link: e.link}
 	}
-	e.last = e.y*e.w + e.x
 	e.x += w
 	return nil
 }
 
-// match fails unless the emulator shows f.
+// zeroWidth reports whether a terminal gives r no width, joining it to
+// the character before.
+func zeroWidth(r rune) bool {
+	return unicode.In(r, unicode.M, unicode.Cf, unicode.Variation_Selector) && r != 0xad
+}
+
+// shown is what a terminal shows of c in its first column, by the
+// filter's rule: c's text as appendCellText leaves it, or a blank if
+// that is empty or starts with a code point of no width (to the emulator
+// or to joinsLeft: a kept soft hyphen is width 1 here, but the renderer
+// blanks it); and that text's width.
+func shown(c Cell) (string, int) {
+	s := cellText(c.Text)
+	if p, _ := utf8.DecodeRuneInString(s); s != "" && (zeroWidth(p) || joinsLeft(p)) {
+		s = ""
+	}
+	switch {
+	case s == "":
+		return " ", 1
+	case strings.HasPrefix(s, "日"):
+		return s, 2
+	}
+	return s, 1
+}
+
+// match fails unless the emulator shows f: each cell as shown says, and
+// the second column of a wide cell shown narrow as a blank.
 func (e *emu) match(f *Frame) error {
 	for i, c := range f.Cells {
 		got := e.cells[i]
-		want := emuCell{text: c.Text, width: int(c.Width), style: c.Style}
+		want := emuCell{style: c.Style}
+		if c.Width == 0 {
+			if _, w := shown(f.Cells[i-1]); w == 1 {
+				want.text, want.width = " ", 1 // a wide cell shown narrow
+			}
+		} else {
+			want.text, want.width = shown(c)
+		}
 		if c.Link != nil {
 			want.link = "id=" + c.Link.id + ";" + c.Link.uri
 		}
-		if c.Width == 0 {
+		if want.width == 0 {
 			if got.width != 0 {
 				return fmt.Errorf("cell %d,%d: %+v, want a spacer", i%f.W, i/f.W, got)
 			}
@@ -239,7 +278,12 @@ func TestDrawLinksModel(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	links := []*Link{nil, nil, testLink(1), testLink(2), testLink(3)}
 	styles := []Style{{}, {Attrs: AttrBold}, {Fg: Color{Kind: ColorPalette, V: 3}}, {Bg: Color{Kind: ColorRGB, V: 0x102030}, Attrs: AttrUnderline}}
-	texts := []string{"a", "b", " ", " ", "日", "e\u0301"}
+	// The last texts are what the cell filter changes: the screen shows
+	// them as shown says, so a mark left alone must show as a blank, not
+	// join the cell before.
+	texts := []string{"a", "b", " ", " ", "日", "e\u0301", "a\u202e", "\x7f", "\u202e", "b\u2066\u2069", "e\u0301\u200b", "\x1b", "日\u202e", "\u2067",
+		"\u00ad\u0301", "\x01\u0301", "a\u2066"}
+	wide := func(s string) bool { return s == "日" || s == "日\u202e" || s == "\u2067" || s == "a\u2066" }
 	cell := func() Cell {
 		return Cell{Text: texts[rng.IntN(len(texts))], Width: 1, Style: styles[rng.IntN(len(styles))], Link: links[rng.IntN(len(links))]}
 	}
@@ -248,7 +292,7 @@ func TestDrawLinksModel(t *testing.T) {
 	fillRow := func(f *Frame, y int) {
 		for x := 0; x < f.W; {
 			c := cell()
-			if c.Text == "日" {
+			if wide(c.Text) {
 				if x+1 >= f.W {
 					c.Text = "a"
 				} else {

@@ -28,6 +28,8 @@ type Renderer struct {
 	style      Style
 	styleKnown bool
 	link       *Link // the hyperlink open in the outer terminal, or nil
+
+	text []byte // scratch for a cell's filtered text
 }
 
 // linkClose ends the hyperlink open in the outer terminal, if any.
@@ -114,6 +116,10 @@ func OSC52(sel string, data []byte) ([]byte, error) {
 
 // Draw writes the differences between f and the previous frame.
 //
+// Each cell's text is written as appendCellText filters it, so no cell,
+// whoever made it, can write a control character or a bidirectional
+// control to the terminal. Frames are compared as they are, unfiltered.
+//
 // A cell's link is part of it: a cell whose link alone changed is
 // written again. An open hyperlink is terminal state, like the style,
 // that the terminal gives each cell written while it is open, so each
@@ -159,14 +165,7 @@ func (r *Renderer) Draw(f *Frame) error {
 			r.moveTo(x, y)
 			r.setStyle(c.Style)
 			r.setLink(c.Link)
-			b.WriteString(c.Text)
-			r.curX += int(c.Width)
-			if len(c.Text) > 1 && utf8.RuneCountInString(c.Text) > 1 {
-				// The terminal may not give a cluster the width we
-				// do: place the next cell explicitly, so a row never
-				// runs long (and scrolls the screen from the bottom).
-				r.curX = -1
-			}
+			r.writeText(c)
 		}
 	}
 
@@ -174,13 +173,9 @@ func (r *Renderer) Draw(f *Frame) error {
 	b.WriteString("\x1b[0m")
 	cur := f.Cursor
 	if cur.Visible && cur.X >= 0 && cur.Y >= 0 && cur.X < f.W && cur.Y < f.H {
+		r.writeCUP(cur.X, cur.Y)
 		b.WriteString("\x1b[")
-		b.WriteString(strconv.Itoa(cur.Y + 1))
-		b.WriteByte(';')
-		b.WriteString(strconv.Itoa(cur.X + 1))
-		b.WriteByte('H')
-		b.WriteString("\x1b[")
-		b.WriteString(strconv.Itoa(int(cur.Shape)))
+		r.writeInt(int(cur.Shape))
 		b.WriteString(" q\x1b[?25h")
 	}
 	b.WriteString("\x1b[?2026l")
@@ -190,17 +185,95 @@ func (r *Renderer) Draw(f *Frame) error {
 	return err
 }
 
+// writeText writes c's text, at the cursor, as appendCellText filters
+// it, and leaves curX after the cell, or -1 if the terminal may not have
+// put the cursor there. Only a cell the filter changes is copied: a
+// printable ASCII byte costs a comparison, a single code point in a
+// range always kept a decode and a range check, and any other text one
+// pass that also counts its code points.
+//
+// A cell the filter changes, an empty one, or one cleanCellText is
+// unsure of (a hieroglyph format control, or a kept local ignorable,
+// which a terminal may give no width) is first written as blanks over
+// its width, so none of its columns keeps what was there before.
+// What is left is then written from the cell's first column, unless it
+// starts with a code point a terminal could join to the character
+// before the cursor (a mark, a format character, anything of no width:
+// see joinsLeft): then its base is gone, and what extended the base goes
+// with it, so the cell is just the blanks. Nothing lands outside the
+// cell's columns. The next cell is placed explicitly. So such a code
+// point is not drawn when it starts a cell, and is kept inside a
+// cluster, after a visible base.
+func (r *Renderer) writeText(c Cell) {
+	b := &r.buf
+	t := c.Text
+	x, y := r.curX, r.curY
+	r.curX += int(c.Width)
+	if len(t) == 1 && t[0]-0x20 < 0x7f-0x20 {
+		b.WriteByte(t[0])
+		return
+	}
+	if len(t) > 1 && t[0] >= utf8.RuneSelf {
+		if p, n := utf8.DecodeRuneInString(t); n == len(t) && plainRune(p) {
+			b.WriteString(t)
+			return
+		}
+	}
+	if clean, runes, unsure := cleanCellText(t); clean && runes > 0 && !unsure {
+		b.WriteString(t)
+		if runes > 1 {
+			// The terminal may not give a cluster the width we
+			// do: place the next cell explicitly, so a row never
+			// runs long (and scrolls the screen from the bottom).
+			r.curX = -1
+		}
+		return
+	}
+	// The filter changes t, or t is empty, or holds a code point the
+	// terminal may give no width.
+	r.text, _ = appendCellText(r.text[:0], t)
+	out := r.text
+	if p, _ := utf8.DecodeRune(out); len(out) > 0 && joinsLeft(p) {
+		out = out[:0] // the base is gone: what extended it goes too
+	}
+	b.WriteString("  "[:min(max(c.Width, 1), 2)])
+	if len(out) > 0 {
+		r.writeCUP(x, y)
+		b.Write(out)
+	}
+	r.curX = -1
+}
+
 func (r *Renderer) moveTo(x, y int) {
 	if r.curX == x && r.curY == y {
 		return
 	}
+	r.writeCUP(x, y)
+	r.curX, r.curY = x, y
+}
+
+// writeCUP writes the sequence that moves the cursor to (x, y).
+func (r *Renderer) writeCUP(x, y int) {
 	b := &r.buf
 	b.WriteString("\x1b[")
-	b.WriteString(strconv.Itoa(y + 1))
+	r.writeInt(y + 1)
 	b.WriteByte(';')
-	b.WriteString(strconv.Itoa(x + 1))
+	r.writeInt(x + 1)
 	b.WriteByte('H')
-	r.curX, r.curY = x, y
+}
+
+// writeInt writes n in decimal. Unlike strconv.Itoa it allocates nothing
+// for n >= 100.
+func (r *Renderer) writeInt(n int) {
+	switch {
+	case n >= 0 && n < 10:
+		r.buf.WriteByte(byte('0' + n))
+	case n >= 10 && n < 100:
+		r.buf.WriteByte(byte('0' + n/10))
+		r.buf.WriteByte(byte('0' + n%10))
+	default:
+		r.buf.Write(strconv.AppendInt(r.buf.AvailableBuffer(), int64(n), 10))
+	}
 }
 
 // setLink opens l in the outer terminal, or closes the open link if l is
@@ -256,25 +329,25 @@ func (r *Renderer) writeColor(c Color, base, bright int, ext string) {
 		switch {
 		case c.V < 8:
 			b.WriteByte(';')
-			b.WriteString(strconv.Itoa(base + int(c.V)))
+			r.writeInt(base + int(c.V))
 		case c.V < 16:
 			b.WriteByte(';')
-			b.WriteString(strconv.Itoa(bright + int(c.V) - 8))
+			r.writeInt(bright + int(c.V) - 8)
 		default:
 			b.WriteString(";" + ext + ";5;")
-			b.WriteString(strconv.Itoa(int(c.V)))
+			r.writeInt(int(c.V))
 		}
 	case ColorRGB:
 		if r.Truecolor {
 			b.WriteString(";" + ext + ";2;")
-			b.WriteString(strconv.Itoa(int(c.V >> 16 & 0xff)))
+			r.writeInt(int(c.V >> 16 & 0xff))
 			b.WriteByte(';')
-			b.WriteString(strconv.Itoa(int(c.V >> 8 & 0xff)))
+			r.writeInt(int(c.V >> 8 & 0xff))
 			b.WriteByte(';')
-			b.WriteString(strconv.Itoa(int(c.V & 0xff)))
+			r.writeInt(int(c.V & 0xff))
 		} else {
 			b.WriteString(";" + ext + ";5;")
-			b.WriteString(strconv.Itoa(rgbTo256(c.V)))
+			r.writeInt(rgbTo256(c.V))
 		}
 	}
 }

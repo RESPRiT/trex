@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/RESPRiT/trex/internal/client"
+	"github.com/RESPRiT/trex/internal/rex"
 )
 
 func TestMain(m *testing.M) {
@@ -55,6 +56,7 @@ func TestAttachResult(t *testing.T) {
 		{&client.SignalError{Signal: syscall.SIGINT}, "", false, 130},
 		{fmt.Errorf("wrapped: %w", &client.SignalError{Signal: syscall.SIGTERM}), "", false, 143},
 		{&client.SignalError{Signal: syscall.SIGUSR1}, "trex: ended by signal: user defined signal 1", true, 1},
+		{errors.New("server: label \u202eevil\x1b[2J"), "trex: server: label evil[2J", true, 1},
 	} {
 		line, toStderr, status := attachResult(tc.err)
 		if line != tc.line || toStderr != tc.toStderr || status != tc.status {
@@ -70,5 +72,42 @@ func TestSignalStatus(t *testing.T) {
 		if got := signalStatus(sig); got != want {
 			t.Errorf("signalStatus(%v) = %d, want %d", sig, got, want)
 		}
+	}
+}
+
+// Text from the server is printed without control characters or bidi
+// controls, and never cut short.
+func TestSafeText(t *testing.T) {
+	long := strings.Repeat("é日", 300) // 1500 bytes
+	for _, tc := range []struct{ in, want string }{
+		{"plain", "plain"},
+		{"evil\u202egpj.exe", "evilgpj.exe"},
+		{"a\x1b]0;x\x07b\nc\td", "a]0;xb c d"},
+		{"line one\r\nline two\rthree\n", "line one line two three "},
+		{"a\xffb\tc", "ab c"},
+		{"\u2066x\u2069\u200e", "x"},
+		{long, long},
+		{long + "\u202e" + long, long + long},
+		{strings.Repeat("a", 255) + "日", strings.Repeat("a", 255) + "日"},
+		{fmt.Sprintf("no session matches %q", "x\u202ey"), `no session matches "x\u202ey"`},
+	} {
+		if got := safeText(tc.in); got != tc.want {
+			t.Errorf("safeText(%+q) = %+q, want %+q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// trex ls writes labels and IDs as safeText makes them: a label can't
+// reorder or break up its line.
+func TestPrintSessions(t *testing.T) {
+	var b strings.Builder
+	printSessions(&b, []rex.SessionInfo{
+		{Label: "work", SessionID: "s1"},
+		{Label: "evil\u202egpj.exe", SessionID: "s2"},
+		{Label: "two\nlines\tand tab", SessionID: "s3\u2067"},
+	})
+	want := "LABEL              ID\nwork               s1\nevilgpj.exe        s2\ntwo lines and tab  s3\n"
+	if got := b.String(); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }

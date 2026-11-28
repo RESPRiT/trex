@@ -1,7 +1,6 @@
 package render
 
 import (
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/clipperhouse/displaywidth"
@@ -52,50 +51,16 @@ const MaxTitle = 256
 //     one at the start goes. Unlike the flag's tags, characters dropped
 //     in between don't count: "a", U+202E, U+200D keeps the joiner.
 //
+// That is the rule cells are written by (appendFiltered), with every
+// rLocal code point dropped whatever dropLocalIgnorables says.
+//
 // The result is cut to at most MaxTitle bytes, before the first
 // character (grapheme cluster) that would not fit, so a flag's tags are
 // kept whole or not at all; a single character longer than MaxTitle is
 // cut at a code point, and then before any tags that end the cut. TitleText stops reading s once it has more than MaxTitle bytes to
 // keep. TitleText(TitleText(s)) == TitleText(s).
 func TitleText(s string) string {
-	b := make([]byte, 0, min(len(s), MaxTitle+utf8.UTFMax))
-	clean := true // b is s so far
-	after := 2    // since the last visible code point kept: 0 nothing, 1 a selector, 2 a joiner, or none yet
-	for i := 0; i < len(s); {
-		if len(b) > MaxTitle {
-			clean = false
-			break // b goes a code point past the cut
-		}
-		r, n := utf8.DecodeRuneInString(s[i:])
-		i += n
-		keep := titleRune(r) && !(r == utf8.RuneError && n == 1)
-		switch {
-		case !keep, isTag(r):
-			keep = false
-		case unicode.Is(unicode.Variation_Selector, r):
-			if keep = after == 0; keep {
-				after = 1
-			}
-		case r == '\u200c', r == '\u200d':
-			if keep = after <= 1; keep {
-				after = 2
-			}
-		default:
-			after = 0
-		}
-		if !keep {
-			clean = false
-			continue
-		}
-		b = utf8.AppendRune(b, r)
-		if r == blackFlag {
-			if t := flagTags(s[i:]); t > 0 {
-				b = append(b, s[i:i+t]...)
-				i += t
-				after = 2
-			}
-		}
-	}
+	b, clean := appendFiltered(make([]byte, 0, min(len(s), MaxTitle+utf8.UTFMax)), s, false, MaxTitle)
 	if len(b) <= MaxTitle {
 		if clean {
 			return s
@@ -129,59 +94,6 @@ func TitleText(s string) string {
 		}
 	}
 	return string(b[:cut])
-}
-
-const (
-	blackFlag = '\U0001F3F4'
-	cancelTag = '\U000E007F'
-)
-
-// flagTags returns the length of the subdivision flag tags s starts
-// with: 1 to 6 tags for digits and small letters, then the cancel tag; or
-// 0 if s doesn't start with them.
-func flagTags(s string) int {
-	for i, n := 0, 0; i < len(s); n++ {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		i += size
-		switch {
-		case r == cancelTag:
-			if n == 0 {
-				return 0
-			}
-			return i
-		case n == 6, !(r >= 0xe0030 && r <= 0xe0039 || r >= 0xe0061 && r <= 0xe007a):
-			return 0
-		}
-	}
-	return 0
-}
-
-// isTag reports whether r is a tag character.
-func isTag(r rune) bool { return r >= 0xe0020 && r <= cancelTag }
-
-// titleRune reports whether TitleText keeps r, tags aside.
-func titleRune(r rune) bool {
-	switch {
-	case r < 0x20, r >= 0x7f && r <= 0x9f:
-		return false
-	case r < 0xad:
-		return true
-	case r == '\u2028', r == '\u2029', r >= '\ufff9' && r <= '\ufffb':
-		return false
-	case r == '\u200c', r == '\u200d', unicode.Is(unicode.Variation_Selector, r):
-		return true
-	}
-	return !defaultIgnorable(r)
-}
-
-// defaultIgnorable reports whether r is a Default_Ignorable_Code_Point,
-// derived as Unicode's DerivedCoreProperties.txt derives it.
-func defaultIgnorable(r rune) bool {
-	if !unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) && !unicode.Is(unicode.Cf, r) && !unicode.Is(unicode.Variation_Selector, r) {
-		return false
-	}
-	return !unicode.Is(unicode.White_Space, r) && !(r >= 0xfff9 && r <= 0xfffb) &&
-		!(r >= 0x13430 && r <= 0x13440) && !unicode.Is(unicode.Prepended_Concatenation_Mark, r)
 }
 
 // Title returns the sequence that sets the outer terminal's window title

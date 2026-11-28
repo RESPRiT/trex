@@ -14,9 +14,11 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RESPRiT/trex/internal/client"
 	"github.com/RESPRiT/trex/internal/keys"
+	"github.com/RESPRiT/trex/internal/render"
 	"github.com/RESPRiT/trex/internal/rex"
 )
 
@@ -78,12 +80,7 @@ func main() {
 		if err != nil {
 			fatal(err)
 		}
-		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "LABEL\tID")
-		for _, s := range sessions {
-			fmt.Fprintf(tw, "%s\t%s\n", s.Label, s.SessionID)
-		}
-		tw.Flush()
+		printSessions(os.Stdout, sessions)
 		conn.Close()
 	case "attach", "a":
 		target := ""
@@ -169,8 +166,52 @@ func attachResult(err error) (line string, toStderr bool, status int) {
 			return "", false, signalStatus(sig.Signal)
 		}
 	}
-	return "trex: " + err.Error(), true, 1
+	return "trex: " + safeText(err.Error()), true, 1
 }
+
+// printSessions writes trex ls's table of sessions to w.
+func printSessions(w io.Writer, sessions []rex.SessionInfo) {
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "LABEL\tID")
+	for _, s := range sessions {
+		fmt.Fprintf(tw, "%s\t%s\n", safeText(s.Label), safeText(s.SessionID))
+	}
+	tw.Flush()
+}
+
+// safeText is text from the server, or from other clients through it (a
+// session's label, an error message), made safe to print to the
+// terminal outside the TUI: without control characters, bidirectional
+// controls or the rest of what render.TitleText drops, so a label can't
+// reorder the rest of its line, say. TitleText keeps at most
+// render.MaxTitle bytes; safeText filters s in pieces of at most that
+// many, cut at code points, so nothing is cut short. (A joiner at the
+// start of a piece, or a flag's tags split from their flag, are dropped
+// at a piece's edge, a loss that only text that long can see.) A tab,
+// line break or carriage return (or CR LF) becomes a space first, so a
+// message of several lines reads as words, not run together.
+func safeText(s string) string {
+	s = spaces.Replace(s)
+	if len(s) <= render.MaxTitle {
+		return render.TitleText(s)
+	}
+	var b strings.Builder
+	for len(s) > 0 {
+		n := min(len(s), render.MaxTitle)
+		for n < len(s) && n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		if n == 0 {
+			n = min(len(s), render.MaxTitle) // no code point starts here: invalid bytes, dropped anyway
+		}
+		b.WriteString(render.TitleText(s[:n]))
+		s = s[n:]
+	}
+	return b.String()
+}
+
+// spaces turns the whitespace controls safeText would drop into spaces.
+var spaces = strings.NewReplacer("\r\n", " ", "\t", " ", "\n", " ", "\r", " ")
 
 func list(conn *rex.Conn) ([]rex.SessionInfo, error) {
 	var res struct {
@@ -226,6 +267,6 @@ func detectTruecolor() bool {
 }
 
 func fatal(err error) {
-	fmt.Fprintln(os.Stderr, "trex:", err)
+	fmt.Fprintln(os.Stderr, "trex:", safeText(err.Error()))
 	os.Exit(1)
 }

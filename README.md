@@ -26,6 +26,28 @@ there, just as you would with tmux. trex needs a UTF-8 terminal: in a
 Latin-1 one, the bytes 0x80 to 0x9F inside valid UTF-8 text, in panes as
 anywhere, act as C1 control characters.
 
+trex doesn't pass every character in a pane on to your terminal. It
+drops control characters; the bidirectional embedding, override and
+isolate controls, which could make a pane's text read as something
+else or reorder what your terminal shows beside it; the line and
+paragraph separators, the interlinear annotation characters, and tag
+characters outside a flag; and currently the other invisible
+default-ignorable characters too, such as the bidi marks LRM, RLM and
+ALM, zero-width spaces, soft hyphens, mid-line byte order marks and
+Hangul fillers (there is no option: whether these go too is a
+build-time choice, pending a decision). It keeps emoji sequences
+(joiners, variation selectors, skin tones, keycaps, and the tags of
+flags such as England's), the joiners and non-joiners scripts such as
+Persian and Devanagari need, and combining marks. A dropped character
+that had a cell of its own, such as a DEL or a soft hyphen, shows as a
+blank cell. With grapheme clustering on, as Rex sets it for panes by
+default, libghostty itself discards most of these characters before any
+cell holds them; what still reaches cells is mostly DEL, the soft
+hyphen, the interlinear annotation characters and tags. Copy mode copies what the pane holds, not what trex
+drew, so a copy can include characters trex didn't show. On a terminal
+that lays out right-to-left text itself, right-to-left text that relies
+on LRM or RLM may show its punctuation on the other side.
+
 Keys go straight to the focused pane (through Rex, so `init.lua` bindings
 apply). trex's own commands follow tmux's defaults, after the prefix
 `ctrl+b` (change it with `-prefix`):

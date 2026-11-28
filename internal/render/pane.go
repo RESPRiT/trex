@@ -607,6 +607,9 @@ func (d *PaneDrawer) cell(linked bool) (c Cell, hasLink bool, err error) {
 		}
 	}
 
+	// The text is the cell's as the terminal holds it, with whatever a
+	// snapshot from the server put there, control code points included:
+	// Draw filters what it writes (appendCellText), not this.
 	d.gbuf, err = d.cells.GraphemesInto(d.gbuf[:0])
 	if err != nil {
 		return Cell{}, false, err
