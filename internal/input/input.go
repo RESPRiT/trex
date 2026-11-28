@@ -509,7 +509,8 @@ func (p *Parser) scanFrame(evs []uv.Event, now time.Time) ([]uv.Event, bool) {
 // 0x80 to 0x9F that it takes as a C1 control, and what it would make of
 // the rest isn't input. ESC ESC before a sequence that isn't a key is
 // Escape and that sequence. A paste start marker starts collecting a
-// paste; a stray end marker is dropped.
+// paste; a stray end marker is dropped. A kitty-protocol key gets its
+// alternate keys from the frame (kittyAlternates).
 func (p *Parser) decode(evs []uv.Event, f []byte, now time.Time) []uv.Event {
 	if string(f) == "�" {
 		// The decoder can't tell U+FFFD from an invalid byte.
@@ -524,7 +525,7 @@ func (p *Parser) decode(evs []uv.Event, f []byte, now time.Time) []uv.Event {
 	case uv.MultiEvent:
 		evs = append(evs, e...)
 	default:
-		evs = append(evs, ev)
+		evs = append(evs, kittyAlternates(f, ev))
 	}
 	if n == 1 && len(f) > 2 && f[0] == esc && f[1] == esc {
 		return p.decode(evs, f[1:], now)

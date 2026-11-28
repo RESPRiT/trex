@@ -6,17 +6,11 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
-// decode runs bytes through the decoder trex's input loop uses and returns
-// the single key press they encode.
+// decode runs bytes through trex's input parser, which uses the decoder
+// trex's input loop uses, and returns the single key press they encode.
 func decode(t *testing.T, seq string) uv.Key {
 	t.Helper()
-	var dec uv.EventDecoder
-	n, ev := dec.Decode([]byte(seq))
-	k, ok := ev.(uv.KeyPressEvent)
-	if !ok || n != len(seq) {
-		t.Fatalf("%q decodes to %T %v (%d of %d bytes)", seq, ev, ev, n, len(seq))
-	}
-	return uv.Key(k)
+	return press(t, seq)
 }
 
 // encodings are terminal byte sequences, legacy and kitty (disambiguate,
@@ -35,6 +29,12 @@ var encodings = []struct{ seq, name string }{
 	{"\x1b\x02", "C-M-b"}, {"\x1b[98;7u", "C-M-b"},
 	{"\x1b[98;9u", "Super-b"}, {"\x1b[98;17u", "Hyper-b"},
 	{"\x1b[1080::98;5u", "C-b"}, // ctrl+и on a Russian layout, as uv names it
+	{"\x1b[1073::98;5u", "C-b"}, {"\x1b[1080::98;69u", "C-b"}, {"\x1b[1080::98;6u", "C-S-b"},
+	{"\x1b[1089:1057:99;6u", "C-S-c"}, {"\x1b[1080::98;3u", "M-и"}, {"\x1b[103:71:105;2u", "G"}, {"\x1b[246::59;5u", "C-ö"},
+	// alternate keys (trex's kitty flags 1 and 4) leave names as they are
+	{"\x1b[46:62;4u", "M-S-."}, {"\x1b[46;4u", "M-S-."}, {"\x1b[45:95;6u", "C-S--"}, {"\x1b[45;6u", "C-S--"},
+	{"\x1b[50:64;6u", "C-S-2"}, {"\x1b[97:65;6u", "C-S-a"}, {"\x1b[97:65;8u", "C-M-S-a"}, {"\x1b[97:65;70u", "C-S-a"},
+	{"\x1b[97:65;69u", "C-a"}, {"\x1b[55:47;4u", "M-S-7"}, {"\x1b[38:49;4u", "M-S-&"}, {"\x1b[122:90:121;6u", "C-S-z"},
 	{"\x00", "C-Space"}, {"\x1b[32;5u", "C-Space"},
 	{"\x1f", "C-_"}, {"\x1c", "C-\\"}, {"\x1b[47;5u", "C-/"},
 	{"\x1b%", "M-%"}, {"\x1b[53:37;4u", "M-S-5"}, {"\x1b[53;6u", "C-S-5"}, {"\x1b[53:37;6u", "C-S-5"},

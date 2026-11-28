@@ -106,8 +106,10 @@ func Name(k uv.Key) string {
 		name = k.Text
 	} else {
 		r := k.Code
-		if k.BaseCode != 0 && (r > unicode.MaxASCII || !unicode.IsPrint(r)) {
-			r = k.BaseCode // a non-Latin layout: ctrl+и is C-b, as uv names it
+		if b := baseKey(k, mods); b != 0 {
+			r = b // ctrl and a non-Latin letter: ctrl+и is C-b
+		} else if k.BaseCode != 0 && !unicode.IsPrint(r) {
+			r = k.BaseCode
 		}
 		switch {
 		case r < unicode.MaxASCII && unicode.IsLetter(r):
@@ -142,6 +144,14 @@ func Name(k uv.Key) string {
 	}
 	b.WriteString(name)
 	return b.String()
+}
+
+// OwnName is k's name without the base-layout rule (see Name): ctrl+и is
+// C-и, as trex named it before it asked the terminal for base-layout
+// keys. For any other key it is Name(k).
+func OwnName(k uv.Key) string {
+	k.BaseCode = 0
+	return Name(k)
 }
 
 var tmuxPrefixes = []struct {

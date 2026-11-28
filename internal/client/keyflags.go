@@ -16,6 +16,9 @@ import (
 // of the pane, which sees the same output Rex does; without a mirror yet,
 // the program is taken to be legacy, as most are.
 //
+// A program that asked for the kitty protocol gets the physical key the
+// terminal reported as the base-layout key, if it did (keys.WithBase).
+//
 // A key Rex binds alone to a Lua function (k's name is the binding's,
 // in the kitty protocol's form) goes as it is, so the binding sees it.
 func (c *Client) forKitty(block string, k uv.Key, ev keys.Event) keys.Event {
@@ -24,8 +27,8 @@ func (c *Client) forKitty(block string, k uv.Key, ev keys.Event) keys.Event {
 	}
 	if p := c.pane(block); p != nil {
 		if flags, err := p.Term.KittyKeyboardFlags(); err == nil && flags != 0 {
-			return ev
+			return keys.WithBase(ev, k)
 		}
 	}
-	return keys.LegacyControl(ev)
+	return keys.LegacyControl(k, ev)
 }

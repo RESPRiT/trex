@@ -146,6 +146,11 @@ func TestEnterLeaveMouse(t *testing.T) {
 		if !mouse && bytes.Contains([]byte(enter+leave), []byte("?1000")) {
 			t.Errorf("mouse off: enter %q, leave %q", enter, leave)
 		}
+		// The kitty keyboard protocol: pushed with disambiguate (1) and
+		// alternate keys (4), popped once.
+		if strings.Count(enter, "\x1b[>") != 1 || !strings.Contains(enter, "\x1b[>5u") || strings.Count(leave, "\x1b[<u") != 1 {
+			t.Errorf("mouse %v: kitty keyboard: enter %q, leave %q", mouse, enter, leave)
+		}
 	}
 }
 

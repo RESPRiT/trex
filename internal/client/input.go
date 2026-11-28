@@ -269,13 +269,50 @@ func jsonCost(s string, i int) (cost, n int) {
 	return n, n
 }
 
+// keyName is the name k is matched by in the key tables: keys.Name,
+// unless nothing is bound to that name and something is to the name the
+// key had before trex asked the terminal for base-layout keys
+// (keys.OwnName): ctrl+и on a Russian layout is C-b, or C-и where only
+// that is bound. bound says whether a name is bound where k is matched.
+func (c *Client) keyName(k uv.Key, bound func(string) bool) string {
+	name := keys.Name(k)
+	if own := keys.OwnName(k); own != name && !bound(name) && bound(own) {
+		return own
+	}
+	return name
+}
+
+// boundNow reports whether handleKey would find name bound now: in the
+// pending table, in the focused pane's mode table, or in the root table.
+func (c *Client) boundNow(name string) bool {
+	switch {
+	case c.table != "root":
+		return c.binding(c.table, name) != nil
+	case c.paneModes[c.focused()] != nil:
+		return c.binding(c.paneModes[c.focused()].Table(), name) != nil
+	}
+	return c.binding("root", name) != nil
+}
+
+// isPrefix reports whether k is the prefix key by either of its names
+// (keys.Name or keys.OwnName): with -prefix C-и or -prefix C-b, ctrl+и on a
+// Russian layout is the prefix, before any table.
+func (c *Client) isPrefix(k uv.Key) bool {
+	return keys.Name(k) == c.prefixName || keys.OwnName(k) == c.prefixName
+}
+
 // handleKey dispatches a key like tmux's server_client_key_callback. A
 // pending table (after the prefix) gets the key; otherwise the prefix
 // switches to the prefix table, and the key goes to the focused pane's
 // mode table if it has a mode, else the root table. Only the root table
 // forwards unbound keys to the pane.
 func (c *Client) handleKey(k uv.Key) {
-	name := keys.Name(k)
+	if c.table == "root" && c.isPrefix(k) {
+		c.table = "prefix"
+		c.dirty = true
+		return
+	}
+	name := c.keyName(k, c.boundNow)
 	if c.table != "root" {
 		b := c.binding(c.table, name)
 		c.table = "root"
@@ -284,11 +321,6 @@ func (c *Client) handleKey(k uv.Key) {
 			return // as tmux: back to the root table, the key swallowed, no message
 		}
 		c.runBinding(SrcKey, b, k)
-		return
-	}
-	if name == c.prefixName {
-		c.table = "prefix"
-		c.dirty = true
 		return
 	}
 	if m := c.paneModes[c.focused()]; m != nil {

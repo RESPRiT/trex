@@ -43,8 +43,11 @@ func New(out io.Writer) *Renderer { return &Renderer{out: out} }
 // modes trex needs. Leave undoes it.
 func (r *Renderer) Enter() error {
 	// alt screen, hide cursor, no autowrap, bracketed paste, focus events,
-	// kitty keyboard (disambiguate escape codes), clear
-	_, err := io.WriteString(r.out, "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h\x1b[?1004h\x1b[>1u\x1b[H\x1b[2J")
+	// kitty keyboard (disambiguate escape codes, 1, and report alternate
+	// keys, 4: a shifted key under ctrl or alt comes with the character
+	// shift types, so keys.Translate can send it as a legacy terminal
+	// would), clear
+	_, err := io.WriteString(r.out, "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h\x1b[?1004h\x1b[>5u\x1b[H\x1b[2J")
 	if r.Mouse && err == nil {
 		_, err = io.WriteString(r.out, mouseOn)
 	}

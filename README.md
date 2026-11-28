@@ -354,6 +354,26 @@ prompt is typed up to its first line break or other control character
 (a run of tabs becomes one space), and one is ignored in copy mode and by
 a prompt that takes a single key.
 
+trex asks a terminal that speaks the kitty keyboard protocol to report
+the shifted key too, so a shifted key under ctrl or alt reaches a
+program as a legacy terminal sends it: alt+> is ESC >, ctrl+_ 0x1f,
+ctrl+@ NUL, ctrl+/ (shift+7 on a German keyboard) 0x1f. ctrl+shift and a
+letter is sent as ctrl and the letter, so for such a program a Rex
+binding on ctrl+a also fires for ctrl+shift+a; ctrl+alt+i is ESC Tab.
+Other ctrl combinations go as before. For a key whose own character is
+ASCII, the shifted character is the layout's (alt+shift+7 on a German
+keyboard is ESC /); keys such as ß and é go as before. With ctrl, a key
+that types a non-Latin letter acts as the key at that position on a US
+keyboard (ctrl+с on a Russian keyboard is ctrl+c, and fires a `C-c`
+binding, or the prefix `C-b`; with shift too, a legacy program gets
+what it did before); a binding or `-prefix` on the key's own name
+(`C-с`) still fires where nothing is bound to the US one. The prefix
+is recognised by either name of the key, before any key table. A program
+that asked for the protocol gets the key, its shifted key and the
+base-layout key the terminal reported, except that lock modifiers and,
+with super, the shifted key are left out, and that without a reported
+base-layout key Rex reports one guessed from a US layout.
+
 Terminals that speak the kitty keyboard protocol report every key,
 Escape included, as an unambiguous sequence. Without it, which includes
 running trex inside tmux, a bare Escape, alt+[ and alt+O take effect 20

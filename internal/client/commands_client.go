@@ -4,7 +4,6 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/RESPRiT/trex/internal/command"
-	"github.com/RESPRiT/trex/internal/keys"
 )
 
 func init() {
@@ -34,7 +33,7 @@ func cmdRefreshClient(x *Ctx, _ *command.Args) error {
 // it takes the panes first (use).
 func cmdSendPrefix(x *Ctx, _ *command.Args) error {
 	k := x.c.prefix
-	if ev, ok := x.Event.(uv.KeyPressEvent); ok && keys.Name(uv.Key(ev)) == x.c.prefixName {
+	if ev, ok := x.Event.(uv.KeyPressEvent); ok && x.c.isPrefix(uv.Key(ev)) {
 		k = uv.Key(ev)
 	}
 	if x.Src.isUse() {

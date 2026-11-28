@@ -239,10 +239,10 @@ func (h *Help) scroll(c *Client, n int) {
 func (h *Help) Event(c *Client, ev uv.Event) bool {
 	switch e := ev.(type) {
 	case uv.KeyPressEvent:
-		name := keys.Name(uv.Key(e))
-		if name == c.prefixName {
+		if c.isPrefix(uv.Key(e)) {
 			return false
 		}
+		name := keys.Name(uv.Key(e))
 		page := max(h.rows(c), 1)
 		switch name {
 		case "j", "Down", "C-n", "C-e":
