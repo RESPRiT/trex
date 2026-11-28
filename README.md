@@ -264,6 +264,33 @@ bytes outside printable ASCII are percent-encoded) is shown as plain
 text, never cut short. On a screen with many links, or very long ones,
 links can appear a few frames after the text does.
 
+trex sets your terminal's title, as tmux does with `set-titles on`, to
+`<session>:<index>:<window> - "<pane title>"`: the session, the active
+window's index and name as the status line shows them, and the title the
+focused pane's program set (with OSC 0 or 2), left out while it has
+none. The title follows window switches, focus changes, renames and the
+program's own changes, at most once every 100 ms; copy mode and prompts
+leave it alone. Control and invisible characters (bidirectional
+overrides among them) are dropped, and it is cut at 256 bytes. trex saves
+your terminal's title on its title stack when it first sets one and puts
+it back when it leaves; if your terminal has no title stack, the title
+stays as trex last set it. So does a title after a forced exit (a stuck
+trex ending itself after a stop signal). A pane's terminal in Rex has no
+title stack, so with trex running inside a pane, the outer title quotes
+the inner trex's title as the pane's, and keeps showing the inner trex's
+last title after it exits.
+
+A bell in a pane in another window marks that window in the status line
+(`1:vim!`, reversed) until you switch to it, as in tmux. A bell from the
+focused pane of the window you are looking at rings your terminal, at
+most once every 500 ms; one sooner is dropped. Bells from the window's
+other panes ring nothing. A bell that comes just as windows are created
+or switched can be misplaced: until trex has the new view, a bell from a
+new window is ignored, and one just after you switch is judged against
+the window you left. tmux's activity marker (`#`) isn't shown: the
+Rex server tells clients of bells but not of output in panes they don't
+show.
+
 ## How it works
 
 | Piece | tmux equivalent | What it does |
@@ -278,7 +305,7 @@ links can appear a few frames after the text does.
 | `internal/lineedit` | `prompt.c`, `prompt-history.c` | The prompt's line editor (tmux's emacs keys) and its history |
 | `internal/status` | `status.c` | Draws the status line from a model of the session and its windows |
 | `internal/copymode` | `window-copy.c`, `grid-reader.c` | Copy mode's cursor motion, scrolling, search, selection, and the text a copy copies, over a frozen grid, run by tmux's copy-mode command names |
-| `internal/client` | `server-client.c`, `cmd-queue.c`, `cmd-find.c`, `cmd-*.c`, `status.c` | The single-owner event loop, with posted callbacks, timers, and requests; trex's commands (`commands_*.go`), their targets, and default bindings; the client overlay and per-pane modes; the prompt and `command-prompt`; copy mode over a clone of the pane's terminal; passing programs' clipboard copies to the outer terminal between frames |
+| `internal/client` | `server-client.c`, `cmd-queue.c`, `cmd-find.c`, `cmd-*.c`, `status.c` | The single-owner event loop, with posted callbacks, timers, and requests; trex's commands (`commands_*.go`), their targets, and default bindings; the client overlay and per-pane modes; the prompt and `command-prompt`; copy mode over a clone of the pane's terminal; passing programs' clipboard copies, the title and bells to the outer terminal between frames |
 
 The protocol is documented by the server itself: fetch
 `http://localhost/llms.txt` over its unix socket.

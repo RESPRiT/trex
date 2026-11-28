@@ -7,6 +7,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/RESPRiT/trex/internal/render"
 	"github.com/RESPRiT/trex/internal/rex"
 )
 
@@ -98,35 +99,40 @@ func (c *Client) closeOutbox() {
 // it without further input.
 //
 // A failed Send leaves part of a sequence on the terminal, perhaps, so the
-// frame drawn next is drawn in full (Invalidate). If the terminal is gone
-// (terminalGone), flushOOB returns the error, and the loop detaches as for
-// a failed draw; any other failure is logged, never shown: the user didn't
-// ask for it.
+// frame drawn next is drawn in full (Invalidate), and a title is queued
+// again, to be tried after titleRetry (titleFlushed). If the terminal is
+// gone (terminalGone), flushOOB returns the error, and the loop detaches
+// as for a failed draw; any other failure is logged, never shown: the
+// user didn't ask for it.
 func (c *Client) flushOOB(now time.Time) error {
 	o := &c.oob
 	if o.closed {
 		return nil
 	}
-	var next time.Time
 	for k := range numOutKinds {
 		seq := o.seq[k]
-		if seq == nil {
-			continue
-		}
-		if nb := o.notBefore[k]; now.Before(nb) {
-			if next.IsZero() || nb.Before(next) {
-				next = nb
-			}
+		if seq == nil || now.Before(o.notBefore[k]) {
 			continue
 		}
 		o.drop(k)
 		o.sent[k] = now
-		if err := c.r.Send(seq); err != nil {
+		err := c.r.Send(seq)
+		if k == outTitle {
+			c.titleFlushed(seq, err, now)
+		}
+		if err != nil {
 			c.r.Invalidate()
 			if terminalGone(err) {
 				return fmt.Errorf("passthrough %v: %w", k, err)
 			}
 			log.Printf("passthrough %v: %v", k, err)
+		}
+	}
+	// What is still queued (or queued again) is not yet due.
+	var next time.Time
+	for k := range numOutKinds {
+		if nb := o.notBefore[k]; o.seq[k] != nil && (next.IsZero() || nb.Before(next)) {
+			next = nb
 		}
 	}
 	if !next.IsZero() {
@@ -196,6 +202,8 @@ func (c *Client) handleBlockEvent(raw json.RawMessage) {
 	switch ev.Name {
 	case "clipboard_written":
 		c.programClipboard(ev.BlockID, ev.Payload)
+	case "bell":
+		c.bell(ev.BlockID)
 	}
 }
 
@@ -514,4 +522,207 @@ func (c *Client) queueClipboard(block string, data []byte) {
 	o := &c.oob
 	o.put(outClipboard, seq, o.sent[outClipboard].Add(clipboardInterval))
 	c.dirty = true
+}
+
+// ---- #31: the outer terminal's title ----
+
+// titleInterval is the least time between two titles sent to the outer
+// terminal. A program that changes its title faster has its titles
+// coalesced: the newest is sent once the interval has passed.
+const titleInterval = 100 * time.Millisecond
+
+// titleRetry is how long after a failed title Send it is tried again.
+const titleRetry = time.Second
+
+// titleState is the outer terminal's title as trex set it.
+//
+// queued is the title in the outbox's title slot, while the slot holds
+// one; shown is the title last sent, while shownOK says its Send
+// succeeded and none has failed since (the terminal shows it). The
+// title wanted (titleString) is queued only when it is neither queued
+// nor, with the slot empty, shown. If the wanted title is the one shown
+// while another is still queued (sent A, queued B, then back to A before
+// B went), the queued one is dropped: the terminal already shows A, and
+// nothing is written. A title whose Send failed is queued again, to be
+// sent titleRetry later (titleFlushed), and nothing counts as shown, so
+// the terminal is never assumed to show a title it may not; a newer title
+// replaces the retry, paced by titleInterval only.
+//
+// pushed says TitlePush reached the terminal: it is set only when a Send
+// carrying it succeeded, and every title queued until then carries it, so
+// the push is sent once per attach, and popTitle pops only what was
+// pushed, once. A Send that failed partway may have pushed after all;
+// then the push is sent twice and popped once, which leaves the
+// terminal's title stack one deeper but its title right.
+type titleState struct {
+	queued  string
+	shown   string
+	shownOK bool
+	pushed  bool
+}
+
+// titleString is the outer terminal's title for the view, as tmux's
+// set-titles-string by default, without its alerts:
+// <session>:<index>:<window> - "<pane title>", the session, window index
+// and window as the status line has them. The pane part is the focused
+// pane's own title (OSC 0 or 2), left out while it has none or the pane
+// isn't ready. A session with no active window is its name alone.
+func (c *Client) titleString() string {
+	t := c.view.Label
+	for i := range c.view.Windows {
+		w := &c.view.Windows[i]
+		if w.WindowID != c.view.ActiveWindowID {
+			continue
+		}
+		t += fmt.Sprintf(":%d:%s", i, windowLabel(w))
+		if p := c.pane(w.FocusedBlockID); p != nil {
+			if pt, err := p.Term.Title(); err == nil && pt != "" {
+				t += ` - "` + pt + `"`
+			}
+		}
+		break
+	}
+	return t
+}
+
+// queueTitle queues the outer terminal's title (render.Title, which makes
+// it safe) if Options.Titles is set and the rule on titleState says so,
+// preceded by TitlePush until a push has been sent, paced by
+// titleInterval from the last title sent. draw calls it every frame before flushOOB, so a
+// title costs at most one Send per frame and per titleInterval however
+// often it changes; it never sets dirty, since whatever changes a title
+// (a view, or a pane's output) already does.
+func (c *Client) queueTitle() {
+	o := &c.oob
+	if !c.opts.Titles || o.closed {
+		return
+	}
+	t := c.titleString()
+	queued := o.seq[outTitle] != nil
+	switch {
+	case queued && t == c.title.queued:
+		return
+	case c.title.shownOK && t == c.title.shown:
+		if queued {
+			o.drop(outTitle)
+		}
+		return
+	}
+	var seq []byte
+	if !c.title.pushed {
+		seq = append(seq, render.TitlePush...)
+	}
+	seq = append(seq, render.Title(t)...)
+	o.put(outTitle, seq, o.sent[outTitle].Add(titleInterval))
+	c.title.queued = t
+}
+
+// titleFlushed is flushOOB's word on seq, the title it sent at now, with
+// err from its Send: on success the title is shown and the push it
+// carried, if any, counts as sent; on failure seq is queued again for
+// titleRetry later, and nothing counts as shown (see titleState).
+func (c *Client) titleFlushed(seq []byte, err error, now time.Time) {
+	if err != nil {
+		c.title.shownOK = false
+		c.oob.put(outTitle, seq, now.Add(titleRetry))
+		return
+	}
+	c.title.shown, c.title.shownOK = c.title.queued, true
+	c.title.pushed = true
+}
+
+// popTitle puts back the outer terminal's title from before trex's
+// (TitlePop), if trex pushed it and hasn't popped it, with a direct Send:
+// finish calls it before it closes the outbox, and Attach defers it to
+// run before the terminal is restored, for a loop that panics; after the
+// outbox is closed it does nothing, so it pops at most once. A failed pop
+// is logged and left: the title stays as trex last set it, as it does on
+// a terminal without a title stack.
+func (c *Client) popTitle() {
+	if !c.title.pushed || c.oob.closed {
+		return
+	}
+	c.title.pushed = false
+	if err := c.r.Send([]byte(render.TitlePop)); err != nil {
+		log.Printf("passthrough title: pop: %v", err)
+	}
+}
+
+// ---- #32: bells ----
+
+// bellInterval is the least time between two bells sent to the outer
+// terminal. A bell that comes sooner is dropped, not put off: a bell
+// late is a bell in the wrong place, and the terminal would coalesce
+// them anyway.
+const bellInterval = 500 * time.Millisecond
+
+// bell is the terminal's bell event from block, which may be in any of
+// the session's windows, shown or not (the server sends bells that ring
+// in quick succession as one event). A bell in a window that isn't the
+// active one marks it until it becomes active (settleBells), as tmux's
+// window flag "!" does; the status line shows it. A bell that
+// bellRings says rings is sent to the outer terminal as BEL, between
+// frames, at most once per bellInterval. A block in no window of the
+// view is ignored, and so is every bell while there is no connection,
+// whose view may be stale.
+//
+// The view may be stale while connected too, and then a bell can be
+// misplaced: a bell from a block in a window created since the last view
+// is ignored, and one that arrives between a window switch made here and
+// the view that shows it is judged against the old active window.
+//
+// A bell is not a use of this client: it claims nothing, sizes nothing,
+// and shows no message.
+func (c *Client) bell(block string) {
+	if !c.online() {
+		return
+	}
+	win := c.windowOf(block)
+	if win == nil {
+		return
+	}
+	if win.WindowID != c.view.ActiveWindowID && !c.bells[win.WindowID] {
+		c.bells[win.WindowID] = true
+		c.dirty = true
+	}
+	if c.bellRings(win, block) {
+		c.ringBell(time.Now())
+	}
+}
+
+// bellRings reports whether a bell from block, in window win, rings the
+// outer terminal. It is the one place the policy decides. As
+// docs/features.md #32 has it, only a bell from the focused pane of the
+// active window rings: the one the user is looking at and typing into.
+// tmux's default (bell-action any) rings for a bell in any window; that
+// would be this returning true.
+func (c *Client) bellRings(win *rex.Window, block string) bool {
+	return win.WindowID == c.view.ActiveWindowID && block == win.FocusedBlockID
+}
+
+// ringBell queues a BEL for the next frame, unless one is queued already
+// or one was sent less than bellInterval before now: that bell is
+// dropped.
+func (c *Client) ringBell(now time.Time) {
+	o := &c.oob
+	if o.closed || o.seq[outBell] != nil {
+		return
+	}
+	if last := o.sent[outBell]; !last.IsZero() && now.Sub(last) < bellInterval {
+		return
+	}
+	o.put(outBell, []byte("\a"), time.Time{})
+	c.dirty = true
+}
+
+// settleBells clears the bell marks of the active window, which the user
+// now sees, and of windows the view no longer has. applyView calls it, so
+// a mark is cleared whichever way its window became active: a command
+// here, or another client's switch that the view brought.
+func (c *Client) settleBells() {
+	for id := range c.bells {
+		if id == c.view.ActiveWindowID || c.view.Window(id) == nil {
+			delete(c.bells, id)
+		}
+	}
 }

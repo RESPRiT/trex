@@ -628,6 +628,7 @@ type fakeTerm struct {
 	drawHold  chan struct{}
 	leaveHold chan struct{}
 	drawErr   error // what Draw returns
+	drawPanic bool  // Draw panics, as a bug in the loop would
 	sent      [][]byte
 }
 
@@ -641,6 +642,9 @@ func (s *fakeTerm) Leave() error {
 }
 func (s *fakeTerm) Draw(*render.Frame) error {
 	s.log.add("draw")
+	if s.drawPanic {
+		panic("draw")
+	}
 	if s.drawHold != nil {
 		<-s.drawHold
 	}
@@ -664,6 +668,7 @@ type attachEnv struct {
 	l     *fakeLink
 	null  *os.File
 	gates []func() // releases every gate
+	opts  Options  // attach's, with SignalStatus set by start
 }
 
 func newAttachEnv(t *testing.T, setup ...func(*fakeRex)) *attachEnv {
@@ -718,7 +723,14 @@ func (e *attachEnv) start() <-chan error {
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		done <- attach(e.l, "", "sess", e.null, e.null, Options{SignalStatus: testStatus})
+		defer func() {
+			if r := recover(); r != nil {
+				done <- fmt.Errorf("panic: %v", r)
+			}
+		}()
+		opts := e.opts
+		opts.SignalStatus = testStatus
+		done <- attach(e.l, "", "sess", e.null, e.null, opts)
 	}()
 	e.t.Cleanup(func() {
 		for _, release := range e.gates {

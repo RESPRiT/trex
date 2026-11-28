@@ -412,13 +412,26 @@ func (l *fakeLink) Abandon() {
 }
 
 func (l *fakeLink) OpenTerminal(ctx context.Context, session, block string) (stream, uint64, error) {
+	// Checked under the lock, as the end is made, two opens that raced
+	// an end are refused, as the real link would refuse them, and are no
+	// failure (one may come after its test has completed, when failing
+	// the test would panic): one whose ctx has ended, since the client's
+	// context ends before leave ends the link; and one on a link the
+	// test dropped (dropWith, which sets err), which the client can't
+	// foresee and handleOpened sorts out. An open on a link the client
+	// itself closed or abandoned, with a live ctx, is a use of a stale
+	// link and fails the test. Only dropWith sets err, so a link the test
+	// dropped stays exempt even if the client abandons it afterwards.
+	l.mu.Lock()
 	if err := ctx.Err(); err != nil {
-		// An open started just before the loop stopped: the client's
-		// context ends before leave ends the link, so this isn't a use of
-		// a stale link.
+		l.mu.Unlock()
 		return nil, 0, err
 	}
-	l.mu.Lock()
+	if l.ended && l.err != nil {
+		err := l.err
+		l.mu.Unlock()
+		return nil, 0, err
+	}
 	stale := l.stale("OpenTerminal " + block)
 	l.mu.Unlock()
 	if stale {

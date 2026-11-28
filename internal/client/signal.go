@@ -137,7 +137,9 @@ func (w *stopWatch) run() {
 // the terminal that stopped reading, and land inside a sequence the
 // stuck loop is writing),
 // and it says no goodbye to the server, which keeps the client for its
-// grace period (60 seconds). It holds mu until the process exits, so
+// grace period (60 seconds). Writing nothing, a forced exit also leaves
+// trex's title on the outer terminal (the title it replaced isn't
+// popped), and possibly a hyperlink open. It holds mu until the process exits, so
 // unwatch can't return meanwhile and Attach's caller can't exit first.
 func (w *stopWatch) expire(sig os.Signal) {
 	w.lock()

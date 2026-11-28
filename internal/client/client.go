@@ -43,6 +43,9 @@ type Options struct {
 	// can't end in time after one and exits by itself (stopDeadline).
 	// If nil, that exit status is 1.
 	SignalStatus func(os.Signal) int
+	// Titles sets the outer terminal's title to the session, window and
+	// pane, like tmux's set-titles on (see queueTitle).
+	Titles bool
 }
 
 // paneState is a block's mirror and its data stream. Every stream is
@@ -141,6 +144,9 @@ type sessionState struct {
 	paneModes map[string]PaneMode
 	// clip is the programs' copies being read (passthrough.go).
 	clip clipState
+	// bells holds the windows a bell rang in since they were last
+	// active, by window ID (passthrough.go).
+	bells map[string]bool
 }
 
 func newSessionState(session string, view *rex.View) *sessionState {
@@ -155,6 +161,7 @@ func newSessionState(session string, view *rex.View) *sessionState {
 		claimWhy:   claimAttach,
 		retry:      map[string]*paneRetry{},
 		paneModes:  map[string]PaneMode{},
+		bells:      map[string]bool{},
 	}
 }
 
@@ -207,6 +214,8 @@ type Client struct {
 	// oob holds what programs asked of the outer terminal until the next
 	// frame (passthrough.go).
 	oob outbox
+	// title is the outer terminal's title as trex set it (passthrough.go).
+	title titleState
 
 	message  string
 	msgUntil time.Time
@@ -395,6 +404,10 @@ func attach(l link, clientID, session string, in, out *os.File, opts Options) (e
 	}
 	defer t.Leave()
 	c.r = t
+	// Deferred after the terminal's leave, so it runs before it: if the
+	// loop panics, finish doesn't run, and this still puts the title
+	// back before the terminal is restored. After finish it does nothing.
+	defer c.popTitle()
 
 	// A stop signal during setup waits in w.C for the loop.
 	return c.finish(c.run(w.C))
@@ -403,9 +416,11 @@ func attach(l link, clientID, session string, in, out *os.File, opts Options) (e
 // finish is what Attach does when the loop has returned err, before its
 // defers restore the terminal and leave: it cleans up, and returns what
 // Attach returns. It closes nothing that waits on the server: leave
-// closes the streams, after the terminal is restored. It first closes the
-// outbox, so nothing queued for the terminal reaches it after.
+// closes the streams, after the terminal is restored. It first puts back
+// the title trex replaced (popTitle) and closes the outbox, so nothing
+// queued for the terminal reaches it after.
 func (c *Client) finish(err error) error {
+	c.popTitle()
 	c.closeOutbox()
 	c.cleanup()
 	return outcome(err)
@@ -873,7 +888,8 @@ func (c *Client) activeWindow() *rex.Window {
 	return c.view.Window(c.view.ActiveWindowID)
 }
 
-// applyView recomputes the layout, opens streams for newly visible panes,
+// applyView recomputes the layout, clears the bells of the active window
+// and of windows gone (settleBells), opens streams for newly visible panes,
 // claims for claimWhy (see claim), and sizes them. It sends a pane its
 // size only when trex owns it, nobody does, or trex's take of it is
 // pending, and only when that size changed: a pane another client owns
@@ -885,6 +901,7 @@ func (c *Client) activeWindow() *rex.Window {
 func (c *Client) applyView() {
 	c.dirty = true
 	c.closeGoneModes()
+	c.settleBells()
 	win := c.activeWindow()
 	c.lay = nil
 	if win != nil {

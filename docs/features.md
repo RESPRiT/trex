@@ -326,7 +326,7 @@ feature request.
 
 ### #31 Outer terminal title
 
-**Status Quo:** The outer title is unchanged.
+**Status Quo:** trex sets the outer title, like tmux `set-titles on` with its default string minus alerts: `<session>:<index>:<window> - "<pane title>"`, the pane part left out while the focused pane has no title (internal/client/passthrough.go, `queueTitle`). It is queued when it changes, sent between frames at most once per 100 ms, newest wins, and retried a second after a failed write, through `render.Title`, which filters it, after a title-stack push (XTWINOPS 22;2) the first time; leaving pops it (23;2). A terminal without a title stack keeps trex's last title, as it does after a forced exit. Rex's pane terminal ignores the title stack, so a trex nested in a pane shows in the outer title as the pane title while it runs, and its last title stays as the pane title after it exits. The trex binary turns it on (`Options.Titles`).
 
 **Proposed Change:** Set the outer title to the session/window/pane title, like tmux `set-titles on`.
 
@@ -336,7 +336,7 @@ feature request.
 
 ### #32 Bell and activity alerts
 
-**Status Quo:** Bells in panes are dropped.
+**Status Quo:** On the terminal's `bell` event, a window other than the active one is marked `!` in the status line until it becomes active or closes; a bell from the focused pane of the active window rings the outer terminal (BEL), at most once per 500 ms, a sooner one dropped (internal/client/passthrough.go; `bellRings` holds the policy, where tmux's `bell-action any` would be one line). While the view is stale a bell can be misplaced: one from a window created since the last view is ignored, and one arriving between a window switch made here and the view that shows it is judged against the old active window (not fixed). The activity marker `#` isn't built: Rex sends no event for output, only bells.
 
 **Proposed Change:** Forward a bell from the focused pane to the outer terminal and mark windows with bells/activity in the status line (`#`, `!`).
 

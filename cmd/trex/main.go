@@ -139,6 +139,7 @@ func signalStatus(sig os.Signal) int {
 // On an error, trex exits, which closes it.
 func attach(conn *rex.Conn, id string, opts client.Options) {
 	opts.SignalStatus = signalStatus
+	opts.Titles = true
 	err := client.Attach(conn, id, os.Stdin, os.Stdout, opts)
 	line, toStderr, status := attachResult(err)
 	w := os.Stdout

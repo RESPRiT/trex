@@ -16,8 +16,8 @@ var (
 	styleDim          = render.Style{Attrs: render.AttrFaint}
 )
 
-// draw builds a frame, sends the out-of-band sequences due (flushOOB),
-// and draws the frame.
+// draw builds a frame, queues the title if it changed (queueTitle), sends
+// the out-of-band sequences due (flushOOB), and draws the frame.
 func (c *Client) draw() error {
 	f, err := c.frame()
 	if err != nil {
@@ -28,6 +28,7 @@ func (c *Client) draw() error {
 	if c.pd != nil && c.pd.Pending() {
 		c.dirty = true
 	}
+	c.queueTitle()
 	if err := c.flushOOB(time.Now()); err != nil {
 		return err
 	}
@@ -136,11 +137,11 @@ func (c *Client) pane(block string) *pane.Pane {
 func (c *Client) statusModel() status.Model {
 	m := status.Model{Session: c.view.Label}
 	for _, w := range c.view.Windows {
-		label := w.Label
-		if label == "" {
-			label = windowName(&w)
-		}
-		m.Windows = append(m.Windows, status.Window{Label: label, Active: w.WindowID == c.view.ActiveWindowID})
+		m.Windows = append(m.Windows, status.Window{
+			Label:  windowLabel(&w),
+			Active: w.WindowID == c.view.ActiveWindowID,
+			Bell:   c.bells[w.WindowID],
+		})
 	}
 	if c.message != "" && time.Now().Before(c.msgUntil) {
 		m.Message = c.message
@@ -152,6 +153,15 @@ func (c *Client) statusModel() status.Model {
 		m.Indicators = append(m.Indicators, c.opts.Prefix)
 	}
 	return m
+}
+
+// windowLabel is what the status line and the title call w: its label,
+// or else its name (windowName).
+func windowLabel(w *rex.Window) string {
+	if w.Label != "" {
+		return w.Label
+	}
+	return windowName(w)
 }
 
 func windowName(w *rex.Window) string {
