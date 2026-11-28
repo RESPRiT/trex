@@ -273,11 +273,31 @@ func (r *Renderer) writeText(c Cell, f *Frame, i int) {
 		// which at the status row scrolls the whole screen. Where
 		// the splitting terminal spills such a cluster onto the
 		// last column, the last cell, written after, repairs it.
-		// A cell in the last column itself needs nothing if it
-		// starts with its own base: the cursor stays on the base,
-		// and what follows joins that (one that joins leftward
-		// still joins whatever the last column held). A cell the
-		// filter changes writes blanks first: see writeChanged.
+		// A cell in the last column itself (only a narrow one fits
+		// there) is written as it is, and a terminal that
+		// clusters graphemes shows it whole. With autowrap off the
+		// cursor stays on the base, and libghostty's print
+		// (Terminal.zig, at the commit the Makefile pins as
+		// GHOSTTY_COMMIT), with clustering on, joins what follows
+		// to the cell under the cursor when the cursor is in the
+		// last column and that cell holds text. With clustering off
+		// it attaches a code point of no width to the cell under
+		// the cursor only if autowrap is on and a wrap is pending,
+		// and otherwise to the cell before, skipping a wide
+		// character's second column, or drops it if that cell
+		// holds no text: never written, or erased (a written space,
+		// a coloured blank among them, holds text). So Ghostty when
+		// it doesn't cluster (with grapheme-width-method = legacy;
+		// other terminals that don't haven't been checked) shows
+		// the base alone in the last column and its marks on the
+		// cell before, or nowhere. That is left as it is: the only
+		// fix found writes the cell with autowrap on, and a
+		// terminal that makes it wider than we do would then wrap,
+		// and could scroll the screen, as above.
+		// TestLastColumnCluster pins both (see splitLastColumn). A
+		// cell starting with a code point that joins leftward still
+		// joins whatever the last column held. A cell the filter
+		// changes writes blanks first: see writeChanged.
 		b.WriteString(t)
 		if runes > 1 {
 			// The terminal may not give a cluster the width we

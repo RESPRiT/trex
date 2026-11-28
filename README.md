@@ -52,7 +52,9 @@ Areas a program erases, inserts or scrolls in with a background color
 set (a screen cleared in a color, a status bar filled to the edge, vim's
 line ends with a colored background) keep that background color, as
 the terminal types Rex gives panes (`xterm-rex`, or `xterm-256color`
-where that isn't installed) advertise (`bce`).
+where that isn't installed) advertise (`bce`). trex ignores the
+reverse-screen mode (`CSI ?5h`, DECSCNM): a pane whose program sets it
+is drawn in its normal colors.
 
 Panes and your terminal can disagree about what is one character. On
 a terminal that clusters graphemes itself (Ghostty, kitty, WezTerm), a
@@ -66,7 +68,12 @@ cluster (xterm, Alacritty), the parts of a pane's cluster spill into
 the columns after it (a family of four takes 8 columns, 6 past its own
 2) until those cells are written again, and a cluster the terminal
 draws narrower than the pane did (a keycap, or ❤️) leaves its last
-column showing what was there before.
+column showing what was there before. A letter with combining marks
+(such as a decomposed é) in your terminal's last column shows whole on
+a terminal that clusters. Of those that don't, Ghostty with
+`grapheme-width-method = legacy` shows the letter alone and puts its
+marks on the character before it, or nowhere if that cell is empty;
+others haven't been checked.
 
 Keys go straight to the focused pane (through Rex, so `init.lua` bindings
 apply). trex's own commands follow tmux's defaults, after the prefix

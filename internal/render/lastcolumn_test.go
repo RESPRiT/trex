@@ -3,8 +3,10 @@ package render
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 
 	"go.mitchellh.com/libghostty"
@@ -19,6 +21,12 @@ import (
 // joiner, which the pane doesn't join to a heart or a smiley with VS16
 // (a joiner after a letter joins nothing), but extendsLeft, broader on
 // purpose, says may join, so the heart is written by the joining rule.
+// Only the narrow ones, e acute, 64 marks and filtered e acute, all a base
+// and marks, can sit in the last column. Not here: a cell a pane with
+// clustering off holds as 👨 ZWJ ZWJ (its 👩 printed in the next cell) is
+// drawn as 👨 ZWJ: PaneDrawer reads all three code points, and the filter
+// drops the second joiner, as it drops any joiner not directly after a
+// visible character (appendCellText).
 var lastColumnKinds = []struct{ name, text, left string }{
 	{"family", "\U0001F468‍\U0001F469‍\U0001F467‍\U0001F466", ""},
 	{"flag", "\U0001F1EF\U0001F1F5", ""},
@@ -148,11 +156,13 @@ func sentinelFrame(w, h, y int, row []Cell) *Frame {
 // shows what a full redraw does). With it off (a terminal that splits
 // clusters), every row but y shows exactly: nothing wrapped or
 // scrolled. If from isn't negative, so does row y left of column from,
-// where the cluster starts (but for the marks of a cluster in the last
-// column, which that oracle joins to the cell before); the last cell, if from is left of it, shows
+// where the cluster starts; the last cell, if from is left of it, shows
 // its own first code point first, in its style and link (all of it if
 // it is one code point); and the cluster's cell starts with its first
-// code point.
+// code point. A cluster in the last column must be a base and marks
+// (code points of no width), and shows as splitLastColumn says, with the
+// rest of row y exactly; any other cell there is an error, as there is
+// no rule for it.
 func lastColumnCheck(t *testing.T, d *PaneDrawer, prev, f *Frame, y, from int) ([]byte, error) {
 	t.Helper()
 	frames := []*Frame{f}
@@ -167,19 +177,21 @@ func lastColumnCheck(t *testing.T, d *PaneDrawer, prev, f *Frame, y, from int) (
 	}
 	o, out := replay(t, d, false, frames...)
 	w := f.W
+	want := f
+	if from == w-1 && from > 0 {
+		s, ok := splitLastColumn(f, prev, y)
+		if !ok {
+			return nil, fmt.Errorf("no rule for last-column cell %+q", f.Cells[y*w+from].Text)
+		}
+		want, from = s, w // all of row y exactly, as s has it
+	}
 	for j, c := range f.Cells {
 		x := j % w
 		if j/w == y && from < 0 {
 			continue
 		}
-		if j/w == y && from == w-1 && x == from-1 && strings.HasPrefix(o.Cells[j].Text, cellText(c.Text)) {
-			// A cluster in the last column: the splitting oracle
-			// joins what follows its base to the cell before, as
-			// it always has (the cursor stays on the base).
-			continue
-		}
 		if j/w != y || x < from {
-			if err := shownExactly(f, o, j); err != nil {
+			if err := shownExactly(want, o, j); err != nil {
 				return nil, fmt.Errorf("splitting: %v\nrow %s\n%q", err, rowText(o, j/w), out)
 			}
 			continue
@@ -197,18 +209,68 @@ func lastColumnCheck(t *testing.T, d *PaneDrawer, prev, f *Frame, y, from int) (
 	return written, nil
 }
 
+// splitLastColumn returns f as a terminal that splits clusters shows it
+// with autowrap off, after f is drawn over prev (nil for a full redraw;
+// otherwise f itself, or a frame whose last cell in row y differs), if
+// the cell in the last column of row y is a base and marks (code points
+// of no width): the base stays in the last column, as does the cursor,
+// and the marks attach to the cell before it (the wide character, if
+// that is a wide character's second column), after its own text, in
+// its style; or they are dropped, if that cell holds no text, a default
+// blank nothing wrote (a full redraw clears the screen and skips blanks;
+// a diff doesn't write one prev had too). A space written there holds
+// text, a coloured blank's among them. Cells are drawn left to right, so
+// a cell before is written, if at all, before the last cell. See
+// writeText. libghostty keeps at most graphemeMaxLen code points after a
+// cell's first. It reports false for any other last cell.
+func splitLastColumn(f, prev *Frame, y int) (*Frame, bool) {
+	w := f.W
+	last := y*w + w - 1
+	text := cellText(f.Cells[last].Text)
+	base, n := utf8.DecodeRuneInString(text)
+	marks := text[n:]
+	if marks == "" {
+		return nil, false
+	}
+	for _, r := range marks {
+		if !unicode.In(r, unicode.Mn, unicode.Me) {
+			return nil, false
+		}
+	}
+	s := &Frame{W: w, H: f.H, Cells: slices.Clone(f.Cells)}
+	s.Cells[last].Text = string(base)
+	l := last - 1
+	if s.Cells[l].Width == 0 {
+		l--
+	}
+	if f.Cells[l] == blank && (prev == nil || prev.Cells[l] == blank) {
+		return s, true // the marks are dropped
+	}
+	joined := []rune(cellText(s.Cells[l].Text) + marks)
+	s.Cells[l].Text = string(joined[:min(len(joined), 1+graphemeMaxLen)])
+	return s, true
+}
+
+// graphemeMaxLen is grapheme_max_len in libghostty's page.zig: how many
+// code points a cell keeps after its first.
+const graphemeMaxLen = 64
+
 // A cell of more than one code point covering the second-to-last column
 // shows whole on a terminal that clusters graphemes (libghostty with
 // clustering on), and what follows its base doesn't land on the last
 // cell, whatever that holds; on one that splits it, the last cell still
 // shows its own text and nothing wraps or scrolls. For every kind of
 // cluster, ending in the second-to-last column or (wide) in the last, or
-// in the last column itself; the last cell ASCII, a blank, a narrow
-// cluster, styled and linked, or one the filter changes; drawn in full,
-// and as a diff where the cluster changed, the last cell changed, both,
-// or neither (then nothing is written), or over a row of ASCII to the
-// last column (text there that a wide cluster starting next to it with
-// a narrow base, a keycap, would join); on the top and bottom row of
+// in the last column itself, there after letters, a blank, a coloured
+// blank, a wide character or a narrow cluster (where a splitting
+// terminal shows the base in the last column and the marks on the cell
+// before, or nowhere: see splitLastColumn); the last cell ASCII, a
+// blank, a narrow cluster, styled and linked, or one the filter
+// changes; drawn in full, and as a diff where the cluster changed, the
+// last cell changed, both, or neither (then nothing is written), or
+// over a row of ASCII to the last column (text there that a wide
+// cluster starting next to it with a narrow base, a keycap, would
+// join); on the top and bottom row of
 // three, and the only row of one; 2, 3 and 11 columns. The cluster has
 // a background (a palette or an RGB colour) and a link of its own, so a last cell left erased under
 // it shows the cluster's background, not its own (default, or its own
@@ -224,6 +286,19 @@ func TestLastColumnCluster(t *testing.T) {
 		{Text: "é", Width: 1},
 		{Text: "z", Width: 1, Style: Style{Bg: Color{Kind: ColorPalette, V: 1}, Attrs: AttrBold}, Link: link},
 		{Text: "a‮", Width: 1},
+	}
+	// What the cell before a narrow cluster in the last column holds,
+	// besides the letters every cluster has before it (nil): a terminal
+	// that splits clusters attaches the cluster's marks to it or drops
+	// them (see splitLastColumn). The last is a cell of more than one
+	// code point next to the last column (see nextToLast).
+	beforeNames := []string{"letters", "a blank", "a coloured blank", "a wide character", "a cluster"}
+	befores := [][]Cell{
+		nil,
+		{blank},
+		{{Text: " ", Width: 1, Style: Style{Bg: Color{Kind: ColorPalette, V: 5}}}},
+		{{Text: "日", Width: 2}, {}},
+		{{Text: "z\u0301", Width: 1, Style: Style{Attrs: AttrBold}}},
 	}
 	cases, applied := 0, 0
 	for ki, k := range lastColumnKinds {
@@ -244,58 +319,64 @@ func TestLastColumnCluster(t *testing.T) {
 					if end == w-1 && last != lasts[0] {
 						continue // no last cell of its own
 					}
-					for _, rows := range [][2]int{{3, 0}, {3, 2}, {1, 0}} {
-						h, y := rows[0], rows[1]
-						row := func(c, l Cell) *Frame {
-							cells := make([]Cell, w)
-							for i := range x {
-								cells[i] = Cell{Text: string("[e] 0:abcdefgh"[i]), Width: 1}
-							}
-							if k.left != "" && x > 0 {
-								cells[x-1] = Cell{Text: k.left, Width: 1}
-							}
-							cells[x] = c
-							if x+int(c.Width) < w {
-								// the last cell, if c doesn't cover it
-								cells[w-1] = l
-							}
-							return sentinelFrame(w, h, y, cells)
+					for bi, before := range befores {
+						if bi > 0 && (end != w-1 || cw != 1 || k.left != "" || x < len(before)) {
+							continue // only before a narrow cluster in the last column
 						}
-						ascii := make([]Cell, w)
-						for i := range ascii {
-							ascii[i] = Cell{Text: string("[e] 0:abcdefgh"[i]), Width: 1}
-						}
-						oldCluster := Cell{Text: "x", Width: 1}
-						if cw == 2 {
-							oldCluster = Cell{Text: "日", Width: 2}
-						}
-						f := row(cluster, last)
-						prevs := map[string]*Frame{
-							"full":         nil,
-							"cluster":      row(oldCluster, last),
-							"last cell":    row(cluster, Cell{Text: "y", Width: 1}),
-							"both":         row(oldCluster, Cell{Text: "y", Width: 1}),
-							"neither":      f,
-							"ASCII before": row(Cell{Text: "x", Width: 1}, Cell{Text: ">", Width: 1}),
-							"all ASCII":    sentinelFrame(w, h, y, ascii),
-						}
-						for name, prev := range prevs {
-							if end == w-1 && (name == "last cell" || name == "both") {
-								continue
-							}
-							cases++
-							out, err := lastColumnCheck(t, d, prev, f, y, x)
-							if err != nil {
-								t.Errorf("%s ending at %d of %d, last %+q, row %d of %d, %s: %v", k.name, end, w, last.Text, y, h, name, err)
-								continue
-							}
-							if name == "neither" {
-								if text, err := drawnText(out); err != nil || text != "" {
-									t.Errorf("%s, %d of %d: an unchanged frame wrote %q", k.name, end, w, out)
+						for _, rows := range [][2]int{{3, 0}, {3, 2}, {1, 0}} {
+							h, y := rows[0], rows[1]
+							row := func(c, l Cell) *Frame {
+								cells := make([]Cell, w)
+								for i := range x {
+									cells[i] = Cell{Text: string("[e] 0:abcdefgh"[i]), Width: 1}
 								}
+								if k.left != "" && x > 0 {
+									cells[x-1] = Cell{Text: k.left, Width: 1}
+								}
+								copy(cells[x-len(before):], before)
+								cells[x] = c
+								if x+int(c.Width) < w {
+									// the last cell, if c doesn't cover it
+									cells[w-1] = l
+								}
+								return sentinelFrame(w, h, y, cells)
 							}
-							if bytes.Contains(out, []byte("\x1b[K")) {
-								applied++
+							ascii := make([]Cell, w)
+							for i := range ascii {
+								ascii[i] = Cell{Text: string("[e] 0:abcdefgh"[i]), Width: 1}
+							}
+							oldCluster := Cell{Text: "x", Width: 1}
+							if cw == 2 {
+								oldCluster = Cell{Text: "日", Width: 2}
+							}
+							f := row(cluster, last)
+							prevs := map[string]*Frame{
+								"full":         nil,
+								"cluster":      row(oldCluster, last),
+								"last cell":    row(cluster, Cell{Text: "y", Width: 1}),
+								"both":         row(oldCluster, Cell{Text: "y", Width: 1}),
+								"neither":      f,
+								"ASCII before": row(Cell{Text: "x", Width: 1}, Cell{Text: ">", Width: 1}),
+								"all ASCII":    sentinelFrame(w, h, y, ascii),
+							}
+							for name, prev := range prevs {
+								if end == w-1 && (name == "last cell" || name == "both") {
+									continue
+								}
+								cases++
+								out, err := lastColumnCheck(t, d, prev, f, y, x)
+								if err != nil {
+									t.Errorf("%s ending at %d of %d, last %+q, %s before, row %d of %d, %s: %v", k.name, end, w, last.Text, beforeNames[bi], y, h, name, err)
+									continue
+								}
+								if name == "neither" {
+									if text, err := drawnText(out); err != nil || text != "" {
+										t.Errorf("%s, %d of %d: an unchanged frame wrote %q", k.name, end, w, out)
+									}
+								}
+								if bytes.Contains(out, []byte("\x1b[K")) {
+									applied++
+								}
 							}
 						}
 					}

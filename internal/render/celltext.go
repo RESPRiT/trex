@@ -29,8 +29,9 @@ var dropLocalIgnorables = true
 // rule with no limit: it drops invalid UTF-8, the control characters,
 // the bidirectional embeddings, overrides and isolates, U+2028, U+2029,
 // U+FFF9 to U+FFFB, U+E0001 and every tag not in a subdivision flag, the
-// rLocal code points if dropLocalIgnorables is set, and joiners and
-// variation selectors not directly after a visible character; it keeps
+// rLocal code points if dropLocalIgnorables is set, a variation
+// selector not directly after a visible character, and a joiner not
+// directly after one or after a variation selector kept there; it keeps
 // everything else, emoji sequences and combining marks among them. Those
 // it drops would let a pane's text reorder, hide or break up what the
 // terminal shows of other panes, the status line or its own other cells,
