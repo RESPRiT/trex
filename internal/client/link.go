@@ -28,6 +28,9 @@ type link interface {
 	// Resumed reports whether the connection continued the client of the
 	// one it was reconnected from (rex.Conn.Resumed).
 	Resumed() bool
+	// MaxMessageBytes is the largest message the server sends or accepts
+	// on this connection (rex.Conn.MaxMessageBytes), never below 65536.
+	MaxMessageBytes() int
 	// OpenTerminal opens block's terminal data stream and returns it with
 	// its channel nonce.
 	OpenTerminal(ctx context.Context, session, block string) (stream, uint64, error)
@@ -69,6 +72,7 @@ func (noLink) AsyncErrs() <-chan error                      { return nil }
 func (noLink) Err() error                                   { return errNoConn }
 func (noLink) LostCalls() []string                          { return nil }
 func (noLink) Resumed() bool                                { return false }
+func (noLink) MaxMessageBytes() int                         { return rex.MinMessageBytes }
 func (noLink) Close() error                                 { return nil }
 func (noLink) Abandon()                                     {}
 func (noLink) Reconnect(context.Context) (link, error)      { return nil, errNoConn }

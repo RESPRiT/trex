@@ -33,13 +33,18 @@ type fakeLink struct {
 	replies  map[string]string // method -> JSON result
 	errs     map[string]error
 	hang     map[string]bool // Call never answers these, until its ctx ends
-	err      error           // why the connection ended
+	// answerFn, if set for a method, answers its Calls from their payload,
+	// off the link's lock: it may block.
+	answerFn map[string]func(payload []byte) (string, error)
+	err      error // why the connection ended
 	resumed  bool
-	token    string
-	ended    bool // dropped, abandoned, or closed
-	replaced bool // a Reconnect from it succeeded
-	closes   int  // closed with a close frame: the client left
-	abandons int  // dropped without one
+	// maxMessage is MaxMessageBytes, 0 for the floor (65536).
+	maxMessage int
+	token      string
+	ended      bool // dropped, abandoned, or closed
+	replaced   bool // a Reconnect from it succeeded
+	closes     int  // closed with a close frame: the client left
+	abandons   int  // dropped without one
 	// holdReplies leaves Go calls unanswered, so that a drop loses them:
 	// LostCalls lists them once Events is closed, as rex.Conn does.
 	holdReplies bool
@@ -92,6 +97,7 @@ func newFakeLink() *fakeLink {
 		replies:    map[string]string{},
 		errs:       map[string]error{},
 		hang:       map[string]bool{},
+		answerFn:   map[string]func([]byte) (string, error){},
 		events:     make(chan rex.Event, 256),
 		asyncErrs:  make(chan error, 64),
 	}
@@ -303,6 +309,14 @@ func (l *fakeLink) Call(ctx context.Context, method string, payload, out any) er
 		l.mu.Unlock()
 		return err
 	}
+	if fn := l.answerFn[method]; fn != nil {
+		l.mu.Unlock()
+		reply, err := fn(b)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal([]byte(reply), out)
+	}
 	reply, ok := l.replies[method]
 	l.mu.Unlock()
 	if l.srv != nil {
@@ -336,6 +350,12 @@ func (l *fakeLink) Call(ctx context.Context, method string, payload, out any) er
 func (l *fakeLink) Events() <-chan rex.Event { return l.events }
 func (l *fakeLink) AsyncErrs() <-chan error  { return l.asyncErrs }
 func (l *fakeLink) Resumed() bool            { return l.resumed }
+
+func (l *fakeLink) MaxMessageBytes() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return max(l.maxMessage, rex.MinMessageBytes)
+}
 
 func (l *fakeLink) LostCalls() []string {
 	l.mu.Lock()

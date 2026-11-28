@@ -102,6 +102,7 @@ func (c *Client) connLost(err error) {
 			c.rc.lostResize = true
 		}
 	}
+	c.forgetClipboardReads("the connection was lost")
 	c.setLink(nil, "")
 	c.rc.down = true
 	c.dirty = true

@@ -122,6 +122,16 @@ than 768 KiB of text (1 MiB once encoded, the most an outer tmux takes) is
 refused with a message saying how large it was, rather than cut short, and
 the selection stays, as does copy mode.
 
+A program in a pane that copies with OSC 52 (neovim's `"+y`, say, even over
+ssh) sets your terminal's clipboard too, as tmux does with `set-clipboard
+on`: trex forwards the copy, reading it from the Rex server when it is too
+large to come with the event. Copies go to your terminal's default
+selection, and when a program copies in quick succession only the newest is
+sent, at most one every 100 ms. A program copy too large for OSC 52 is
+skipped and logged, never shown. A copy made while trex is reconnecting,
+or still being fetched when the connection dropped, is not fetched
+afterwards. A program asking to read the clipboard gets no answer.
+
 `/` and `?` search down and up, prompting on the pane's last row; `n` and
 `N` repeat the search the same way or the other way, wrapping around. As
 in tmux, a search with one of `^$*+()?[].\` is a regular expression and
@@ -195,7 +205,7 @@ window that key leads to only at your next use.
 | `internal/lineedit` | `prompt.c`, `prompt-history.c` | The prompt's line editor (tmux's emacs keys) and its history |
 | `internal/status` | `status.c` | Draws the status line from a model of the session and its windows |
 | `internal/copymode` | `window-copy.c`, `grid-reader.c` | Copy mode's cursor motion, scrolling, search, selection, and the text a copy copies, over a frozen grid, run by tmux's copy-mode command names |
-| `internal/client` | `server-client.c`, `cmd-queue.c`, `cmd-find.c`, `cmd-*.c`, `status.c` | The single-owner event loop, with posted callbacks, timers, and requests; trex's commands (`commands_*.go`), their targets, and default bindings; the client overlay and per-pane modes; the prompt and `command-prompt`; copy mode over a clone of the pane's terminal |
+| `internal/client` | `server-client.c`, `cmd-queue.c`, `cmd-find.c`, `cmd-*.c`, `status.c` | The single-owner event loop, with posted callbacks, timers, and requests; trex's commands (`commands_*.go`), their targets, and default bindings; the client overlay and per-pane modes; the prompt and `command-prompt`; copy mode over a clone of the pane's terminal; passing programs' clipboard copies to the outer terminal between frames |
 
 The protocol is documented by the server itself: fetch
 `http://localhost/llms.txt` over its unix socket.

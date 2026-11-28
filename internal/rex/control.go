@@ -55,6 +55,21 @@ type message struct {
 		ReconnectToken string `json:"reconnect_token"`
 		Resumed        bool   `json:"resumed"`
 	} `json:"client,omitempty"`
+	// Limits is decoded apart (see welcomeMaxMessage), so that one this
+	// client can't read doesn't fail the welcome.
+	Limits json.RawMessage `json:"limits,omitempty"`
+}
+
+// welcomeMaxMessage is limits.max_message_bytes from a welcome's limits,
+// or 0, read as the floor, if it is missing or isn't an integer that fits.
+func welcomeMaxMessage(limits json.RawMessage) int {
+	var l struct {
+		MaxMessageBytes int `json:"max_message_bytes"`
+	}
+	if len(limits) == 0 || json.Unmarshal(limits, &l) != nil {
+		return 0
+	}
+	return l.MaxMessageBytes
 }
 
 type result struct {
@@ -98,6 +113,9 @@ type Conn struct {
 	Resumed bool
 
 	version string
+	// maxMessage is limits.max_message_bytes from this connection's
+	// welcome, 0 if it sent none. Set before dial returns, never after.
+	maxMessage int
 	// token is the reconnect_token from this connection's welcome, "" if
 	// the server sent none. It is a secret: never log it or put it in an
 	// error.
@@ -271,11 +289,25 @@ func dial(ctx context.Context, socket, version string, d dialFunc, token string)
 	if w.Client != nil {
 		c.ClientID, c.token, c.Resumed = w.Client.ID, w.Client.ReconnectToken, w.Client.Resumed
 	}
+	c.maxMessage = welcomeMaxMessage(w.Limits)
 	pctx, stop := context.WithCancel(context.Background())
 	c.stopPing = stop
 	go c.readLoop()
 	go c.pingLoop(pctx)
 	return c, nil
+}
+
+// MinMessageBytes is the spec's floor for limits.max_message_bytes: every
+// server accepts and may send messages of this size.
+const MinMessageBytes = 65536
+
+// MaxMessageBytes is limits.max_message_bytes from the welcome: the
+// largest message the server sends or accepts. A value that is missing,
+// not an integer that fits, or below the spec's floor reads as 65536,
+// which every server allows. It never changes: a Reconnect returns a new
+// Conn, which carries its own welcome's value.
+func (c *Conn) MaxMessageBytes() int {
+	return max(c.maxMessage, MinMessageBytes)
 }
 
 // Keepalive. The server pings the client every 120 seconds and waits up

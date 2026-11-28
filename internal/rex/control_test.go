@@ -483,3 +483,57 @@ func TestLostCallsCompleteWhenEventsClose(t *testing.T) {
 		}
 	})
 }
+
+// MaxMessageBytes is the welcome's limits.max_message_bytes, read as the
+// spec's floor of 65536 when it is missing or lower; a reconnected Conn
+// has its own welcome's value.
+func TestMaxMessageBytes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeServer(t, true)
+		c := dialControl(t, f)
+		if got := c.MaxMessageBytes(); got != 65536 {
+			t.Errorf("no limits: %d, want 65536", got)
+		}
+		for i, tc := range []struct{ sent, want int64 }{
+			{1 << 20, 1 << 20},
+			{1000, 65536}, // below the floor
+			{65536, 65536},
+			{65537, 65537},
+		} {
+			f.maxMessage.Store(tc.sent)
+			dropControl(t, f, c)
+			n, err := reconnect(t, c)
+			if err != nil {
+				t.Fatalf("reconnect %d: %v", i, err)
+			}
+			if got := n.MaxMessageBytes(); got != int(tc.want) {
+				t.Errorf("max_message_bytes %d: %d, want %d", tc.sent, got, tc.want)
+			}
+			c = n
+		}
+		if got := c.MaxMessageBytes(); got != 65537 {
+			t.Errorf("after the last reconnect: %d", got)
+		}
+	})
+}
+
+// A welcome whose limits this client can't read still connects, with the
+// floor: a value that isn't an integer, one too large for an int, or
+// limits that aren't an object.
+func TestMaxMessageBytesMalformed(t *testing.T) {
+	for _, raw := range []string{
+		`{"max_message_bytes":1.048576e6}`,
+		`{"max_message_bytes":99999999999999999999}`,
+		`"big"`,
+		`{"max_message_bytes":"1048576"}`,
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			f := newFakeServer(t, true)
+			f.rawLimits.Store(raw)
+			c := dialControl(t, f)
+			if got := c.MaxMessageBytes(); got != 65536 {
+				t.Errorf("limits %s: %d, want 65536", raw, got)
+			}
+		})
+	}
+}

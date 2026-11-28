@@ -55,6 +55,8 @@ type fakeServer struct {
 	controlDials      atomic.Int32 // control connection attempts
 	noClient          atomic.Bool  // welcome without a client, like a server that can't resume clients
 	badWelcome        atomic.Bool  // answer the hello with a welcome for the wrong protocol
+	maxMessage        atomic.Int64 // limits.max_message_bytes for the next welcomes; 0 leaves limits out
+	rawLimits         atomic.Value // limits for the next welcomes as raw JSON (a string), over maxMessage
 	dropBeforeWelcome atomic.Int32 // drop this many control connections after their hello
 	silentMethod      atomic.Value // a method (string) the server never answers
 	deaf              atomic.Bool  // take control pings but never answer them, keeping the connection
@@ -373,6 +375,12 @@ func (f *fakeServer) hello(data []byte) ([]byte, bool) {
 	}
 	f.dropBeforeWelcome.Store(0)
 	w := map[string]any{"type": "welcome", "protocol": "rex.control.v1", "api_revision": 24}
+	if n := f.maxMessage.Load(); n != 0 {
+		w["limits"] = map[string]any{"max_message_bytes": n}
+	}
+	if raw, _ := f.rawLimits.Load().(string); raw != "" {
+		w["limits"] = json.RawMessage(raw)
+	}
 	if f.noClient.Load() {
 		b, _ := json.Marshal(w)
 		return b, true

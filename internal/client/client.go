@@ -136,6 +136,8 @@ type sessionState struct {
 	// paneModes are by block ID, apart from paneState, so a mode outlives
 	// its block's stream being replaced.
 	paneModes map[string]PaneMode
+	// clip is the programs' copies being read (passthrough.go).
+	clip clipState
 }
 
 func newSessionState(session string, view *rex.View) *sessionState {
@@ -198,6 +200,10 @@ type Client struct {
 	table      string // the key table for the next key: "root", or "prefix" after the prefix
 	overlay    Overlay
 	history    promptHistories // the prompt's, by type (prompt.go)
+
+	// oob holds what programs asked of the outer terminal until the next
+	// frame (passthrough.go).
+	oob outbox
 
 	message  string
 	msgUntil time.Time
@@ -392,8 +398,10 @@ func attach(l link, clientID, session string, in, out *os.File, opts Options) (e
 // finish is what Attach does when the loop has returned err, before its
 // defers restore the terminal and leave: it cleans up, and returns what
 // Attach returns. It closes nothing that waits on the server: leave
-// closes the streams, after the terminal is restored.
+// closes the streams, after the terminal is restored. It first closes the
+// outbox, so nothing queued for the terminal reaches it after.
 func (c *Client) finish(err error) error {
+	c.closeOutbox()
 	c.cleanup()
 	return outcome(err)
 }
@@ -770,6 +778,10 @@ func (c *Client) handleEvent(ev rex.Event) {
 		if json.Unmarshal(ev.Payload, &p) == nil && p.SessionID == c.session {
 			c.sessionGone()
 		}
+	case "block_event":
+		c.handleBlockEvent(ev.Payload)
+	case "event_dropped":
+		c.handleEventDropped(ev)
 	}
 }
 

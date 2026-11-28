@@ -16,9 +16,14 @@ var (
 	styleDim          = render.Style{Attrs: render.AttrFaint}
 )
 
+// draw builds a frame, sends the out-of-band sequences due (flushOOB),
+// and draws the frame.
 func (c *Client) draw() error {
 	f, err := c.frame()
 	if err != nil {
+		return err
+	}
+	if err := c.flushOOB(time.Now()); err != nil {
 		return err
 	}
 	return c.r.Draw(f)

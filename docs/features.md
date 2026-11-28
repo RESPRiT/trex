@@ -316,7 +316,7 @@ feature request.
 
 ### #30 Clipboard writes from programs
 
-**Status Quo:** A program's OSC 52 copy is lost (it goes to Rex, not the outer terminal).
+**Status Quo:** A program's OSC 52 copy reaches the outer terminal: on the terminal's `clipboard_written` event trex sends the event's text, or reads it with `clipboard_read` when the event leaves it out, as OSC 52 with the default selection, between frames, the newest only and at most every 100 ms (internal/client/passthrough.go). Clipboard reads by programs are never answered.
 
 **Proposed Change:** On Rex's clipboard event, read with `terminal.clipboard_read` and re-emit OSC 52 to the outer terminal.
 
