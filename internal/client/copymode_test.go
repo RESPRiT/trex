@@ -665,10 +665,19 @@ func TestCopyModeBindings(t *testing.T) {
 			t.Errorf("%s: bound to %+v", k, got)
 		}
 	}
-	// A click selects the pane, and nothing else (#9 adds the rest).
-	keysSeen["MouseDown1Pane"] = true
-	if got := vi.Lookup("MouseDown1Pane"); got == nil || got.Cmds.String() != "select-pane" {
-		t.Errorf("MouseDown1Pane: bound to %+v", got)
+	// The mouse, as tmux binds it: a click selects the pane, and nothing
+	// else; a drag selects, its release copies; the wheel scrolls.
+	for k, cmd := range map[string]string{
+		"MouseDown1Pane":    "select-pane",
+		"MouseDrag1Pane":    "select-pane ; send-keys -X begin-selection",
+		"MouseDragEnd1Pane": "send-keys -X copy-pipe-and-cancel",
+		"WheelUpPane":       "select-pane ; send-keys -X -N 5 scroll-up",
+		"WheelDownPane":     "select-pane ; send-keys -X -N 5 scroll-down",
+	} {
+		keysSeen[k] = true
+		if got := vi.Lookup(k); got == nil || got.Cmds.String() != cmd {
+			t.Errorf("%s: bound to %+v", k, got)
+		}
 	}
 	if n := len(vi.List()); n != len(keysSeen) {
 		t.Errorf("%d bindings, %d distinct keys", n, len(keysSeen))

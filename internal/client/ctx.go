@@ -54,6 +54,9 @@ type Ctx struct {
 type listRun struct {
 	rest   command.List
 	resume func() // set once the list's current command suspends
+	// inserted are commands the current command added to run next,
+	// before the rest of the list (insertAfter).
+	inserted command.List
 }
 
 // newCtx returns a Ctx for src that reports errors from resumed lists in
@@ -138,23 +141,40 @@ func (x *Ctx) Suspend() (resume func()) {
 	return r.resume
 }
 
-// runList runs l in order. It stops at the first error, which it returns
-// for the caller to report, when the client is quitting, or when a command
-// suspends, keeping the rest for resume.
+// insertAfter makes l run right after the running command, before the
+// rest of its list, as tmux's cmdq_insert_after: so a command l holds
+// that suspends holds up the rest too. Outside a list it does nothing.
+func (x *Ctx) insertAfter(l command.List) {
+	if x.run != nil {
+		x.run.inserted = append(x.run.inserted, l...)
+	}
+}
+
+// runList runs l in order, with the commands each one inserts
+// (insertAfter) right after it. It stops at the first error, which it
+// returns for the caller to report, when the client is quitting, or when
+// a command suspends, keeping the rest for resume.
 func (c *Client) runList(x *Ctx, l command.List) error {
 	r := &listRun{}
 	outer := x.run
 	x.run = r
 	defer func() { x.run = outer }()
-	for i, cmd := range l {
+	for len(l) > 0 {
 		if c.quit != nil {
 			return nil
 		}
-		if err := commands.Exec(x, cmd); err != nil {
+		cmd := l[0]
+		l = l[1:]
+		err := commands.Exec(x, cmd)
+		if ins := r.inserted; len(ins) > 0 {
+			r.inserted = nil
+			l = append(ins[:len(ins):len(ins)], l...)
+		}
+		if err != nil {
 			return err
 		}
 		if r.resume != nil {
-			r.rest = l[i+1:]
+			r.rest = l
 			return nil
 		}
 	}

@@ -397,6 +397,28 @@ func TestInvariants(t *testing.T) {
 						nh := 1 + rng.IntN(7)
 						v.Refresh(grid(i, v.sx, nh), nh)
 						checkBounds(t, v, fmt.Sprintf("grid %d %dx%d step %d refresh", i, w, h, step))
+					case r < 6:
+						// The mouse: pointers may be off the view while dragging.
+						x, y := rng.IntN(w+6)-3, rng.IntN(h+6)-3
+						var what string
+						switch rng.IntN(5) {
+						case 0:
+							what = "start drag"
+							v.StartDrag(rng.IntN(w+2)-1, rng.IntN(h+2)-1, x, y)
+						case 1:
+							what = "drag to"
+							v.DragTo(x, y)
+						case 2:
+							what = "drag scroll"
+							v.DragScroll(x, []int{-1, 1}[rng.IntN(2)])
+						case 3:
+							what = "end drag"
+							v.EndDrag()
+						default:
+							what = "pointer to"
+							v.PointerTo(x, y)
+						}
+						checkBounds(t, v, fmt.Sprintf("grid %d %dx%d step %d %s %d,%d", i, w, h, step, what, x, y))
 					default:
 						name, n := names[rng.IntN(len(names))], counts[rng.IntN(len(counts))]
 						if name == "cancel" {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/RESPRiT/trex/internal/command"
 	"github.com/RESPRiT/trex/internal/copymode"
+	"github.com/RESPRiT/trex/internal/keys"
 	"github.com/RESPRiT/trex/internal/pane"
 	"github.com/RESPRiT/trex/internal/render"
 )
@@ -24,7 +25,7 @@ import (
 // terminal to it, draws it, and holds its commands and bindings.
 
 func init() {
-	commands.Register(command.Spec{Name: "copy-mode", Flags: "eHut:", Usage: "[-eHu] [-t target-pane]"}, cmdCopyMode)
+	commands.Register(command.Spec{Name: "copy-mode", Flags: "eHMut:", Usage: "[-eHMu] [-t target-pane]"}, cmdCopyMode)
 
 	bindDefault("prefix", "[", "copy-mode", "Enter copy mode")
 	bindDefault("prefix", "PPage", "copy-mode -u", "Enter copy mode and scroll up")
@@ -36,9 +37,21 @@ func init() {
 	// again after substitution, which keeps a ' in the search intact.
 	bindDefault("copy-mode-vi", "/", `command-prompt -P -T search -p'(search down)' "send -X search-forward -- '%%'"`, "Search down")
 	bindDefault("copy-mode-vi", "?", `command-prompt -P -T search -p'(search up)' "send -X search-backward -- '%%'"`, "Search up")
-	// A click selects the pane and nothing more: the program doesn't get
-	// it, and the mode stays. Mouse selection and the wheel come with #9.
+	// The mouse, as tmux 3.8's key-bindings.c binds it, with quoted
+	// commands for its {} blocks. The wheel up over a pane enters copy
+	// mode, unless the program would take it or is on the alternate
+	// screen; a drag selects, entering copy mode if need be. In copy mode
+	// a click selects the pane and nothing more (the program doesn't get
+	// it, and the mode stays), the wheel scrolls (leaving at the bottom
+	// when the wheel entered it), and the release of a drag copies and
+	// leaves.
+	bindDefault("root", "WheelUpPane", `if-shell -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" "send-keys -M" "copy-mode -e"`, "Enter copy mode, or pass the wheel on")
+	bindDefault("root", "MouseDrag1Pane", `if-shell -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" "send-keys -M" "copy-mode -M"`, "Select with the mouse, or pass the drag on")
 	bindDefault("copy-mode-vi", "MouseDown1Pane", "select-pane", "Select the pane clicked")
+	bindDefault("copy-mode-vi", "MouseDrag1Pane", "select-pane ; send-keys -X begin-selection", "Select with the mouse")
+	bindDefault("copy-mode-vi", "MouseDragEnd1Pane", "send-keys -X copy-pipe-and-cancel", "Copy the selection and exit")
+	bindDefault("copy-mode-vi", "WheelUpPane", "select-pane ; send-keys -X -N 5 scroll-up", "Scroll up")
+	bindDefault("copy-mode-vi", "WheelDownPane", "select-pane ; send-keys -X -N 5 scroll-down", "Scroll down")
 }
 
 // copyModeViKeys are tmux 3.8's default copy-mode-vi bindings for the
@@ -133,25 +146,45 @@ var (
 
 // cmdCopyMode puts a pane in copy mode, as tmux's copy-mode: -u pages up
 // (also when already in copy mode), -e exits when scrolling reaches the
-// bottom, -H hides the position.
+// bottom, -H hides the position. -M is for a mouse drag: the pane is the
+// mouse's (and without one nothing happens), and entering the mode
+// starts a selection at the press, dragged from then on.
 func cmdCopyMode(x *Ctx, a *command.Args) error {
-	block, err := x.Pane(a)
-	if err != nil || block == "" {
+	var block string
+	var err error
+	if a.Has('M') {
+		if block, err = x.mousePane(); err != nil {
+			return nil
+		}
+	} else if block, err = x.Pane(a); err != nil || block == "" {
 		return err
 	}
 	m, ok := x.c.paneModes[block].(*copyMode)
 	if !ok {
+		// Run by a mouse binding (a wheel notch, a drag), a pane that
+		// can't enter copy mode is left alone, silently: a message on
+		// every notch or motion would only be noise.
 		p := x.c.pane(block)
 		if p == nil {
+			if x.Mouse != nil {
+				return nil
+			}
 			return errors.New("copy-mode: pane not ready")
 		}
 		if m, err = newCopyMode(block, p); err != nil {
+			if x.Mouse != nil {
+				log.Printf("copy-mode %s: %v", block, err)
+				return nil
+			}
 			return fmt.Errorf("copy-mode: %w", err)
 		}
 		m.c = x.c
 		m.v.ExitAtBottom = a.Has('e')
 		m.v.HidePosition = a.Has('H')
 		x.c.setPaneMode(block, m)
+		if a.Has('M') {
+			m.startDrag(x)
+		}
 	}
 	if a.Has('u') {
 		return m.Command(x, "page-up", nil, 1)
@@ -180,8 +213,18 @@ type copyMode struct {
 	// refused is the message of the last copy that couldn't be made, so
 	// a copy that then works can take it off the status line.
 	refused string
-	// scratch is the frame a rect smaller than the copy is drawn through.
+	// scratch is the frame a rect smaller than the copy is drawn through,
+	// and drawOff the first of the view's rows drawn there (0 when it
+	// all fits), for placing the pointer.
 	scratch *render.Frame
+	drawOff int
+	drawn   bool // a frame has drawn the mode, so drawOff is what it showed
+	// dragOff, while dragFixed, is drawOff held for a mouse drag: the
+	// rows shown don't move under the pointer.
+	dragOff   int
+	dragFixed bool
+	// dragTimer is a mouse drag's next auto-scroll step.
+	dragTimer *timer
 
 	// search is the search state, text the whole copy's text for it
 	// (made on the first search, dropped when the copy changes), and
@@ -287,6 +330,25 @@ func (m *copyMode) Command(x *Ctx, cmd string, args []string, n int) error {
 		return nil
 	}
 	defer m.recompress()
+	// Run by a mouse binding (not the wheel's), a command first moves the
+	// cursor to the pointer, if it is on the pane (window_copy_command);
+	// begin-selection then starts a drag instead.
+	if me := x.Mouse; me != nil && me.pane() == m.block && !me.wheel() && me.Kind != keys.MouseMove {
+		if pt, ok := x.c.panePoint(m.block, me.X, me.Y); ok && pt.Inside {
+			before := m.viewState()
+			m.v.PointerTo(pt.X, pt.Y+m.pointerOff())
+			if m.viewState() != before {
+				x.c.dirty = true
+			}
+		}
+		if cmd == "begin-selection" && m.startDrag(x) {
+			if m.search.Marking {
+				m.clearSearch()
+			}
+			x.c.dirty = true
+			return nil
+		}
+	}
 	// tmux parses a copy-mode command's arguments with getopt, where --
 	// ends the flags. Only the copy commands have flags; copyArgs reads
 	// theirs, and their --.
@@ -382,15 +444,21 @@ func (m *copyMode) Draw(d PaneDraw) (render.Cursor, error) {
 		if _, err := d.PD.Draw(d.F, m.rs, r.X, r.Y, r.W, r.H, false, render.Links{Term: m.term, Scope: d.Block}); err != nil {
 			return render.Cursor{}, err
 		}
+		m.drawOff, m.drawn = 0, true
 		m.paint(d.F, r.X, r.Y)
 	} else {
 		// The rect is smaller than the copy (another client has the
 		// size, or a resize hasn't arrived yet): draw the part of the
-		// view whose rows hold the cursor.
+		// view whose rows hold the cursor, or during a mouse drag the
+		// rows it started with.
 		off := max(0, y-(r.H-1))
+		if m.dragFixed {
+			off = min(max(m.dragOff, 0), max(m.grid.sy-r.H, 0))
+		}
 		if err := m.drawWindow(d, off); err != nil {
 			return render.Cursor{}, err
 		}
+		m.drawOff, m.drawn = off, true
 		y -= off
 	}
 	if !m.v.HidePosition {
@@ -565,6 +633,10 @@ func (m *copyMode) Close() {
 	}
 	m.closed = true
 	m.recountTimer.Stop()
+	m.dragTimer.Stop()
+	if m.c != nil {
+		m.c.mouse.dropDrag(m)
+	}
 	m.dropText()
 	freeTerminal(m.term)
 	freeRenderState(m.rs)
@@ -1123,4 +1195,132 @@ func (m *copyMode) paintMatches(f *render.Frame, x0, y0 int) {
 		}
 		f.Cells[y*f.W+x].Style = st
 	}
+}
+
+// The mouse drag's auto-scroll: a step every dragRepeat while the pointer
+// is beyond the pane's top or bottom edge (on the edge row, DragTo does as
+// tmux, and no timer runs) (tmux's
+// WINDOW_COPY_DRAG_REPEAT_TIME). dragAfter schedules a step, a seam so
+// tests run the steps themselves.
+var (
+	dragRepeat = 50 * time.Millisecond
+	dragAfter  = func(c *Client, d time.Duration, fn func()) *timer { return c.after(d, fn) }
+)
+
+// startDrag starts a mouse selection for the mouse event that ran x's
+// command, a press or a drag of the gesture this pane owns, at the
+// gesture's press, dragged to the pointer (window_copy_start_drag), and
+// makes the mode the gesture's drag handler. It reports whether it did:
+// without such an event, or once the gesture is over, it does nothing.
+func (m *copyMode) startDrag(x *Ctx) bool {
+	me := x.Mouse
+	if m.closed || m.c == nil || me == nil || me.Kind != keys.MouseDown && me.Kind != keys.MouseDrag {
+		return false
+	}
+	c := m.c
+	press, ok := c.panePoint(m.block, me.DownX, me.DownY)
+	at, ok2 := c.panePoint(m.block, me.X, me.Y)
+	if !ok || !ok2 || !c.startDrag(&mouseDrag{block: m.block, button: me.Button, owner: m, update: m.dragUpdate, release: m.dragRelease}) {
+		return false
+	}
+	off := m.pointerOff()
+	m.dragOff, m.dragFixed = off, true
+	edge := m.v.StartDrag(press.X, press.Y+off, at.X, m.dragRow(at))
+	m.dragScroll(at.X, edge)
+	m.recompress()
+	c.dirty = true
+	return true
+}
+
+// pointerOff is the first of the view's rows shown at the top of the
+// pane's rect: the last frame's (drawOff), or before any frame has drawn
+// the mode, what Draw would show, the rows around the cursor when the
+// rect is smaller than the copy (as when another client holds the pane
+// at a larger size).
+func (m *copyMode) pointerOff() int {
+	if m.drawn {
+		return m.drawOff
+	}
+	r, ok := m.c.paneRect(m.block)
+	if !ok || r.W >= m.grid.sx && r.H >= m.grid.sy {
+		return 0
+	}
+	return max(0, m.v.Cursor().Y-m.v.Top()-(r.H-1))
+}
+
+// dragRow is the view's row under the pointer during a drag, with the
+// rows shown held (dragOff). When the rect is smaller than the copy, a
+// pointer beyond the rect is beyond the view only where the rows shown
+// reach the view's edge; elsewhere it is on the rows shown's first or
+// last row, since the rows shown don't move during the drag.
+func (m *copyMode) dragRow(at PanePoint) int {
+	off := m.dragOff
+	r, ok := m.c.paneRect(m.block)
+	if !ok || r.H >= m.grid.sy {
+		return at.Y + off
+	}
+	switch {
+	case at.Y < 0 && off > 0:
+		return off
+	case at.Y >= r.H && off+r.H < m.grid.sy:
+		return off + r.H - 1
+	}
+	return at.Y + off
+}
+
+// dragUpdate takes a drag of the gesture (window_copy_drag_update).
+func (m *copyMode) dragUpdate(me *mouseEvent) {
+	if m.closed {
+		return
+	}
+	at, ok := m.c.panePoint(m.block, me.X, me.Y)
+	if !ok {
+		return
+	}
+	edge := m.v.DragTo(at.X, m.dragRow(at))
+	m.dragScroll(at.X, edge)
+	m.recompress()
+	m.c.dirty = true
+}
+
+// dragRelease ends the drag: the selection stays, frozen
+// (window_copy_drag_release). me is nil when the gesture was abandoned.
+func (m *copyMode) dragRelease(*mouseEvent) {
+	m.dragTimer.Stop()
+	m.dragTimer = nil
+	m.dragFixed = false
+	if m.closed {
+		return
+	}
+	m.v.EndDrag()
+	m.c.dirty = true
+}
+
+// dragScroll schedules the auto-scroll's next step toward edge (-1 the
+// top, 1 the bottom) with the pointer at column x, or with edge 0 (the
+// pointer back inside) stops it. A step that can't scroll further stops
+// it; the next drag beyond the edge starts it again.
+func (m *copyMode) dragScroll(x, edge int) {
+	m.dragTimer.Stop()
+	m.dragTimer = nil
+	if edge == 0 {
+		return
+	}
+	m.dragTimer = dragAfter(m.c, dragRepeat, func() {
+		m.dragTimer = nil
+		if m.closed || !m.v.Dragging {
+			return
+		}
+		before := m.viewState()
+		moved := m.v.DragScroll(x, edge)
+		// The cursor and the selection may move even when the view can't
+		// (at the end of the history, after a key moved the cursor).
+		if m.viewState() != before {
+			m.recompress()
+			m.c.dirty = true
+		}
+		if moved {
+			m.dragScroll(x, edge)
+		}
+	})
 }

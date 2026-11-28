@@ -172,6 +172,10 @@ type View struct {
 	HidePosition bool
 	// Separators are the word separators for the word motions.
 	Separators string
+	// Dragging is tmux's mouse_drag_flag: a mouse drag is selecting
+	// (StartDrag until EndDrag). The scroll commands then move the
+	// cursor, and the selection with it, instead of freezing it.
+	Dragging bool
 
 	// sel is the selection, and rect tmux's rectflag, which outlasts a
 	// selection until the mode ends.

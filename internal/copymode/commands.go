@@ -391,8 +391,9 @@ func pageDown(half, cancel bool) command {
 
 // freeze is what scroll-up and scroll-down do first with a selection
 // (window_copy_cmd_scroll_up): the selection stops following the cursor,
-// and they then scroll the view only. tmux doesn't freeze it during a
-// mouse drag (mouse_drag_flag): mouse support will need that.
+// and they then scroll the view only. During a mouse drag (Dragging,
+// tmux's mouse_drag_flag) they don't: they move the cursor, and the
+// selection follows.
 func (v *View) freeze() {
 	v.sel.drag = dragNone
 	v.sel.line = lineNone
@@ -402,7 +403,7 @@ func (v *View) cmdScrollUp(n int) bool {
 	if v.oy == v.hsize() {
 		return false
 	}
-	if v.sel.on {
+	if v.sel.on && !v.Dragging {
 		v.freeze()
 		v.scrollDown(n)
 		return false
@@ -414,7 +415,7 @@ func (v *View) cmdScrollDown(n int) bool {
 	if v.oy == 0 {
 		return v.ExitAtBottom && !v.sel.on
 	}
-	if v.sel.on {
+	if v.sel.on && !v.Dragging {
 		v.freeze()
 		v.scrollUp(n)
 		return false
@@ -424,7 +425,7 @@ func (v *View) cmdScrollDown(n int) bool {
 }
 
 func (v *View) cmdScrollDownAndCancel(n int) bool {
-	if v.sel.on {
+	if v.sel.on && !v.Dragging {
 		v.freeze()
 		v.scrollUp(n)
 		return false

@@ -147,6 +147,8 @@ type sessionState struct {
 	// bells holds the windows a bell rang in since they were last
 	// active, by window ID (passthrough.go).
 	bells map[string]bool
+	// focusing is select-pane's focus call in flight (pendingFocus).
+	focusing pendingFocus
 }
 
 func newSessionState(session string, view *rex.View) *sessionState {
@@ -902,6 +904,7 @@ func (c *Client) applyView() {
 	c.dirty = true
 	c.closeGoneModes()
 	c.settleBells()
+	c.focusShown()
 	win := c.activeWindow()
 	c.lay = nil
 	if win != nil {
@@ -1142,19 +1145,32 @@ func (c *Client) use() {
 // it counts the call until its reply (GoThen), which makes trex claim the
 // view the call made (see use); otherwise, and without a connection, it
 // is a plain Go.
-func (x *Ctx) goView(method string, payload any) {
+func (x *Ctx) goView(method string, payload any) { x.goViewThen(method, payload, nil) }
+
+// goViewThen is goView, and for a call it counts, then (if not nil) runs
+// on the loop right after the answer is taken (viewAnswered), however the
+// call is answered, lost included. It reports whether the call is
+// counted, and so whether then will run.
+func (x *Ctx) goViewThen(method string, payload any, then func()) bool {
 	c := x.c
+	c.focusing.block = "" // any view-changing call may move focus (pendingFocus)
 	if !x.Src.isUse() || !c.online() {
 		c.link.Go(method, payload)
-		return
+		return false
 	}
 	c.expireUse()
 	c.viewCalls++
 	c.viewSent = time.Now()
 	gen, sess, epoch := c.gen, c.sessionState, c.viewEpoch
 	c.link.GoThen(method, payload, func(result json.RawMessage, err error) {
-		c.post(func() { c.viewAnswered(gen, sess, epoch, result, err) })
+		c.post(func() {
+			c.viewAnswered(gen, sess, epoch, result, err)
+			if then != nil {
+				then()
+			}
+		})
 	})
+	return true
 }
 
 // viewAnswered takes the reply to a goView call made on connection gen

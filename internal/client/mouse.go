@@ -2,6 +2,8 @@ package client
 
 import (
 	"log"
+	"maps"
+	"reflect"
 	"strings"
 	"time"
 
@@ -144,16 +146,38 @@ func (c *Client) paneRect(block string) (layout.Rect, bool) {
 //
 //   - It belongs to the pane that got its first press, its owner ("" if
 //     that press wasn't on a pane: then nothing of it reaches a program).
-//   - Only its first press runs a binding, in any table, so only it can
-//     focus a pane. Every later event of the gesture (further presses,
+//   - Only its first press runs a binding of the press tables (a pending
+//     table, the owner's mode table, root), so only a press can focus a
+//     pane that way. Every later event of the gesture (further presses,
 //     drags, releases), wherever the pointer is, on another pane, a
-//     border or the status line, goes to the owner: a later press and a
-//     drag to its program if its terminal would report them
-//     (wouldReport), and never to a pane in a mode; a drag or release
-//     may still run a binding of the owner's mode table. Its Hit is the
+//     border or the status line, goes to the owner, and its Hit is the
 //     first press's place, so -t = and send-keys -M agree: both mean the
-//     owner. Coordinates are from the owner's top-left where it is shown
-//     (or was last shown), clamped to its terminal's size.
+//     owner, and its name is the owner's (MouseDrag1Pane, MouseDragEnd1Pane,
+//     where tmux names a release by where it happens). A later press goes
+//     to the owner's program if its terminal would report it
+//     (wouldReport), never to a pane in a mode. Coordinates are from the
+//     owner's top-left where it is shown (or was last shown), clamped to
+//     its terminal's size.
+//   - A drag (motion with a button held, off the last event's cell) runs
+//     the owner's mode-table binding, else its root binding, else goes to
+//     its program as above, as tmux runs MouseDrag keys; the event
+//     carries the press's cell (DownX, DownY) besides the pointer's.
+//     That binding may start a drag handler (mouseDrag, tmux's
+//     mouse_drag_update and mouse_drag_release): copy-mode -M, or copy
+//     mode's begin-selection, does. From then on every drag of the
+//     gesture goes to the handler alone, and no binding runs; so the
+//     MouseDrag binding runs once, at the first drag, when it starts one.
+//     The release of the button whose drag started it ends the handler
+//     (its release callback first); a release then runs the owner's
+//     mode-table MouseDragEnd or MouseUp binding, unless it is owed to
+//     the program. Whatever else ends the gesture or forgets it
+//     (abandoning it, the connection dropping, the loop ending, the owner
+//     leaving the view) calls the release callback too, so a mode is
+//     never left mid-drag. Focus out mid-drag so leaves copy mode open
+//     with its selection frozen and nothing copied; the user finishes
+//     with a key. A mode that closes during the drag leaves an inert
+//     handler: the rest of the gesture's drags and its release do
+//     nothing, so the mode stays closed until every button is up.
 //   - A press is recorded as forwarded only once it is sent: the
 //     connection up, the terminal reporting it. A forwarded press is
 //     owed its release, whatever the mode then or since (a mode 9 press
@@ -193,6 +217,12 @@ type mouseState struct {
 	dragging  bool        // the pointer moved with a button held: the release is a MouseDragEnd
 	x, y      int         // where the last event was
 	seen      bool        // there was one
+	// pressX and pressY are the cell of the outer terminal where each
+	// button held was last pressed, by button: a drag's selection starts
+	// where its own button went down.
+	pressX, pressY [uv.MouseButton11 + 1]int
+	// drag is the drag handler a binding started, nil for none.
+	drag *mouseDrag
 
 	freshened bool // the gesture's first drag applied the queued output
 
@@ -222,9 +252,91 @@ func isWheel(b uv.MouseButton) bool {
 	return b >= uv.MouseWheelUp && b <= uv.MouseWheelRight
 }
 
-// clear forgets the gesture.
+// clear forgets the gesture, ending its drag handler (endDrag).
 func (g *mouseState) clear() {
+	g.endDrag(nil)
 	g.held, g.down, g.owner, g.rect, g.sent, g.swallowed, g.dragging, g.freshened = 0, hit{Window: -1}, "", layout.Rect{}, 0, 0, false, false
+}
+
+// mouseDrag is a drag handler, as tmux's mouse_drag_update and
+// mouse_drag_release: started by a binding the gesture's first drag ran,
+// for the pane block, it takes the gesture's later drags and is told of
+// its end.
+type mouseDrag struct {
+	block string
+	// button is the button whose drag started it: only its release ends
+	// it.
+	button uv.MouseButton
+	// owner is what started it (a pane mode), so that it can drop it.
+	owner any
+	// inert is a handler whose mode closed during the gesture: it takes
+	// the rest of the gesture's drags and its release, doing nothing.
+	inert bool
+	// update takes a drag; release is called once, with the release
+	// that ended the drag, or nil when the gesture was abandoned or
+	// forgotten.
+	update  func(me *mouseEvent)
+	release func(me *mouseEvent)
+}
+
+// startDrag makes d the gesture's drag handler, if a gesture owned by
+// d.block is in progress, ending any other first; it reports whether it
+// did.
+func (c *Client) startDrag(d *mouseDrag) bool {
+	g := &c.mouse
+	if g.held&buttonBit(d.button) == 0 || g.owner != d.block || g.exiting {
+		return false
+	}
+	g.endDrag(nil)
+	g.drag = d
+	return true
+}
+
+// endDrag ends the drag handler, if any: it is forgotten, then its
+// release callback runs with me (nil if the gesture was abandoned).
+func (g *mouseState) endDrag(me *mouseEvent) {
+	if d := g.drag; d != nil {
+		g.drag = nil
+		d.release(me)
+	}
+}
+
+// dropDrag makes the drag handler owner started inert, without calling
+// it: for a mode that closes during the gesture. The mode stays closed
+// for the rest of the gesture, as in tmux: its drags run no binding (the
+// root one would enter copy mode again) and its release none either.
+func (g *mouseState) dropDrag(owner any) {
+	if d := g.drag; d != nil && d.owner == owner {
+		g.drag = &mouseDrag{block: d.block, button: d.button, inert: true,
+			update: func(*mouseEvent) {}, release: func(*mouseEvent) {}}
+	}
+}
+
+// PanePoint is a cell of the outer terminal relative to a pane's
+// top-left where the pane is shown (or, for the gesture's owner, was last
+// shown), not clamped: it may be outside the pane during a drag. Inside
+// says it is on the pane.
+type PanePoint struct {
+	X, Y   int
+	Inside bool
+}
+
+// panePoint returns the outer terminal's cell (x, y) relative to block,
+// and false if block has no place.
+func (c *Client) panePoint(block string, x, y int) (PanePoint, bool) {
+	rect, ok := c.paneRect(block)
+	if g := &c.mouse; g.owner != "" && block == g.owner {
+		if ok {
+			g.rect = rect
+		}
+		rect, ok = g.rect, g.rect.W > 0 && g.rect.H > 0
+	}
+	if !ok {
+		return PanePoint{}, false
+	}
+	p := PanePoint{X: x - rect.X, Y: y - rect.Y}
+	p.Inside = p.X >= 0 && p.Y >= 0 && p.X < rect.W && p.Y < rect.H
+	return p, true
 }
 
 // mouseOracle is libghostty's own mouse encoder, which trex asks
@@ -430,6 +542,10 @@ type mouseEvent struct {
 	// motion without a button; "" for none.
 	Target string
 	Held   uint16 // the buttons held after it
+	// DownX and DownY are the cell where the event's button was pressed,
+	// for a press, a drag or a release (tmux's last position, where a
+	// drag starts).
+	DownX, DownY int
 }
 
 func (m *mouseEvent) wheel() bool { return isWheel(m.Button) }
@@ -494,7 +610,9 @@ func (c *Client) handleMouse(ev uv.MouseEvent) {
 			me.Hit = g.down
 		}
 		g.held |= bit
+		g.pressX[m.Button], g.pressY[m.Button] = m.X, m.Y
 		me.Kind, me.Target, me.Held = keys.MouseDown, g.owner, g.held
+		me.DownX, me.DownY = m.X, m.Y
 		c.pressMouse(me, bit, first)
 	case uv.MouseReleaseEvent:
 		bits := buttonBit(m.Button)
@@ -593,16 +711,25 @@ func (c *Client) pressMouse(me *mouseEvent, bit uint16, first bool) {
 }
 
 // dragMouse handles motion with a button held: a drag of the gesture,
-// to its owner. Motion with a button when trex counts none held belongs
+// to its owner: to its drag handler if it has one, else to the binding
+// of the owner's mode table or root, else to its program (see
+// mouseState). Motion with a button when trex counts none held belongs
 // to a press it never saw, and is dropped; so is a drag that hasn't left
-// the cell of the last event, as tmux drops them.
+// the cell of the last event. tmux 3.8 drops such a drag only once a
+// drag is under way (server_client_check_mouse compares it with the last
+// position); a first drag still on the press's cell starts its drag
+// there. trex starts a drag only on motion off that cell.
 func (c *Client) dragMouse(me *mouseEvent) {
 	g := &c.mouse
 	if g.held == 0 || g.seen && g.x == me.X && g.y == me.Y {
 		return
 	}
+	if g.held&buttonBit(me.Button) == 0 {
+		return // a button whose press trex never saw (after focus out, say)
+	}
 	g.dragging = true
 	me.Kind, me.Hit, me.Target, me.Held = keys.MouseDrag, g.down, g.owner, g.held
+	me.DownX, me.DownY = g.pressX[me.Button], g.pressY[me.Button]
 	if g.swallowed&buttonBit(me.Button) != 0 || me.Target == "" {
 		return
 	}
@@ -613,26 +740,40 @@ func (c *Client) dragMouse(me *mouseEvent) {
 	if o := c.overlay; o != nil && o.Event(c, me.Ev) {
 		return
 	}
+	if d := g.drag; d != nil {
+		d.update(me)
+		return
+	}
 	if m := c.paneModes[me.Target]; m != nil {
 		if b := c.binding(m.Table(), me.name()); b != nil {
 			c.runMouseBinding(b, me)
 		}
 		return
 	}
+	if b := c.binding("root", me.name()); b != nil {
+		c.runMouseBinding(b, me)
+		return
+	}
 	c.forwardMouse(me)
 }
 
-// releaseMouse releases button b of the gesture, at (x, y) with mod: the
-// owner gets it if it is owed (its press was forwarded), wherever it is;
-// otherwise a mode the owner is in may have a binding for it. When the
-// last button is up, the gesture is over.
+// releaseMouse releases button b of the gesture, at (x, y) with mod: a
+// drag handler ends first; then the owner gets it if it is owed (its
+// press was forwarded), wherever it is; otherwise a mode the owner is in
+// may have a binding for it. When the last button is up, the gesture is
+// over.
 func (c *Client) releaseMouse(ev uv.Event, b uv.MouseButton, x, y int, mod uv.KeyMod) {
 	g := &c.mouse
 	bit := buttonBit(b)
 	g.held &^= bit
-	me := &mouseEvent{Ev: ev, Kind: keys.MouseUp, Button: b, Mod: mod, X: x, Y: y, Hit: g.down, Target: g.owner, Held: g.held}
+	me := &mouseEvent{Ev: ev, Kind: keys.MouseUp, Button: b, Mod: mod, X: x, Y: y, Hit: g.down, Target: g.owner, Held: g.held,
+		DownX: g.pressX[b], DownY: g.pressY[b]}
 	if g.dragging {
 		me.Kind = keys.MouseDragEnd
+	}
+	inert := g.drag != nil && g.drag.inert
+	if g.drag != nil && !inert && g.drag.button == b {
+		g.endDrag(me) // an inert one stays until every button is up (clear)
 	}
 	defer func() {
 		if g.held == 0 {
@@ -644,7 +785,7 @@ func (c *Client) releaseMouse(ev uv.Event, b uv.MouseButton, x, y int, mod uv.Ke
 		g.swallowed &^= bit
 	case g.sent&bit != 0:
 		c.sendOwed(me)
-	case me.Target != "" && c.paneModes[me.Target] != nil && c.overlay == nil:
+	case me.Target != "" && c.paneModes[me.Target] != nil && c.overlay == nil && !inert:
 		if mb := c.binding(c.paneModes[me.Target].Table(), me.name()); mb != nil {
 			c.runMouseBinding(mb, me)
 		}
@@ -705,7 +846,10 @@ func (c *Client) dispatchMouse(me *mouseEvent) {
 // runMouseBinding runs b's commands for me, against me's pane when they
 // have no -t. A press or the wheel is use (SrcKey), from any table, so
 // a click that focuses a pane takes the panes shown, as a key that
-// does would; motion and releases never are (SrcModeKey).
+// does would; motion and releases never are (SrcModeKey). Unlike a key
+// binding it doesn't redraw by itself: what its commands change marks
+// the frame (a mode's commands do, as ModeCommander requires), so a
+// notch or a drag that only goes to the program draws nothing.
 func (c *Client) runMouseBinding(b *command.Binding, me *mouseEvent) {
 	src := SrcModeKey
 	if me.Kind == keys.MouseDown || me.wheel() {
@@ -717,7 +861,6 @@ func (c *Client) runMouseBinding(b *command.Binding, me *mouseEvent) {
 	}
 	x := c.newCtx(src, opts...)
 	x.Key, x.Event, x.Mouse = b.Key, me.Ev, me
-	c.dirty = true
 	if err := c.runList(x, b.Cmds); err != nil {
 		x.onErr(err)
 	}
@@ -731,7 +874,7 @@ func (c *Client) runMouseBinding(b *command.Binding, me *mouseEvent) {
 // queued output too); motion without a button and the wheel by
 // themselves. A release goes if it is owed, whatever the mode: its press
 // was sent. Nothing goes while the connection is down, and a pane in a
-// mode gets nothing (copy mode takes the mouse with #9). A press or the
+// mode gets nothing, as tmux's send-keys -M gives copy mode nothing. A press or the
 // wheel forwarded is use, so it takes the panes shown first, as a key
 // forwarded does; motion and releases never are.
 func (c *Client) forwardMouse(me *mouseEvent) {
@@ -775,7 +918,16 @@ func (c *Client) forwardMouse(me *mouseEvent) {
 		if !c.mouseFresh(block) || !c.wouldReport(block, me) {
 			return
 		}
+		// use's applyView marks the frame dirty whether or not anything
+		// shown changed; what its claims change comes back as a view,
+		// which redraws. So a notch the program gets draws nothing,
+		// unless use changed the layout or the panes (it gives failed
+		// streams another try, say): then the frame stays dirty.
+		dirty, lay, panes, w, h := c.dirty, c.lay, maps.Clone(c.panes), c.w, c.h
 		c.use()
+		if !dirty && c.w == w && c.h == h && maps.Equal(panes, c.panes) && reflect.DeepEqual(lay, c.lay) {
+			c.dirty = false
+		}
 	}
 	c.sendMouse(me)
 }

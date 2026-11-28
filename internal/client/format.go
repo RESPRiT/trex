@@ -1,0 +1,193 @@
+package client
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"go.mitchellh.com/libghostty"
+
+	"github.com/RESPRiT/trex/internal/keys"
+)
+
+// condFormat expands s, a tmux format, for if-shell -F's condition about
+// block, the pane it runs against ("" for none). Only what tmux's default
+// mouse bindings use is understood: literal text, #{name} for the
+// variables pane_in_mode, alternate_on and mouse_any_flag, and the
+// boolean operators #{||:a,b,...}, #{&&:a,b,...} and #{!:a}, nested up
+// to maxCondDepth. Anything else (another variable, modifier or operator,
+// #{?...}, #P, ##) is an error naming it, so a binding that depends on it
+// is visibly unsupported. An unterminated #{...} expands to nothing, and
+// ends the expansion: what came before it stands, as in tmux. It
+// reads s once, left to right, so its cost is linear in s.
+//
+// General formats are out of scope (the project owner skipped them, with
+// the status-line options of features.md #28): this is a condition
+// evaluator, not to be used for the status line or prompt prefills.
+func (c *Client) condFormat(s, block string) (string, error) {
+	p := &condParser{c: c, block: block, s: s}
+	return p.text(0, "")
+}
+
+// condTrue reports whether s is true, as tmux's if-shell -F judges it:
+// its expansion is neither empty nor starts with 0.
+func (c *Client) condTrue(s, block string) (bool, error) {
+	v, err := c.condFormat(s, block)
+	return v != "" && v[0] != '0', err
+}
+
+// maxCondDepth is how deep #{...} may nest in a condition.
+const maxCondDepth = 32
+
+// truth is an operator argument's truth, as tmux's format_true: neither
+// empty nor "0".
+func truth(s string) bool { return s != "" && s != "0" }
+
+func boolString(v bool) string {
+	if v {
+		return "1"
+	}
+	return "0"
+}
+
+// condParser reads a condition from s[i:].
+type condParser struct {
+	c            *Client
+	block        string
+	s            string
+	i            int
+	unterminated bool // the input ended inside a #{...}
+}
+
+// text expands literal text and #{...} items from p.i, up to the end of
+// the input or, inside an item (depth > 0), a byte of stops, which it
+// leaves unread.
+func (p *condParser) text(depth int, stops string) (string, error) {
+	var b strings.Builder
+	for p.i < len(p.s) {
+		ch := p.s[p.i]
+		if depth > 0 && strings.IndexByte(stops, ch) >= 0 {
+			return b.String(), nil
+		}
+		if ch != '#' {
+			b.WriteByte(ch)
+			p.i++
+			continue
+		}
+		if p.i+1 >= len(p.s) || p.s[p.i+1] != '{' {
+			r, _ := utf8.DecodeRuneInString(p.s[p.i+1:])
+			next := string(r)
+			if p.i+1 >= len(p.s) {
+				next = ""
+			}
+			return "", fmt.Errorf("unsupported format: #%s", next)
+		}
+		p.i += 2
+		v, err := p.item(depth + 1)
+		if err != nil {
+			return "", err
+		}
+		if p.unterminated {
+			// The input ended inside the item: what came before it
+			// stands, as in tmux.
+			return b.String(), nil
+		}
+		b.WriteString(v)
+	}
+	if depth > 0 {
+		p.unterminated = true
+	}
+	return b.String(), nil
+}
+
+// item expands one #{...} whose inside starts at p.i, reading past its }.
+func (p *condParser) item(depth int) (string, error) {
+	if depth > maxCondDepth {
+		return "", fmt.Errorf("format nested too deep (more than %d)", maxCondDepth)
+	}
+	rest := p.s[p.i:]
+	switch {
+	case strings.HasPrefix(rest, "||:"), strings.HasPrefix(rest, "&&:"):
+		and := rest[0] == '&'
+		p.i += 3
+		result := and
+		for {
+			v, err := p.text(depth, ",}")
+			if err != nil || p.i >= len(p.s) {
+				return "", err
+			}
+			if and {
+				result = result && truth(v)
+			} else {
+				result = result || truth(v)
+			}
+			if p.s[p.i] == '}' {
+				p.i++
+				return boolString(result), nil
+			}
+			p.i++ // the comma
+		}
+	case strings.HasPrefix(rest, "!:"):
+		p.i += 2
+		v, err := p.text(depth, "}")
+		if err != nil || p.i >= len(p.s) {
+			return "", err
+		}
+		p.i++
+		return boolString(!truth(v)), nil
+	}
+	j := strings.IndexByte(rest, '}')
+	if j < 0 {
+		p.unterminated, p.i = true, len(p.s)
+		return "", nil
+	}
+	name := rest[:j]
+	switch name {
+	case "pane_in_mode", "alternate_on", "mouse_any_flag":
+	default:
+		if len(name) > 40 {
+			cut := 40
+			for cut > 0 && !utf8.RuneStart(name[cut]) {
+				cut--
+			}
+			name = name[:cut] + "..."
+		}
+		return "", fmt.Errorf("unsupported format: #{%s}", strings.ToValidUTF8(name, "\uFFFD"))
+	}
+	p.i += j + 1
+	return p.c.condVar(name, p.block), nil
+}
+
+// condVar is a variable's value for block, from its mode and its mirror:
+// "" without a pane (or a mirror), as tmux gives nothing without one.
+func (c *Client) condVar(name, block string) string {
+	if block == "" {
+		return ""
+	}
+	switch name {
+	case "pane_in_mode":
+		return boolString(c.paneModes[block] != nil)
+	case "alternate_on", "mouse_any_flag":
+		p := c.pane(block)
+		if p == nil {
+			return ""
+		}
+		if name == "alternate_on" {
+			s, err := p.Term.ActiveScreen()
+			if err != nil {
+				return ""
+			}
+			return boolString(s == libghostty.ScreenAlternate)
+		}
+		// Whether the terminal reports mouse events at all: asked of the
+		// oracle (wouldReport) as a left press, which every mode reports,
+		// so the answer is the terminal's real state, the mode set last,
+		// and the flag is on wherever the wheel or a press would reach the
+		// program. libghostty's MouseTracking reads the mode bits instead,
+		// which stay set for a mode set after reporting was turned off
+		// (?1000h ?1002h ?1002l).
+		return boolString(c.wouldReport(block, &mouseEvent{Kind: keys.MouseDown, Button: uv.MouseLeft}))
+	}
+	return ""
+}

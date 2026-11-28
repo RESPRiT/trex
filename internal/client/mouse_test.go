@@ -294,6 +294,7 @@ func TestClickFocusesAndForwards(t *testing.T) {
 		mouseCall(t, "b2", "mouse", mpress(4, 3, "left", leftHeld)),
 		mouseCall(t, "b2", "mouse", mrelease(4, 3, "left")))
 	rec.calls = nil
+	pump(c) // b2's focus call is answered (while it is in flight, a click on b0 focuses it again)
 	click(c, 5, 3, right, 0)
 	checkCalls(t, "right click on the focused b0", rec.calls,
 		mouseCall(t, "b0", "mouse", mpress(5, 3, "right", map[string]bool{"right": true})),
@@ -654,7 +655,8 @@ func TestClickDismissesMessage(t *testing.T) {
 }
 
 // In copy mode a click selects the pane and nothing else: the program
-// gets nothing, the mode stays. The wheel there does nothing yet.
+// gets nothing, the mode stays. The wheel there scrolls, and its
+// select-pane sends nothing while the click's focus call is in flight.
 func TestClickInCopyMode(t *testing.T) {
 	c, rec := copyClient(t)
 	c.opts.Mouse = true
@@ -668,7 +670,10 @@ func TestClickInCopyMode(t *testing.T) {
 	c.handleInput(uv.MouseWheelEvent{X: 5, Y: 3, Button: uv.MouseWheelUp})
 	checkCalls(t, "copy mode", rec.calls, focusCall("b0"))
 	if c.paneModes["b0"] == nil {
-		t.Error("the click left copy mode")
+		t.Fatal("the click left copy mode")
+	}
+	if oy, _ := copyModeOf(t, c, "b0").v.Position(); oy != 5 {
+		t.Errorf("the wheel scrolled to %d", oy)
 	}
 	c.view.Windows[0].FocusedBlockID = "b0"
 	rec.calls = nil
@@ -876,19 +881,33 @@ func TestClickTakesPanes(t *testing.T) {
 // buttons whose press that pane got; coordinates are inside its
 // terminal; and the state is empty whenever no button is physically
 // held and no release was lost since.
+//
+// Drags start drag handlers, in copy mode (a real one, entered by key or
+// by the wheel) and entering it (a drag over a pane with no mouse
+// mode), with modes closing, windows switching, the connection dropping,
+// auto-scroll steps and the client quitting during the drag: a handler
+// exists only while a button is held, only for an open copy mode of its
+// pane, and a copy mode is dragging, or has its auto-scroll running,
+// only while it is the handler.
 func TestRandomGestures(t *testing.T) {
+	fire := manualDragTimers(t)
 	r := rand.New(rand.NewPCG(11, 12))
 	setups := []string{modeNone, modeX10, modeNormal, modeButton, modeAny,
 		"\x1b[?1000h\x1b[?1002h\x1b[?1002l", "\x1b[?1002h\x1b[?1003h\x1b[?1003l", "\x1b[?1000h\x1b[?1006h\x1b[?9l"}
 	buttons := []uv.MouseButton{left, uv.MouseMiddle, right}
 	names := map[uv.MouseButton]string{left: "left", uv.MouseMiddle: "middle", right: "right"}
 	counts := map[string]int{}
-	for iter := range 300 {
+	for iter := range 700 {
 		c, rec := mouseClient(t)
+		for _, blk := range []string{"b0", "b1", "b2"} {
+			if r.IntN(2) == 0 {
+				c.panes[blk] = &paneState{p: modePane(t, blk, modeNone)} // a drag enters copy mode
+			}
+		}
 		var held, lost uint16       // physically held; held per trex, released without a report
 		pressed := map[string]int{} // block/button: presses minus releases forwarded
 		gone := map[string]bool{}
-		online := true
+		online, quit := true, false
 		var log []string
 		check := func(step string) {
 			t.Helper()
@@ -964,8 +983,24 @@ func TestRandomGestures(t *testing.T) {
 				}
 			}
 			rec.calls = nil
-			if held == 0 && lost == 0 && (c.mouse.held != 0 || c.mouse.owner != "" || c.mouse.sent != 0) {
+			if held == 0 && lost == 0 && (c.mouse.held != 0 || c.mouse.owner != "" || c.mouse.sent != 0 || c.mouse.drag != nil) {
 				t.Fatalf("iter %d %s: nothing held, state %+v; log %v", iter, step, c.mouse, log)
+			}
+			if d := c.mouse.drag; d != nil && !d.inert {
+				m, ok := c.paneModes[d.block].(*copyMode)
+				if c.mouse.held == 0 || !ok || m != d.owner || m.closed || !m.v.Dragging {
+					t.Fatalf("iter %d %s: handler for %s without a held button or an open, dragging copy mode; log %v", iter, step, d.block, log)
+				}
+			}
+			for b, pm := range c.paneModes {
+				m, ok := pm.(*copyMode)
+				if !ok {
+					continue
+				}
+				isHandler := c.mouse.drag != nil && c.mouse.drag.owner == m
+				if m.v.Dragging && !isHandler || m.dragTimer != nil && !m.dragTimer.stopped && !isHandler {
+					t.Fatalf("iter %d %s: %s dragging %v, timer %v, not the handler; log %v", iter, step, b, m.v.Dragging, m.dragTimer, log)
+				}
 			}
 		}
 		for range 50 {
@@ -973,7 +1008,14 @@ func TestRandomGestures(t *testing.T) {
 			b := buttons[r.IntN(len(buttons))]
 			bit := buttonBit(b)
 			var step string
-			switch k := r.IntN(18); {
+			k := r.IntN(21)
+			if c.mouse.drag != nil && r.IntN(3) == 0 {
+				// During a drag, what may end it early: the mode closing,
+				// the connection dropping, an auto-scroll step, quitting,
+				// the view changing.
+				k = []int{12, 15, 17, 18, 98, 99}[r.IntN(6)]
+			}
+			switch {
 			case k < 4:
 				if held&bit != 0 {
 					continue // can't press a held button
@@ -994,7 +1036,7 @@ func TestRandomGestures(t *testing.T) {
 				}
 				step = fmt.Sprintf("release %s at %d,%d", names[b], x, y)
 				c.handleInput(uv.MouseReleaseEvent{X: x, Y: y, Button: b})
-			case k < 9:
+			case k < 9 || k == 19 || k == 20:
 				if held == 0 {
 					continue
 				}
@@ -1005,7 +1047,16 @@ func TestRandomGestures(t *testing.T) {
 					}
 				}
 				step = fmt.Sprintf("drag %s to %d,%d", names[b], x, y)
+				had := c.mouse.drag != nil
+				inMode := c.paneModes[c.mouse.owner] != nil
 				c.handleInput(uv.MouseMotionEvent{X: x, Y: y, Button: b})
+				if !had && c.mouse.drag != nil {
+					if inMode {
+						counts["handler in copy mode"]++
+					} else {
+						counts["handler entering copy mode"]++
+					}
+				}
 			case k == 9:
 				step = fmt.Sprintf("wheel at %d,%d", x, y)
 				c.handleInput(uv.MouseWheelEvent{X: x, Y: y, Button: uv.MouseWheelUp + uv.MouseButton(r.IntN(4))})
@@ -1020,11 +1071,19 @@ func TestRandomGestures(t *testing.T) {
 				c.panes[blk] = &paneState{p: modePane(t, blk, st)}
 			case k == 12:
 				blk := []string{"b0", "b2"}[r.IntN(2)]
-				if c.paneModes[blk] != nil {
+				switch {
+				case c.paneModes[blk] != nil:
 					step = blk + " leaves copy mode"
-					delete(c.paneModes, blk)
-				} else {
+					if c.mouse.drag != nil && c.mouse.drag.block == blk {
+						counts["mode closed while dragging"]++
+					}
+					c.exitPaneMode(blk)
+				case r.IntN(2) == 0 && c.pane(blk) != nil:
 					step = blk + " enters copy mode"
+					l, _ := commands.Parse("copy-mode")
+					c.runList(c.newCtx(SrcKey, withPane(blk)), l)
+				default:
+					step = blk + " enters a fake mode"
 					c.paneModes[blk] = &fakePaneMode{table: "copy-mode-vi"}
 				}
 			case k == 13:
@@ -1039,9 +1098,20 @@ func TestRandomGestures(t *testing.T) {
 				blk := []string{"b0", "b1", "b2"}[r.IntN(3)]
 				step = "output on " + blk
 				c.handleChunk(chunk{block: blk, data: []byte("x")})
+			case k == 17 && r.IntN(2) == 0:
+				step = fmt.Sprintf("%d auto-scroll steps", fire())
+			case k == 18 && r.IntN(2) == 0:
+				step = "quit"
+				if c.mouse.drag != nil {
+					counts["quit while dragging"]++
+				}
+				quit = true
 			case k == 15:
 				if !online {
 					continue
+				}
+				if c.mouse.drag != nil {
+					counts["connection lost while dragging"]++
 				}
 				step = "connection lost"
 				online = false
@@ -1059,9 +1129,16 @@ func TestRandomGestures(t *testing.T) {
 				c.mouseReconnected(resumed)
 			default:
 				w0 := &c.view.Windows[0]
-				switch v := r.IntN(4); {
+				v := r.IntN(4)
+				if k == 98 {
+					v = 0 // switch window, during a drag
+				}
+				switch {
 				case v == 0:
 					step = "switch window"
+					if c.mouse.drag != nil {
+						counts["window switched while dragging"]++
+					}
 					if c.view.ActiveWindowID == "w0" {
 						c.view.ActiveWindowID = "w1"
 					} else {
@@ -1077,7 +1154,7 @@ func TestRandomGestures(t *testing.T) {
 				case v == 2 && !gone["b2"] && w0.TiledZoomedBlockID == "":
 					step = "close b2"
 					gone["b2"] = true
-					delete(c.paneModes, "b2")
+					c.exitPaneMode("b2")
 					w0.Layers[0].Layout = &rex.Node{BlockID: "b0"}
 					w0.Layers[0].Blocks = w0.Layers[0].Blocks[:1]
 					if w0.FocusedBlockID == "b2" {
@@ -1090,6 +1167,9 @@ func TestRandomGestures(t *testing.T) {
 				c.applyView()
 			}
 			log = append(log, step)
+			if quit {
+				break
+			}
 			redraw(t, c)
 			check(step)
 			if !online {
@@ -1100,9 +1180,10 @@ func TestRandomGestures(t *testing.T) {
 			}
 		}
 		// Let go of everything, and end the client: every press forwarded
-		// has had its release.
+		// has had its release. A client that quit mid-gesture ends with
+		// the buttons held.
 		for _, b := range buttons {
-			if held&buttonBit(b) != 0 {
+			if held&buttonBit(b) != 0 && !quit {
 				c.handleInput(uv.MouseReleaseEvent{X: 5, Y: 5, Button: b})
 			}
 		}
@@ -1125,8 +1206,15 @@ func TestRandomGestures(t *testing.T) {
 		}
 	}
 	t.Logf("forwarded: %v", counts)
-	for _, k := range []string{"press", "release", "motion", "wheel", "to a pane not shown"} {
+	for _, k := range []string{"press", "release", "motion", "wheel", "to a pane not shown",
+		"handler in copy mode", "handler entering copy mode"} {
 		if counts[k] < 20 {
+			t.Errorf("only %d %s events in all: the test isn't reaching them", counts[k], k)
+		}
+	}
+	for _, k := range []string{"mode closed while dragging", "window switched while dragging",
+		"connection lost while dragging", "quit while dragging"} {
+		if counts[k] < 10 {
 			t.Errorf("only %d %s events in all: the test isn't reaching them", counts[k], k)
 		}
 	}

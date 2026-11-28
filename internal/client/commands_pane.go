@@ -88,12 +88,72 @@ func cmdSelectPane(x *Ctx, a *command.Args) error {
 		if err != nil || block == "" {
 			return err
 		}
-		if win := x.c.activeWindow(); win != nil && win.FocusedBlockID == block {
+		// Already focused, unless a focus call for another block is in
+		// flight: the view doesn't show it yet.
+		f := x.c.focusing
+		other := f.block != "" && f.gen == x.c.gen && f.block != block
+		if win := x.c.activeWindow(); win != nil && win.FocusedBlockID == block && !other {
 			return nil
 		}
-		x.goView("session.focus_block", map[string]any{"session_id": x.c.session, "block_id": block})
+		x.focusBlock(block)
 	}
 	return nil
+}
+
+// pendingFocus is select-pane's session.focus_block in flight: its
+// block, the connection it went on (Client.gen) and its number. A
+// select-pane of the same block meanwhile sends nothing, so a burst of
+// wheel notches over an unfocused pane in copy mode (each runs
+// select-pane) focuses it once; a select-pane of the block the view
+// shows focused does send, since the call in flight will move focus. It
+// is cleared by the call's answer (however it is answered: a lost call
+// is answered too), by a view that shows the block focused (focusShown),
+// by any other view-changing call (goViewThen), which may move focus,
+// and it counts for nothing on a later connection.
+//
+// It can still drop a focus that was needed within one reply's round
+// trip: when a view-changing call trex didn't make (another client's,
+// a Lua binding's), or a view that arrives late, moves focus away after
+// the call was sent and before its answer, a
+// select-pane of the same block meanwhile sends nothing. The next click
+// or notch after the answer sends it; main (no dedupe) is no better off,
+// since its focus calls race the same way.
+type pendingFocus struct {
+	block string
+	gen   uint64
+	seq   uint64
+}
+
+// focusBlock focuses block, unless a focus call for it is in flight.
+// Only a call goView counts (one the user ran here, online) is tracked:
+// it is the one whose answer clears the state.
+func (x *Ctx) focusBlock(block string) {
+	c := x.c
+	if f := c.focusing; f.block == block && f.gen == c.gen {
+		return
+	}
+	seq := c.focusing.seq + 1
+	payload := map[string]any{"session_id": c.session, "block_id": block}
+	sess := c.sessionState
+	tracked := x.goViewThen("session.focus_block", payload, func() {
+		if c.sessionState == sess && c.focusing.seq == seq {
+			c.focusing.block = ""
+		}
+	})
+	c.focusing = pendingFocus{seq: seq}
+	if tracked {
+		c.focusing.block, c.focusing.gen = block, c.gen
+	}
+}
+
+// focusShown clears the focus call in flight once the view shows its
+// block focused in its window.
+func (c *Client) focusShown() {
+	if b := c.focusing.block; b != "" {
+		if w := c.windowOf(b); w == nil || w.FocusedBlockID == b {
+			c.focusing.block = ""
+		}
+	}
 }
 
 // cmdResizePane only zooms so far; without -Z it does nothing.

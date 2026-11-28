@@ -54,9 +54,7 @@ A program receives mouse events only while it has mouse reporting on
 (vim with `mouse=a`, htop, less with `--mouse`): then it gets its
 clicks, drags and wheel, through Rex in its own encoding, and a click on
 another pane focuses it and is passed on too, as in tmux. A program
-with mouse reporting off gets nothing, the wheel included (the wheel
-over such a pane does nothing yet; scrolling back with it comes with
-copy mode on the wheel). trex doesn't even send such a click on,
+with mouse reporting off gets nothing, the wheel included. trex doesn't even send such a click on,
 because Rex would take a left click there for a selection of its own
 and keep the left button from that terminal from then on. trex judges
 by the newest output it has from the pane, so one case remains: a click
@@ -74,8 +72,38 @@ is when trex ends with a button held. With shift,
 the left button reaches a program without the shift, because Rex keeps
 shift+left for a selection of its own. Programs get no hover events
 (motion with no button held): trex doesn't ask the terminal for them.
-In copy mode a click only focuses the pane; the wheel and mouse
-selection are still to come.
+The wheel up over a pane whose program has mouse reporting off enters
+copy mode there (without focusing it) and further notches scroll five
+lines each, focusing it; scrolling back down to the bottom leaves copy
+mode again, unless a selection was started. Over a program with mouse
+reporting on, the wheel goes to the program, and over a full-screen
+program without it (`less`, `man`) it does nothing, as in tmux. In copy
+mode, however it was entered, the wheel scrolls, and a click only
+focuses the pane. Dragging with the left button over a pane whose
+program has mouse reporting off (or in copy mode) selects from where the
+button went down, entering copy mode if need be, and letting go copies
+the selection to your terminal's clipboard and leaves copy mode. These
+are tmux's bindings, written with `if-shell -F` as tmux writes them,
+but with quoted commands where tmux uses `{ }` blocks, which trex
+doesn't parse. trex's `if-shell` takes only `-F`, with conditions built
+from `#{pane_in_mode}`, `#{alternate_on}`, `#{mouse_any_flag}`,
+`#{||:…}`, `#{&&:…}` and `#{!:…}`; any other format makes it fail with
+an error naming it, rather than quietly taking the other branch.
+
+Differences from tmux: letting go of the button outside the pane (on
+another pane or the status line) still copies and leaves, where tmux
+keeps the selection, or acts on the pane under the pointer; while
+dragging with the pointer outside the pane, the selection follows it
+clamped to the pane's edges, where tmux ignores the motion; with the
+pointer beyond the pane's top or bottom (on another pane, a border
+or the status line) the selection keeps scrolling, a line every 50 ms,
+where tmux stops (on the pane's top or bottom row it scrolls as tmux
+does, a line when the pointer moves onto the row); and the wheel (like
+motion and releases) leaves a pending prefix pending, where tmux's wheel takes it, so a trackpad's
+trailing scroll doesn't eat the prefix. tmux's right-click menus,
+middle-click paste and ctrl- or alt-drag (new and moved panes) don't
+exist in trex, and double and triple clicks (selecting a word or a
+line) aren't there yet.
 
 While trex runs, your terminal's own text selection needs a modifier
 held, usually Shift, or Option in some macOS terminals. With the mouse
@@ -211,7 +239,7 @@ cancelled when the pane is no longer shown.
 
 Not there yet, and silently ignored when pressed: counts (`5k`), `f` `F` `t`
 `T` `;` `,`, `:` (goto line), marks, `%`, `*` and `#`, incremental search,
-paste buffers (`prefix ]`), the wheel and mouse selection (nor is `send-keys -F`, nor are
+paste buffers (`prefix ]`), double and triple clicks (nor is `send-keys -F`, nor are
 the `select-word` and `stop-selection` commands). Known differences from
 tmux: inside a full-screen program (the alternate screen) there is no shell
 history to scroll into; tabs are stored as spaces, so column positions and

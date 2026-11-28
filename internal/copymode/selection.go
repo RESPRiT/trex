@@ -396,7 +396,11 @@ func (v *View) copySelection() {
 		v.copied.atCursor = true
 		return
 	}
-	v.copied.text = v.selectionText()
+	// An empty selection (a wide character's right half alone) copies
+	// nothing, as tmux's window_copy_get_selection returns none.
+	if text := v.selectionText(); len(text) > 0 {
+		v.copied.text = text
+	}
 }
 
 // copyCommand makes the copy-selection and copy-pipe commands, and

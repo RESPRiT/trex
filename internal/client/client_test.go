@@ -366,6 +366,9 @@ func TestDefaultBindings(t *testing.T) {
 		"MouseDown1Status": "select-window -t =",
 		"WheelUpStatus":    "previous-window",
 		"WheelDownStatus":  "next-window",
+		// tmux's, with quoted commands for its {} blocks.
+		"WheelUpPane":    `if-shell -F '#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}' 'send-keys -M' 'copy-mode -e'`,
+		"MouseDrag1Pane": `if-shell -F '#{||:#{pane_in_mode},#{mouse_any_flag}}' 'send-keys -M' 'copy-mode -M'`,
 	}
 	root := tables.Find("root")
 	if root == nil || len(root.List()) != len(rootWant) {
