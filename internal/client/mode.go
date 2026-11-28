@@ -19,7 +19,9 @@ import (
 type Overlay interface {
 	// Event offers every event the input parser produces: key presses,
 	// pastes (one or more PasteEvent pieces per bracketed paste, then an
-	// input.PasteEnd), focus, unknown sequences, and later mouse events. Return false to let it fall through to the key tables. A
+	// input.PasteEnd), focus, unknown sequences, and mouse events (but a
+	// release a pane is owed, which goes to it: see mouseState). Return
+	// false to let it fall through to the key tables. A
 	// consumed event redraws the screen.
 	Event(c *Client, ev uv.Event) bool
 	// Draw draws over f after the panes, borders, and status line. f.Cursor

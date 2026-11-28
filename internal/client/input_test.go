@@ -13,6 +13,8 @@ import (
 
 	"github.com/RESPRiT/trex/internal/input"
 	"github.com/RESPRiT/trex/internal/keys"
+	"github.com/RESPRiT/trex/internal/render"
+	"github.com/RESPRiT/trex/internal/rex"
 )
 
 // feed hands bytes to the loop as readInput does.
@@ -208,23 +210,41 @@ func TestAltEscapeCancelsPrompt(t *testing.T) {
 	})
 }
 
-// An SGR mouse report split anywhere is one event, which trex ignores
-// for now: no key reaches the pane.
+// An SGR mouse report split anywhere is one event: with the mouse off,
+// trex ignores it (no key reaches the pane); with it on, the pane's
+// program gets one press, and with no key either. With the mouse on, a
+// split right after ESC [ may wait up to SeqTimeout.
 func TestMouseReportSplit(t *testing.T) {
 	s := "\x1b[<0;12;5M"
-	for i := 1; i < len(s); i++ {
-		synctest.Test(t, func(t *testing.T) {
-			c, rec := testClient(t, "ctrl+b")
-			feed(c, s[:i])
-			time.Sleep(input.EscTimeout / 2)
-			synctest.Wait()
-			pump(c)
-			feed(c, s[i:])
-			time.Sleep(time.Second)
-			synctest.Wait()
-			pump(c)
-			checkCalls(t, "mouse", rec.calls)
-		})
+	for _, mouse := range []bool{false, true} {
+		for i := 1; i < len(s); i++ {
+			gaps := []time.Duration{input.EscTimeout / 2}
+			if mouse && i == 2 {
+				gaps = append(gaps, input.SeqTimeout/2)
+			}
+			for _, gap := range gaps {
+				synctest.Test(t, func(t *testing.T) {
+					c, rec := testClient(t, "ctrl+b")
+					if mouse {
+						c, rec = mouseClient(t)
+					}
+					feed(c, s[:i])
+					time.Sleep(gap)
+					synctest.Wait()
+					pump(c)
+					feed(c, s[i:])
+					time.Sleep(time.Second)
+					synctest.Wait()
+					pump(c)
+					if !mouse {
+						checkCalls(t, "mouse off", rec.calls)
+						return
+					}
+					checkCalls(t, fmt.Sprintf("split at %d, gap %v", i, gap), rec.calls,
+						mouseCall(t, "b0", "mouse", mpress(11, 4, "left", leftHeld)))
+				})
+			}
+		}
 	}
 }
 
@@ -311,48 +331,67 @@ func envelope(t *testing.T, session, block, text string) int {
 	return len(b)
 }
 
-// A large paste is cut into requests of at most maxRequest bytes as
-// sent, between characters and never between CR and LF, which add up to
-// the paste.
+// A large paste is cut into requests of at most the connection's
+// MaxMessageBytes as sent (the 64 KiB floor, and a 1 MiB limit), between
+// characters and never between CR and LF, which add up to the paste.
 func TestPasteParts(t *testing.T) {
-	session, block := "sess-"+strings.Repeat("s", 40), "block-"+strings.Repeat("b", 40)
-	budget := maxRequest - pasteOverhead(session, block)
-	r := rand.New(rand.NewPCG(3, 4))
-	atoms := []string{"a", "line\r\n", "<&>", "\x01", "\x1b[A", "\"\\", "é", "😀", " ", "\xff", "\t", "\r", "\n"}
-	for _, size := range []int{10, budget - 1, budget, budget + 1, 3 * budget, 1 << 20} {
-		var b strings.Builder
-		for b.Len() < size {
-			b.WriteString(atoms[r.IntN(len(atoms))])
-		}
-		s := b.String()
-		parts := pasteParts(s, budget)
-		if strings.Join(parts, "") != s {
-			t.Fatalf("size %d: parts don't add up", size)
-		}
-		largest := 0
-		for i, p := range parts {
-			n := envelope(t, session, block, p)
-			largest = max(largest, n)
-			if n > maxRequest {
-				t.Errorf("size %d: part %d is a %d-byte request", size, i, n)
+	for _, limit := range []int{rex.MinMessageBytes, 1 << 20} {
+		session, block := "sess-"+strings.Repeat("s", 40), "block-"+strings.Repeat("b", 40)
+		budget := limit - pasteOverhead(session, block)
+		r := rand.New(rand.NewPCG(3, 4))
+		atoms := []string{"a", "line\r\n", "<&>", "\x01", "\x1b[A", "\"\\", "é", "😀", " ", "\xff", "\t", "\r", "\n"}
+		for _, size := range []int{10, budget - 1, budget, budget + 1, 3 * budget} {
+			var b strings.Builder
+			for b.Len() < size {
+				b.WriteString(atoms[r.IntN(len(atoms))])
 			}
-			if i > 0 && strings.HasSuffix(parts[i-1], "\r") && strings.HasPrefix(p, "\n") {
-				t.Errorf("size %d: CR LF cut at part %d", size, i)
+			s := b.String()
+			parts := pasteParts(s, budget)
+			if strings.Join(parts, "") != s {
+				t.Fatalf("limit %d, size %d: parts don't add up", limit, size)
 			}
-			if i > 0 && !strings.HasSuffix(parts[i-1], "\xff") && !utf8Start(p) {
-				t.Errorf("size %d: part %d starts inside a character", size, i)
+			largest := 0
+			for i, p := range parts {
+				n := envelope(t, session, block, p)
+				largest = max(largest, n)
+				if n > limit {
+					t.Errorf("limit %d, size %d: part %d is a %d-byte request", limit, size, i, n)
+				}
+				if i > 0 && strings.HasSuffix(parts[i-1], "\r") && strings.HasPrefix(p, "\n") {
+					t.Errorf("limit %d, size %d: CR LF cut at part %d", limit, size, i)
+				}
+				if i > 0 && !strings.HasSuffix(parts[i-1], "\xff") && !utf8Start(p) {
+					t.Errorf("limit %d, size %d: part %d starts inside a character", limit, size, i)
+				}
+			}
+			t.Logf("limit %d, paste of %d bytes: %d requests, largest %d bytes", limit, len(s), len(parts), largest)
+		}
+		// All ASCII and all expanding: the requests fill up to the limit.
+		for _, s := range []string{strings.Repeat("x", 3*limit), strings.Repeat("\x01", limit), strings.Repeat("😀", limit/2)} {
+			parts := pasteParts(s, budget)
+			n := envelope(t, session, block, parts[0])
+			if n > limit || n < limit-200 {
+				t.Errorf("limit %d, %q…: first request %d bytes", limit, s[:4], n)
 			}
 		}
-		t.Logf("paste of %d bytes: %d requests, largest %d bytes", len(s), len(parts), largest)
 	}
-	// All ASCII and all expanding: the requests fill up to the limit.
-	for _, s := range []string{strings.Repeat("x", 200000), strings.Repeat("\x01", 50000), strings.Repeat("😀", 40000)} {
-		parts := pasteParts(s, budget)
-		n := envelope(t, session, block, parts[0])
-		if n > maxRequest || n < maxRequest-200 {
-			t.Errorf("%q…: first request %d bytes", s[:4], n)
+}
+
+// sendPaste sizes its requests by the connection's MaxMessageBytes.
+func TestSendPasteLimit(t *testing.T) {
+	for _, limit := range []int{0, 1 << 20} {
+		c, rec := testClient(t, "ctrl+b")
+		rec.maxMessage = limit
+		want := max(limit, rex.MinMessageBytes)
+		c.sendPaste("b0", strings.Repeat("x", 3*want))
+		if len(rec.calls) < 3 || len(rec.calls) > 4 {
+			t.Errorf("limit %d: %d requests for a paste of 3 times it", want, len(rec.calls))
 		}
-		t.Logf("%q…: %d requests, first %d bytes", s[:4], len(parts), n)
+		for i, cl := range rec.calls {
+			if n := len(cl.Payload); n > want {
+				t.Errorf("limit %d: request %d has a %d-byte payload", want, i, n)
+			}
+		}
 	}
 }
 
@@ -363,7 +402,7 @@ func TestPasteNoBudget(t *testing.T) {
 		t.Errorf("parts %q", parts)
 	}
 	c, rec := testClient(t, "ctrl+b")
-	c.session = strings.Repeat("s", maxRequest)
+	c.session = strings.Repeat("s", rex.MinMessageBytes)
 	c.sendPaste("b0", "abc")
 	checkCalls(t, "no budget", rec.calls)
 }
@@ -395,41 +434,85 @@ func TestJSONCost(t *testing.T) {
 	}
 }
 
+// eventRecorder is an overlay that records every event it is offered and
+// lets each through, so a test can compare the events a client handled.
+type eventRecorder struct{ evs []string }
+
+func (o *eventRecorder) Event(_ *Client, ev uv.Event) bool {
+	o.evs = append(o.evs, fmt.Sprintf("%T%+v", ev, ev))
+	return false
+}
+func (o *eventRecorder) Draw(*Client, *render.Frame) error { return nil }
+func (o *eventRecorder) Close(*Client)                     {}
+
 // The client, with its timer and a loop that may be busy, gives exactly
-// what the parser gives fed the same stamped chunks in order: random
-// chunks, random gaps, random stalls with the timer served first or
-// last when the loop catches up. After each chunk the loop takes, a
-// timer is armed exactly when the parser has a deadline.
+// what the parser gives fed the same stamped chunks in order: the same
+// events, and the same calls. Chunks, gaps and stalls are random, with
+// the timer served first or last when the loop catches up, and among the
+// chunks are empty ones, events queued that aren't bytes (handled at
+// once, or waiting in the queue), and timers that come due while input
+// waits in the queue, which makes the client retry. Some runs end with
+// the end of the input, right behind a chunk still queued. Half the runs
+// have the mouse on (the parser's Mouse rule, and mouse reports, motion
+// among them, handled and forwarded; the reference coalesces motion as
+// handleEvents does). After each chunk the loop takes, a timer is armed
+// exactly when the parser has a deadline.
 func TestClientMatchesParser(t *testing.T) {
 	ms := time.Millisecond
 	atoms := []string{"a", "b", "\r", "\t", "1", ";", "[", "A", "\x1b", "\x1b[", "\x1b[A", "\x1b[1;2A", "\x1bO",
-		"\x1b[200~", "\x1b[201~", "\x1b[20", "1~", "\x1b]2;x", "\a", "\x1b\\", "é", "\xc3", "\xa9", "\x1b[<0;3;4M"}
+		"\x1b[200~", "\x1b[201~", "\x1b[20", "1~", "\x1b]2;x", "\a", "\x1b\\", "é", "\xc3", "\xa9", "\x1b[<0;3;4M",
+		"\x1b[<", "0;3;4M", "\x1b[<0;3;4m", "\x1b[<32;5;6M", "\x1b[<32;7;6M", "\x1b[<35;2;2M", "\x1b[<64;3;3M"}
 	gaps := []time.Duration{0, ms, 5 * ms, 15 * ms, 19 * ms, 25 * ms, 150 * ms, 210 * ms, 450 * ms, 600 * ms, 5100 * ms}
+	injected := uv.KeyPressEvent{Code: 'z', Text: "z"}
 	r := rand.New(rand.NewPCG(7, 8))
-	for iter := range 5000 {
+	retries, injects, eofs, empties, mouseCalls := 0, 0, 0, 0, 0
+	for iter := range 10000 {
+		mouse := iter%2 == 1
 		type step struct {
 			data       string
+			inject     bool // an event that isn't bytes, instead of data
 			gap        time.Duration
 			stall      bool          // the loop is busy: the chunk waits on inputCh
+			due        bool          // and the timer comes due meanwhile
 			busy       time.Duration // or it catches up, after being busy this long
 			timerFirst bool          // serving the timer before the queue
 		}
 		var steps []step
 		for range 1 + r.IntN(12) {
 			var b strings.Builder
-			for range 1 + r.IntN(3) {
-				b.WriteString(atoms[r.IntN(len(atoms))])
+			if r.IntN(10) > 0 {
+				for range 1 + r.IntN(3) {
+					b.WriteString(atoms[r.IntN(len(atoms))])
+				}
 			}
 			busy := time.Duration(0)
 			if r.IntN(2) == 0 {
 				busy = gaps[r.IntN(len(gaps))]
 			}
-			steps = append(steps, step{b.String(), gaps[r.IntN(len(gaps))], r.IntN(3) == 0, busy, r.IntN(2) == 0})
+			steps = append(steps, step{b.String(), r.IntN(8) == 0, gaps[r.IntN(len(gaps))], r.IntN(3) == 0, r.IntN(2) == 0, busy, r.IntN(2) == 0})
+		}
+		eof := r.IntN(4) == 0
+		if eof {
+			last := &steps[len(steps)-1]
+			last.inject, last.stall = false, true
 		}
 		synctest.Test(t, func(t *testing.T) {
 			c, rec := testClient(t, "ctrl+b")
 			ref, refRec := testClient(t, "ctrl+b")
-			var p input.Parser
+			if mouse {
+				// The mouse on, and programs that take all of it, so
+				// what the clients make of mouse reports shows in calls.
+				for _, cl := range []*Client{c, ref} {
+					cl.opts.Mouse, cl.input.p.Mouse = true, true
+					for _, b := range []string{"b0", "b1", "b2"} {
+						cl.panes[b] = &paneState{p: modePane(t, b, modeAny)}
+					}
+				}
+			}
+			got, wantLog := &eventRecorder{}, &eventRecorder{}
+			c.setOverlay(got)
+			ref.setOverlay(wantLog)
+			p := input.Parser{Mouse: mouse}
 			var want []uv.Event
 			catchUp := func(timerFirst bool) {
 				if timerFirst {
@@ -440,32 +523,97 @@ func TestClientMatchesParser(t *testing.T) {
 				}
 				pump(c)
 			}
+			// settle lets the client serve every timer due, a retry
+			// included, and tells the parser the time as the client's
+			// timers did, so that an event that isn't bytes comes after
+			// the same expiries in both.
+			settle := func() {
+				synctest.Wait() // a timer armed for a deadline already past
+				pump(c)
+				time.Sleep(inputRetry)
+				synctest.Wait()
+				pump(c)
+				want = append(want, coalesceMotion(p.Expire(time.Now()))...)
+			}
 			for i, st := range steps {
 				time.Sleep(st.gap)
 				synctest.Wait()
 				now := time.Now()
-				want = append(want, p.Feed([]byte(st.data), now)...)
-				c.inputCh <- rawInput{data: []byte(st.data), at: now}
+				switch {
+				case st.inject && st.stall:
+					// Queued: the parser isn't told the time.
+					injects++
+					want = append(want, injected)
+					c.inputCh <- injected
+				case st.inject:
+					// Handled at once, after the timers due.
+					injects++
+					catchUp(false)
+					settle()
+					want = append(want, injected)
+					c.handleInput(injected)
+				default:
+					if st.data == "" {
+						empties++
+					}
+					want = append(want, coalesceMotion(p.Feed([]byte(st.data), now))...)
+					c.inputCh <- rawInput{data: []byte(st.data), at: now}
+				}
+				if eof && i == len(steps)-1 {
+					break
+				}
+				if st.stall && st.due {
+					if d := c.input.p.Deadline(); !d.IsZero() && c.input.timer != nil {
+						time.Sleep(max(time.Until(d), 0) + ms)
+						synctest.Wait()
+						pump(c)
+						if len(c.inputCh) == 0 || c.input.timer == nil {
+							t.Fatalf("iter %d step %d: the timer came due with input queued, and no retry is armed", iter, i)
+						}
+						retries++
+					}
+				}
 				if !st.stall {
 					time.Sleep(st.busy)
 					synctest.Wait()
 					catchUp(st.timerFirst)
+					settle()
 					if armed, d := c.input.timer != nil, c.input.p.Deadline(); armed != !d.IsZero() {
 						t.Fatalf("iter %d step %d: timer armed %v, deadline %v", iter, i, armed, d)
 					}
 				}
 			}
-			catchUp(r.IntN(2) == 0)
-			time.Sleep(10 * time.Second)
-			synctest.Wait()
-			pump(c)
-			want = append(want, p.Expire(time.Now())...)
+			if eof {
+				// The end of the input right behind the last chunk, with
+				// no timer between them: the parser closes.
+				eofs++
+				c.inputCh <- rawInput{eof: true}
+				catchUp(r.IntN(2) == 0)
+				want = append(want, coalesceMotion(p.Close())...)
+				if c.quit != errDetached {
+					t.Fatalf("iter %d: quit %v at the end of the input", iter, c.quit)
+				}
+			} else {
+				catchUp(r.IntN(2) == 0)
+				time.Sleep(10 * time.Second)
+				synctest.Wait()
+				pump(c)
+				want = append(want, coalesceMotion(p.Expire(time.Now()))...)
+			}
 			for _, ev := range want {
 				ref.handleInput(ev)
+			}
+			if fmt.Sprint(got.evs) != fmt.Sprint(wantLog.evs) {
+				t.Fatalf("iter %d, steps %+v:\nclient events %v\nparser events %v", iter, steps, got.evs, wantLog.evs)
 			}
 			if fmt.Sprint(rec.calls) != fmt.Sprint(refRec.calls) {
 				t.Fatalf("iter %d, steps %+v:\nclient %v\nparser %v", iter, steps, rec.calls, refRec.calls)
 			}
+			mouseCalls += len(blockEvents(rec.calls))
 		})
+	}
+	// Every path was taken.
+	if retries == 0 || injects == 0 || eofs == 0 || empties == 0 || mouseCalls == 0 {
+		t.Errorf("retries %d, injected events %d, ends of input %d, empty chunks %d, mouse events forwarded %d", retries, injects, eofs, empties, mouseCalls)
 	}
 }

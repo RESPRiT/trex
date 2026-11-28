@@ -20,25 +20,29 @@ func bindDefault(table, key, cmd, note string) {
 	defaults = append(defaults, defaultBinding{table, key, cmd, note})
 }
 
-// bindKey binds key, in any spelling keys.Parse takes, to cmdline in the
-// named table, keyed by the key's canonical name. Everything in the client
-// binds through it.
+// bindKey binds key, in any spelling keys.Parse takes or a mouse event's
+// name (keys.ParseMouse), to cmdline in the named table, keyed by the
+// key's canonical name. Everything in the client binds through it.
 func bindKey(ts *command.Tables, table, key, cmdline, note string) error {
-	k, err := keys.Parse(key)
-	if err != nil {
-		return fmt.Errorf("bind %s: %w", key, err)
+	name, ok := keys.ParseMouse(key)
+	if !ok {
+		k, err := keys.Parse(key)
+		if err != nil {
+			return fmt.Errorf("bind %s: %w", key, err)
+		}
+		name = keys.Name(k)
 	}
 	l, err := commands.Parse(cmdline)
 	if err != nil {
 		return fmt.Errorf("bind %s: %w", key, err)
 	}
-	ts.Table(table).Bind(command.Binding{Key: keys.Name(k), Cmds: l, Note: note})
+	ts.Table(table).Bind(command.Binding{Key: name, Cmds: l, Note: note})
 	return nil
 }
 
 // defaultTables returns the key tables with the default bindings. The root
-// table starts empty: the prefix key is checked before it, as tmux does,
-// rather than bound in it. prefix may be in tmux's or uv's spelling.
+// table holds only the mouse's: the prefix key is checked before it, as
+// tmux does, rather than bound in it. prefix may be in tmux's or uv's spelling.
 func defaultTables(prefix string) (*command.Tables, error) {
 	ts := command.NewTables()
 	ts.Table("root")

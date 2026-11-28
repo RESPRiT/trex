@@ -93,7 +93,9 @@ func (c *Client) frame() (*render.Frame, error) {
 			}
 		}
 	}
-	status.Draw(f, c.h-1, c.statusModel())
+	// What the status line shows is what a click on it hits (hit).
+	sm := c.statusModel()
+	c.mouse.spans, c.mouse.msgShown = status.Draw(f, c.h-1, sm), sm.Message != ""
 	f.Cursor = cursor
 	if o := c.overlay; o != nil {
 		if err := o.Draw(c, f); err != nil {
@@ -103,6 +105,7 @@ func (c *Client) frame() (*render.Frame, error) {
 		// the prompt's cursor there is hidden until the message clears.
 		if m := c.statusModel(); m.Message != "" {
 			status.Draw(f, c.h-1, m)
+			c.mouse.spans, c.mouse.msgShown = nil, true
 			if f.Cursor.Y == c.h-1 {
 				f.Cursor.Visible = false
 			}

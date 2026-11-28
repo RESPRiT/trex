@@ -42,8 +42,11 @@ const EscTimeout = 20 * time.Millisecond
 // SeqTimeout is how long a sequence whose body has begun waits for the
 // rest: a CSI, SS3 or UTF-8 character counted from its body's first
 // byte, a string (OSC, DCS…) from its last byte, so a reply streaming
-// steadily isn't cut off. It is also how long the rest of a sequence
-// dropped at its deadline is still recognised and discarded.
+// steadily isn't cut off. It is also how long the rest of a CSI or SS3
+// dropped at its deadline is still recognised and discarded. The rest
+// of a string, dropped at its deadline or for being longer than MaxSeq,
+// is discarded up to its terminator however long it takes, unless
+// PasteLost passes without a byte.
 const SeqTimeout = 200 * time.Millisecond
 
 // A bracketed paste that goes PasteIdle without a byte, or PasteLimit
@@ -59,7 +62,9 @@ const (
 )
 
 // MaxSeq bounds the bytes of one escape sequence. A longer one is
-// discarded up to its end, and logged.
+// discarded up to its end, and logged: a CSI or SS3 while its bytes keep
+// coming (SeqTimeout apart), a string up to its terminator or until
+// PasteLost passes without a byte.
 const MaxSeq = 4096
 
 // MaxPaste bounds the bytes a paste buffers. A longer paste is emitted in
@@ -95,6 +100,12 @@ type Parser struct {
 	PasteLost  time.Duration
 	MaxSeq     int
 	MaxPaste   int
+	// Mouse says the terminal reports the mouse, so ESC [ may be the
+	// start of a mouse report split by a slow link: it then waits
+	// SeqTimeout rather than EscTimeout before it is alt+[, and for
+	// SeqTimeout after a lone ESC is taken as the Escape key, the rest
+	// of an SGR mouse report ([<…M or m) is dropped rather than typed.
+	Mouse bool
 	// Logf, if set, is told about input that is dropped, by its kind and
 	// length (never its bytes, which may be typed text): invalid bytes,
 	// incomplete or over-long sequences, unterminated pastes. At most
@@ -111,16 +122,15 @@ type Parser struct {
 	last     time.Time // when bytes last arrived
 	settled  time.Time // the latest deadline settled
 
-	discard byte // an over-long sequence being discarded: '[', 'O' or its string introducer
-	tail    tail // the rest of a sequence dropped at its deadline
-	// stESC: the ESC waiting (in run or buf) ended a dropped string's
-	// tail, so a \ after it completes that string's ST and is dropped
-	// with it.
-	stESC bool
+	// discard is a sequence being discarded up to its end: '[' or 'O' for
+	// an over-long CSI or SS3, or the introducer of a string that was
+	// over-long or dropped at its deadline.
+	discard byte
+	tail    tail // the rest of a CSI or SS3 dropped at its deadline, or of a mouse report
 	// markRest is the rest of an end marker whose start a lost paste
-	// held, discarded if it arrives before markUntil.
-	markRest  []byte
-	markUntil time.Time
+	// held, discarded as far as the next bytes match it, however late
+	// they come: the first byte that doesn't match cancels it.
+	markRest []byte
 
 	pasting    bool
 	paste      []byte    // the piece being collected
@@ -133,14 +143,13 @@ type Parser struct {
 	suppressed int
 }
 
-// tail is the rest of a sequence dropped at its deadline, discarded if
-// it arrives before until, so it isn't typed as keys. A CSI's or SS3's
-// window is fixed; a string's restarts with each byte discarded, up to
-// MaxSeq bytes in all.
+// tail is the rest of a CSI or SS3 dropped at its deadline, discarded
+// if it arrives before until, so it isn't typed as keys; or, with kind
+// '<', the rest of an SGR mouse report whose ESC was taken as the Escape
+// key, dropped if all of it arrives before until.
 type tail struct {
-	kind  byte // '[', 'O' or a string introducer; 0 when not discarding
+	kind  byte // '[', 'O' or '<'; 0 when not discarding
 	inter bool // a CSI past its parameter bytes
-	n     int  // bytes of a string discarded
 	until time.Time
 }
 
@@ -180,9 +189,6 @@ func (p *Parser) Feed(b []byte, now time.Time) []uv.Event {
 	if p.tail.kind != 0 && !now.Before(p.tail.until) {
 		p.tail = tail{}
 	}
-	if len(p.markRest) > 0 && !now.Before(p.markUntil) {
-		p.markRest = nil
-	}
 	p.buf = append(p.buf, b...)
 	return p.scan(evs, now)
 }
@@ -197,15 +203,30 @@ func (p *Parser) Deadline() time.Time {
 			d = earliest(d, p.last.Add(p.pasteIdle()), p.pieceSince.Add(p.pasteLimit()))
 		}
 		return d
-	case p.discard != 0:
-		// An over-long sequence is discarded while bytes keep coming.
+	case p.discard != 0 && !isStringIntro(p.discard):
+		// An over-long CSI or SS3 is discarded while bytes keep coming.
 		return p.last.Add(p.seqTimeout())
+	case p.discard != 0 && len(p.buf) > 0:
+		// An ESC held after a discarded string's bytes: its ST, if a \
+		// follows soon, or else the Escape key. It waits from when it
+		// arrived, or from the deadline that dropped the string.
+		return latest(p.last, p.settled).Add(p.escTimeout())
+	case p.discard != 0:
+		// A string is discarded up to its terminator, through pauses, or
+		// until the input stops for as long as a lost paste end needs.
+		return p.last.Add(p.pasteLost())
+	case p.tail.kind == '<' && len(p.buf) > 0:
+		// What may be the rest of a mouse report waits for its end.
+		return p.tail.until
 	case !p.waiting():
 		return time.Time{}
 	case p.inString():
 		return p.last.Add(p.seqTimeout())
 	case p.body():
 		return p.seqSince.Add(p.seqTimeout())
+	case p.Mouse && len(p.buf) > 0 && string(p.buf[escs(p.buf):]) == "[":
+		// ESC [ may be a mouse report's start (see Mouse).
+		return p.escSince.Add(p.seqTimeout())
 	}
 	return p.escSince.Add(p.escTimeout())
 }
@@ -216,8 +237,11 @@ func (p *Parser) Deadline() time.Time {
 //   - ESC is the Escape key, two are alt+Escape, and three or more are an
 //     Escape each;
 //   - ESC and one more byte is that key with alt (alt+[ for ESC [);
-//   - a CSI, SS3 or string is dropped, and the rest of it is discarded if
-//     it arrives within SeqTimeout (nothing of a string is ever typed);
+//   - a CSI or SS3 is dropped, and the rest of it is discarded if it
+//     arrives within SeqTimeout;
+//   - a string is dropped, and the rest of it discarded up to its
+//     terminator, unless PasteLost passes without a byte (nothing of a
+//     string is ever typed);
 //   - a paste delivers what it has as a piece and goes on, or after
 //     PasteLost ends;
 //   - anything else incomplete (a UTF-8 character) is dropped.
@@ -241,7 +265,7 @@ func (p *Parser) Close() []uv.Event {
 		p.buf, p.scanned = nil, 0
 		evs = p.endPaste(evs)
 	}
-	p.markRest, p.stESC = nil, false
+	p.markRest = nil
 	for p.discard != 0 || p.waiting() {
 		evs = append(evs, p.flush(p.last)...)
 	}
@@ -305,7 +329,6 @@ func (p *Parser) flush(now time.Time) []uv.Event {
 		p.logf(now, "input: paste not terminated: ended after %v without a byte", p.pasteLost())
 		if len(p.buf) > 0 {
 			p.markRest = append([]byte(nil), pasteEnd[len(p.buf):]...)
-			p.markUntil = now.Add(p.seqTimeout())
 		}
 		p.buf, p.scanned = nil, 0
 		evs = p.endPaste(evs)
@@ -317,11 +340,22 @@ func (p *Parser) flush(now time.Time) []uv.Event {
 			p.paste = append(p.paste[:0], p.paste[cut:]...)
 		}
 		p.pieceSince, p.heldOnly = now, len(p.paste) > 0
-	case p.discard != 0:
-		p.logf(now, "input: over-long sequence not terminated")
+	case p.discard != 0 && isStringIntro(p.discard) && len(p.buf) > 0:
+		// The held ESC didn't begin the string's ST: the string ends
+		// unterminated, and the ESC is the Escape key, as it would be
+		// alone.
 		p.discard, p.buf, p.scanned = 0, nil, 0
+		evs = append(evs, uv.KeyPressEvent{Code: uv.KeyEscape})
+	case p.discard != 0:
+		p.logf(now, "input: discarded %s not terminated", kind(p.discard))
+		p.discard, p.buf, p.scanned = 0, nil, 0
+	case p.tail.kind == '<' && len(p.buf) > 0:
+		// Not a mouse report after all: what was held is input.
+		p.tail = tail{}
 	case p.run > 0:
-		p.stESC = false
+		if p.run == 1 && p.Mouse {
+			p.tail = tail{kind: '<', until: now.Add(p.seqTimeout())}
+		}
 		switch p.run {
 		case 2:
 			evs = p.decode(evs, []byte{esc, esc}, now) // alt+Escape
@@ -332,7 +366,6 @@ func (p *Parser) flush(now time.Time) []uv.Event {
 		}
 		p.run = 0
 	case len(p.buf) > 0:
-		p.stESC = false
 		b := p.buf
 		p.buf, p.scanned = nil, 0
 		k := escs(b)
@@ -347,10 +380,11 @@ func (p *Parser) flush(now time.Time) []uv.Event {
 			// taking that long.
 			evs = p.decode(evs, b, now)
 		case isStringIntro(rest[0]):
+			// The rest of it is discarded up to its terminator.
 			p.logf(now, "input: dropped an unterminated %s (%d bytes)", kind(rest[0]), len(b))
-			p.tail = tail{kind: rest[0], n: len(b), until: now.Add(p.seqTimeout())}
+			p.discard = rest[0]
 			if b[len(b)-1] == esc {
-				p.buf, p.stESC = append(p.buf, esc), true // may begin its ST
+				p.buf = append(p.buf, esc) // may begin its ST
 			}
 		case rest[0] == '[' || rest[0] == 'O':
 			p.logf(now, "input: dropped an incomplete %s (%d bytes)", kind(rest[0]), len(b))
@@ -437,16 +471,6 @@ func (p *Parser) scanFrame(evs []uv.Event, now time.Time) ([]uv.Event, bool) {
 			}
 			p.buf, p.run, p.scanned = append(nb, p.buf[k:]...), 0, 0
 		}
-	}
-	if p.stESC && len(p.buf) >= 2 && p.buf[0] == esc {
-		p.stESC = false
-		if p.buf[1] == '\\' {
-			p.buf, p.scanned = p.buf[2:], 0 // the dropped string's ST
-			return evs, true
-		}
-	}
-	if p.stESC && (len(p.buf) == 0 || p.buf[0] != esc) {
-		p.stESC = false
 	}
 	n, st := frame(p.buf, p.scanned)
 	p.work += max(n-p.scanned, 1)
@@ -653,8 +677,8 @@ func (p *Parser) scanDiscard() bool {
 // bytes that can continue it, up to and including its final byte. Any
 // other byte ends it and is input. It reports whether it ended.
 func (p *Parser) scanTail(now time.Time) bool {
-	if p.tail.kind != '[' && p.tail.kind != 'O' {
-		return p.scanStringTail(now)
+	if p.tail.kind == '<' {
+		return p.scanMouseTail(now)
 	}
 	b := p.buf
 	for i, c := range b {
@@ -690,36 +714,32 @@ func (p *Parser) scanTail(now time.Time) bool {
 	return false
 }
 
-// scanStringTail drops the rest of a string dropped at its deadline, up
-// to and including its terminator, while it keeps coming: each byte
-// restarts its window, up to MaxSeq bytes in all. An ESC ends it and is
-// input, unless a \ follows to complete the ST. It reports whether it
-// ended.
-func (p *Parser) scanStringTail(now time.Time) bool {
+// scanMouseTail looks for the rest of an SGR mouse report whose ESC was
+// taken as the Escape key: [ and <, digits and semicolons, then M or m.
+// All of it is dropped. Any other byte ends the wait, and what was held
+// is input. It reports whether the wait ended; until then the bytes are
+// held, up to the tail's deadline.
+func (p *Parser) scanMouseTail(now time.Time) bool {
 	b := p.buf
-	end := func(i int) bool {
-		p.buf, p.tail = b[i:], tail{}
-		return true
-	}
 	for i, c := range b {
-		if p.tail.n++; p.tail.n > p.maxSeq() {
-			return end(i)
-		}
+		var ok bool
 		switch {
-		case c == bel && p.tail.kind == ']', c == can, c == sub:
-			return end(i + 1)
-		case c == esc:
-			if i+1 < len(b) && b[i+1] == '\\' {
-				return end(i + 2)
-			}
-			if i+1 == len(b) {
-				p.stESC = true
-			}
-			return end(i)
+		case i == 0:
+			ok = c == '['
+		case i == 1:
+			ok = c == '<'
+		case c == 'M' || c == 'm':
+			p.logf(now, "input: dropped the rest of a mouse report (%d bytes) after an Escape", i+1)
+			p.buf, p.tail = b[i+1:], tail{}
+			return true
+		default:
+			ok = (c >= '0' && c <= '9' || c == ';') && i < 32
+		}
+		if !ok {
+			p.tail = tail{}
+			return true
 		}
 	}
-	p.tail.until = now.Add(p.seqTimeout())
-	p.buf = p.buf[:0]
 	return false
 }
 

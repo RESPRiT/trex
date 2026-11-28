@@ -128,9 +128,10 @@ func (c *Client) expireInput() {
 	c.armInput()
 }
 
-// handleEvents handles events in order, stopping if one quits.
+// handleEvents handles events in order, stopping if one quits. Of
+// consecutive mouse motion events alike, only the last is handled.
 func (c *Client) handleEvents(evs []uv.Event) {
-	for _, ev := range evs {
+	for _, ev := range coalesceMotion(evs) {
 		if c.quit != nil {
 			return
 		}
@@ -147,6 +148,13 @@ func (c *Client) handleInput(ev uv.Event) {
 	if isKey && k.Code == -1 {
 		c.quit = errDetached
 		return
+	}
+	if me, ok := ev.(uv.MouseEvent); ok && c.opts.Mouse {
+		c.handleMouse(me)
+		return
+	}
+	if _, blur := ev.(uv.BlurEvent); blur && c.opts.Mouse {
+		c.abandonGesture(ev) // focus out ends a gesture (mouseState)
 	}
 	c.clearMessage(ev)
 	// A pending key table takes the next key before the overlay, so the
@@ -169,17 +177,13 @@ func (c *Client) handleInput(ev uv.Event) {
 	}
 }
 
-// maxRequest is the most bytes trex sends in one request carrying a
-// paste. Every Rex server takes messages of at least 64 KiB (the welcome's
-// limits.max_message_bytes, which trex doesn't read yet), and closes the
-// connection on a larger one.
-const maxRequest = 64 << 10
-
 // sendPaste sends text to block as Rex paste events: one, or for a paste
 // too large for one request several, in order (block.event calls run in
-// order on a connection), each request at most maxRequest bytes as sent.
+// order on a connection), each request at most the connection's
+// MaxMessageBytes as sent: the server closes the connection on a larger
+// one (at least 64 KiB on every server; the welcome may say more).
 func (c *Client) sendPaste(block, text string) {
-	budget := maxRequest - pasteOverhead(c.session, block)
+	budget := c.link.MaxMessageBytes() - pasteOverhead(c.session, block)
 	if budget <= 0 {
 		log.Printf("paste of %d bytes not sent: the session and block IDs leave no room for it", len(text))
 		return

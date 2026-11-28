@@ -36,6 +36,9 @@ import (
 type Options struct {
 	Prefix    string // trex's prefix key, like tmux's; "ctrl+b" by default
 	Truecolor bool
+	// Mouse turns on the outer terminal's mouse reporting, like tmux's
+	// mouse option (mouse.go). Without it, trex reads no mouse.
+	Mouse bool
 	// SignalStatus is the exit status for a stop signal, for when trex
 	// can't end in time after one and exits by itself (stopDeadline).
 	// If nil, that exit status is 1.
@@ -221,6 +224,7 @@ type Client struct {
 	chunkCh  chan chunk
 	inputCh  chan uv.Event
 	input    inputState // parses inputCh's raw bytes (input.go)
+	mouse    mouseState // the mouse's gesture, and the status line's last frame (mouse.go)
 }
 
 var errDetached = errors.New("detached")
@@ -263,9 +267,9 @@ type sigOS struct {
 var (
 	makeRaw     = term.MakeRaw
 	restoreTerm = term.Restore
-	newTerminal = func(out *os.File, truecolor bool) terminal {
+	newTerminal = func(out *os.File, truecolor, mouse bool) terminal {
 		r := render.New(out)
-		r.Truecolor = truecolor
+		r.Truecolor, r.Mouse = truecolor, mouse
 		return r
 	}
 	inputOf     = func(in *os.File) io.Reader { return in }
@@ -298,6 +302,7 @@ func newClient(opts Options) (*Client, error) {
 		inputCh:    make(chan uv.Event, 256),
 		attemptCh:  make(chan attempt),
 	}
+	c.input.p.Mouse = opts.Mouse
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.setLink(nil, "")
 	return c, nil
@@ -384,7 +389,7 @@ func attach(l link, clientID, session string, in, out *os.File, opts Options) (e
 	}
 	defer restoreTerm(fd, state)
 
-	t := newTerminal(out, opts.Truecolor)
+	t := newTerminal(out, opts.Truecolor, opts.Mouse)
 	if err := t.Enter(); err != nil {
 		return err
 	}
@@ -421,6 +426,12 @@ func outcome(err error) error {
 // session, for leave to close (a stream's close waits on the server), and
 // the connection is left by leave.
 func (c *Client) cleanup() {
+	// The releases a gesture in progress owes, kept for leave to send
+	// within its bound (mouseState.exiting).
+	c.mouse.exiting = true
+	c.abandonGesture(nil)
+	c.mouse.oracle.close()
+	c.mouse.oracle = nil
 	c.clearOverlay(c.overlay)
 	if c.sessionState != nil {
 		for _, ps := range c.panes {
@@ -449,6 +460,7 @@ func (c *Client) cleanup() {
 // has stopped; leave waits for that within the same leaveTimeout, so a
 // close past it may be cut short by the process exiting.
 func (c *Client) leave() {
+	deadline := time.Now().Add(leaveTimeout)
 	t := time.NewTimer(leaveTimeout)
 	defer t.Stop()
 	streams := closeStreams(c.goodbye)
@@ -468,8 +480,20 @@ func (c *Client) leave() {
 	}
 	l := c.link
 	c.setLink(nil, "")
+	owed := c.mouse.exitCalls // releases a gesture owed (cleanup)
+	c.mouse.exitCalls = nil
 	done := make(chan struct{})
 	go func() {
+		// Each owed release is a Call, answered before the close frame
+		// goes (a server ending the connection may drop a request it
+		// hasn't answered), within the same bound as the rest.
+		ctx, cancel := context.WithDeadline(context.Background(), deadline)
+		for _, p := range owed {
+			if err := l.Call(ctx, "block.event", p, nil); err != nil {
+				log.Printf("mouse: a release owed at exit: %v", err)
+			}
+		}
+		cancel()
 		l.Close()
 		close(done)
 	}()
@@ -734,8 +758,8 @@ func capMessage(msg string) string {
 }
 
 // clearMessage clears a showing message when input that clears it, as in
-// tmux, arrives: a key press or a paste. (A mouse event belongs here too
-// once trex reads the mouse.) The input is then handled as usual.
+// tmux, arrives: a key press or a paste. (A mouse press or the wheel
+// clears it too: see handleMouse.) The input is then handled as usual.
 func (c *Client) clearMessage(ev uv.Event) {
 	switch ev.(type) {
 	case uv.KeyPressEvent, uv.PasteEvent:
@@ -866,6 +890,7 @@ func (c *Client) applyView() {
 	if win != nil {
 		c.lay = layout.Compute(win, layout.Rect{X: 0, Y: 0, W: c.w, H: c.h - 1})
 	}
+	c.mouseLayoutChanged()
 	if !c.online() {
 		return
 	}
@@ -1063,7 +1088,14 @@ func (c *Client) expireUse() {
 //     claims once at a resumed attach view. A command that makes no such
 //     call (copy-mode, refresh-client, opening a prompt, one that fails
 //     here) takes nothing;
-//   - later, a mouse click (#8).
+//   - a mouse press or wheel notch forwarded to a pane's program
+//     (send-keys -M, or an event on a pane that no root binding takes):
+//     use takes the panes shown before it is sent, as for a key; and a
+//     click that focuses a pane (select-pane -t =) or selects a window,
+//     which is a view-changing call of a binding run by a press
+//     (SrcKey, from any table). A click on a pane another client owns
+//     takes it exactly as a typed key does. Mouse motion and releases
+//     never are;
 //
 // A known limit: a key forwarded to the pane goes first to the user's Rex
 // configuration, whose Lua bindings may act on it, such as by switching
@@ -1072,9 +1104,10 @@ func (c *Client) expireUse() {
 // use.
 //
 // Not use: keys a pane mode or an overlay consumes (copy-mode motion,
-// typing in a prompt); commands run from a pane mode's key table, or
-// from a prompt such a key opened (SrcModeKey); and the config
-// (SrcConfig). Without a connection use does nothing: the input is
+// typing in a prompt); commands run from a pane mode's key table by a
+// key, or from a prompt such a key opened (SrcModeKey); mouse motion and
+// releases, and the bindings they run (SrcModeKey); a click on a pane in
+// copy mode that is already focused; and the config (SrcConfig). Without a connection use does nothing: the input is
 // dropped, and a reconnect claims as it does.
 //
 // use also gives blocks whose streams failed another try (retryFailed).
@@ -1280,6 +1313,7 @@ func (c *Client) handleChunk(ch chunk) {
 		log.Printf("feed %s: %v", ch.block, err)
 		ps.err = err
 	}
+	delete(c.mouse.stale, ch.block) // its mirror has news (mouseFresh)
 	c.dirty = true
 }
 

@@ -43,9 +43,55 @@ apply). trex's own commands follow tmux's defaults, after the prefix
 | `[` / `PgUp` | copy mode / copy mode, scrolled up a page |
 | prefix twice | send the prefix key itself |
 
+The mouse is on, as with tmux's `mouse` option (on by default in tmux
+3.8); `-mouse=false` leaves it to your terminal. A click on a pane, with
+the left, right or middle button, focuses it, a click on a border
+focuses the pane on its left or above it, a click on a window's name in the status line switches to it, and
+the wheel over a window's name goes to the previous or next window.
+While a prompt is open, the mouse does nothing.
+
+A program receives mouse events only while it has mouse reporting on
+(vim with `mouse=a`, htop, less with `--mouse`): then it gets its
+clicks, drags and wheel, through Rex in its own encoding, and a click on
+another pane focuses it and is passed on too, as in tmux. A program
+with mouse reporting off gets nothing, the wheel included (the wheel
+over such a pane does nothing yet; scrolling back with it comes with
+copy mode on the wheel). trex doesn't even send such a click on,
+because Rex would take a left click there for a selection of its own
+and keep the left button from that terminal from then on. trex judges
+by the newest output it has from the pane, so one case remains: a click
+that lands in the instant a program turns mouse reporting off
+(typically as it exits), before that output reaches trex, can still
+disable the left button in that pane. That is the Rex server's doing,
+and closing the pane is the only cure. A gesture
+belongs to the pane where its first button went down, until every
+button is up: a drag that leaves the pane, a button let go outside it
+or a second button pressed elsewhere still reaches that program, at the
+pane's edge (tmux drops those, and the program never hears the button
+go up). If the terminal loses focus mid-gesture, or a button's release
+never arrived, the program is sent the releases it is owed, and so it
+is when trex ends with a button held. With shift,
+the left button reaches a program without the shift, because Rex keeps
+shift+left for a selection of its own. Programs get no hover events
+(motion with no button held): trex doesn't ask the terminal for them.
+In copy mode a click only focuses the pane; the wheel and mouse
+selection are still to come.
+
+While trex runs, your terminal's own text selection needs a modifier
+held, usually Shift, or Option in some macOS terminals. With the mouse
+on and without the kitty keyboard protocol, alt+[ is delivered after
+200 ms rather than 20 ms, because it is also how a mouse report begins,
+and alt+[ followed by another key within that time is read as one
+sequence; and for 200 ms after an Escape, a `[` typed is held until the
+next key, in case it is the rest of a mouse report. If trex ends without
+restoring the terminal (killed with SIGKILL, or a stop signal it
+couldn't act on in 2 seconds because the terminal stopped reading), the
+terminal keeps reporting the mouse until you run `reset`.
+
 As in tmux, a message (an error, say) takes the whole status line until a
 key is pressed or three seconds pass. The key that dismisses it still does
-its normal job, and a paste dismisses it too. tmux's default is 0.75
+its normal job, and a paste dismisses it too, and so does a click or the
+wheel; but a click on the message itself only dismisses it. tmux's default is 0.75
 seconds; trex shows a message for 3. A message covers a prompt on the
 status line until it is dismissed. Messages are also written to the log
 (`TREX_LOG`). On a narrow terminal the indicators at the right (the pending
@@ -60,8 +106,9 @@ until it ends or pauses: if it stalls for half a second, what has arrived
 is sent and the rest follows, so it arrives in pieces (each ending on a
 character boundary). If the terminal's
 end-of-paste marker is lost, typing is treated as pasted text until you
-pause for 5 seconds. A paste of more than about 64 KiB is sent as
-consecutive pastes. Invalid UTF-8 in a paste becomes `�`. A paste into a
+pause for 5 seconds. A paste larger than the server takes in one
+message (64 KiB, or more if the server says so) is sent as consecutive
+pastes. Invalid UTF-8 in a paste becomes `�`. A paste into a
 prompt is typed up to its first line break or other control character
 (a run of tabs becomes one space), and one is ignored in copy mode and by
 a prompt that takes a single key.
@@ -69,7 +116,7 @@ a prompt that takes a single key.
 Terminals that speak the kitty keyboard protocol report every key,
 Escape included, as an unambiguous sequence. Without it, which includes
 running trex inside tmux, a bare Escape, alt+[ and alt+O take effect 20
-ms late, because trex waits to tell them from the start of a key's escape
+ms late (alt+[ 200 ms with the mouse on: see above), because trex waits to tell them from the start of a key's escape
 sequence; inside tmux, tmux's own wait adds to that (about 30 ms in all
 with tmux's default). Escape followed by another key within that window
 is read as alt and that key, and two Escapes as alt+Escape (which cancels
@@ -77,8 +124,10 @@ a prompt and clears a copy-mode selection, as Escape does). Once a
 sequence has begun, trex waits up to 200 ms for the rest of it; a
 sequence still incomplete then is discarded, and for a further 200 ms
 the characters that could continue it (digits and punctuation, then one
-letter, or for a terminal reply everything up to its end) are discarded
-too. Discarded input is logged only when `TREX_LOG` is set.
+letter) are discarded too. The rest of a terminal reply (a string such
+as an OSC) is discarded up to its end however long it takes, unless
+input stops for 5 seconds, and so is a reply longer than 4 KiB.
+Discarded input is logged only when `TREX_LOG` is set.
 
 Copy mode freezes the focused pane and lets you scroll back through its
 history with tmux's default `copy-mode-vi` keys: `h` `j` `k` `l` and the
@@ -162,7 +211,7 @@ cancelled when the pane is no longer shown.
 
 Not there yet, and silently ignored when pressed: counts (`5k`), `f` `F` `t`
 `T` `;` `,`, `:` (goto line), marks, `%`, `*` and `#`, incremental search,
-paste buffers (`prefix ]`), and the mouse (nor is `send-keys -F`, nor are
+paste buffers (`prefix ]`), the wheel and mouse selection (nor is `send-keys -F`, nor are
 the `select-word` and `stop-selection` commands). Known differences from
 tmux: inside a full-screen program (the alternate screen) there is no shell
 history to scroll into; tabs are stored as spaces, so column positions and
@@ -180,7 +229,9 @@ left and entered again.
 
 Panes follow the client used last, like tmux's `window-size latest`:
 trex takes the panes it shows, so they take its size, when it attaches
-and when you use it: typing or pasting into a pane, or running a trex
+and when you use it: typing or pasting into a pane, clicking or
+turning the wheel over one (when that focuses it or reaches its
+program), or running a trex
 command that changes what is shown (from a key binding or the command
 prompt), once the server has done it, so `prefix n` takes the window it
 switches to. Commands that change nothing on the server, such as
@@ -250,6 +301,7 @@ make linux-amd64   # dist/trex-linux-amd64, cross-compiled with zig cc
 
 ## Not yet
 
-Floating layers, mouse, connecting to a
+Floating layers, scrolling and copying with the mouse, resizing panes
+by dragging a border, connecting to a
 remote server directly (over Tailscale), images, Lua prompts
 (`rex.ui.pick`), and a session picker.

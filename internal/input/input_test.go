@@ -109,8 +109,8 @@ func init() {
 // allowed is the longest gap after prefix that keeps a sequence whole:
 // under EscTimeout while only ESC bytes and one more wait, under
 // SeqTimeout once a body has begun.
-func allowed(prefix string) time.Duration {
-	p := &Parser{}
+func allowed(prefix string, mouse bool) time.Duration {
+	p := &Parser{Mouse: mouse}
 	p.Feed([]byte(prefix), t0)
 	if p.waiting() && !p.pasting && !p.body() {
 		return EscTimeout - time.Millisecond
@@ -119,9 +119,11 @@ func allowed(prefix string) time.Duration {
 }
 
 func TestCorpusWhole(t *testing.T) {
-	for _, c := range corpus {
-		if got := show(run(&Parser{}, piece{0, c.s})); got != show(c.want) {
-			t.Errorf("%s: got %s, want %s", c.name, got, show(c.want))
+	for _, mouse := range []bool{false, true} {
+		for _, c := range corpus {
+			if got := show(run(&Parser{Mouse: mouse}, piece{0, c.s})); got != show(c.want) {
+				t.Errorf("mouse %v, %s: got %s, want %s", mouse, c.name, got, show(c.want))
+			}
 		}
 	}
 }
@@ -129,19 +131,22 @@ func TestCorpusWhole(t *testing.T) {
 // Split anywhere, with no gap or a gap shorter than the deadline in
 // force at the split (EscTimeout after ESC bytes and one more,
 // SeqTimeout inside a body), every sequence decodes as it does whole; so
-// does it split twice.
+// does it split twice. The same with Parser.Mouse, whose deadlines are
+// never shorter.
 func TestCorpusSplits(t *testing.T) {
-	for _, c := range corpus {
-		want := show(c.want)
-		for i := 1; i < len(c.s); i++ {
-			for _, gap := range []time.Duration{0, allowed(c.s[:i])} {
-				if got := show(run(&Parser{}, piece{0, c.s[:i]}, piece{gap, c.s[i:]})); got != want {
-					t.Errorf("%s split at %d, gap %v: got %s, want %s", c.name, i, gap, got, want)
-				}
-				for j := i + 1; j < len(c.s); j++ {
-					g := min(gap, allowed(c.s[:j])) / 2
-					if got := show(run(&Parser{}, piece{0, c.s[:i]}, piece{g, c.s[i:j]}, piece{g, c.s[j:]})); got != want {
-						t.Errorf("%s split at %d and %d, gaps %v: got %s, want %s", c.name, i, j, g, got, want)
+	for _, mouse := range []bool{false, true} {
+		for _, c := range corpus {
+			want := show(c.want)
+			for i := 1; i < len(c.s); i++ {
+				for _, gap := range []time.Duration{0, allowed(c.s[:i], mouse)} {
+					if got := show(run(&Parser{Mouse: mouse}, piece{0, c.s[:i]}, piece{gap, c.s[i:]})); got != want {
+						t.Errorf("mouse %v, %s split at %d, gap %v: got %s, want %s", mouse, c.name, i, gap, got, want)
+					}
+					for j := i + 1; j < len(c.s); j++ {
+						g := min(gap, allowed(c.s[:j], mouse)) / 2
+						if got := show(run(&Parser{Mouse: mouse}, piece{0, c.s[:i]}, piece{g, c.s[i:j]}, piece{g, c.s[j:]})); got != want {
+							t.Errorf("mouse %v, %s split at %d and %d, gaps %v: got %s, want %s", mouse, c.name, i, j, g, got, want)
+						}
 					}
 				}
 			}
@@ -158,18 +163,26 @@ func TestCorpusBytewiseInContext(t *testing.T) {
 		for i := range len(s) {
 			pieces = append(pieces, piece{time.Millisecond, s[i : i+1]})
 		}
-		if got := show(run(&Parser{}, pieces...)); got != want {
-			t.Errorf("%s bytewise: got %s, want %s", c.name, got, want)
+		for _, mouse := range []bool{false, true} {
+			if got := show(run(&Parser{Mouse: mouse}, pieces...)); got != want {
+				t.Errorf("mouse %v, %s bytewise: got %s, want %s", mouse, c.name, got, want)
+			}
 		}
 	}
 }
 
 // An SGR mouse report split anywhere gives one mouse event and no key.
 func TestMouseSplitIsOneEvent(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mouse=%v", mouse), func(t *testing.T) { testMouseSplitIsOneEvent(t, mouse) })
+	}
+}
+
+func testMouseSplitIsOneEvent(t *testing.T, mouse bool) {
 	s := "\x1b[<35;120;48M"
 	for i := 1; i < len(s); i++ {
-		for _, gap := range []time.Duration{0, EscTimeout / 2} {
-			evs := run(&Parser{}, piece{0, s[:i]}, piece{gap, s[i:]})
+		for _, gap := range []time.Duration{0, EscTimeout / 2, allowed(s[:i], mouse)} {
+			evs := run(&Parser{Mouse: mouse}, piece{0, s[:i]}, piece{gap, s[i:]})
 			if len(evs) != 1 {
 				t.Fatalf("split at %d: %s", i, show(evs))
 			}
@@ -193,48 +206,66 @@ func TestGapPastTimeout(t *testing.T) {
 		gap  time.Duration
 		b    string
 		want []uv.Event
+		// With Parser.Mouse, if it differs: ESC [ waits SeqTimeout.
+		mouse []uv.Event
 	}{
-		{"\x1b", EscTimeout, "x", []uv.Event{esc, text("x")}},
-		{"\x1b", EscTimeout - time.Millisecond, "x", []uv.Event{key('x', uv.ModAlt)}},
-		{"\x1b", SeqTimeout, "[A", []uv.Event{esc, text("["), key('a', uv.ModShift)}},
-		{"\x1b[", EscTimeout, "A", []uv.Event{key('[', uv.ModAlt), key('a', uv.ModShift)}},
-		{"\x1b[", EscTimeout, "1;2A", []uv.Event{key('[', uv.ModAlt), text("1"), text(";"), text("2"), key('a', uv.ModShift)}},
-		{"\x1bO", EscTimeout, "A", []uv.Event{key('o', uv.ModAlt|uv.ModShift), key('a', uv.ModShift)}},
-		{"\x1b]", EscTimeout, "x", []uv.Event{key(']', uv.ModAlt), text("x")}},
-		{"\x1b\x1b", EscTimeout, "x", []uv.Event{key(uv.KeyEscape, uv.ModAlt), text("x")}},
-		{"\x1b\x1b\x1b", EscTimeout, "x", []uv.Event{esc, esc, esc, text("x")}},
-		{"\x1b\x1b[", EscTimeout, "A", []uv.Event{key('[', uv.ModAlt), key('a', uv.ModShift)}},
+		{"\x1b", EscTimeout, "x", []uv.Event{esc, text("x")}, nil},
+		{"\x1b", EscTimeout - time.Millisecond, "x", []uv.Event{key('x', uv.ModAlt)}, nil},
+		{"\x1b", SeqTimeout, "[A", []uv.Event{esc, text("["), key('a', uv.ModShift)}, nil},
+		{"\x1b[", EscTimeout, "A", []uv.Event{key('[', uv.ModAlt), key('a', uv.ModShift)}, []uv.Event{key(uv.KeyUp, 0)}},
+		{"\x1b[", EscTimeout, "1;2A", []uv.Event{key('[', uv.ModAlt), text("1"), text(";"), text("2"), key('a', uv.ModShift)}, []uv.Event{key(uv.KeyUp, uv.ModShift)}},
+		{"\x1b[", SeqTimeout, "A", []uv.Event{key('[', uv.ModAlt), key('a', uv.ModShift)}, nil},
+		{"\x1bO", EscTimeout, "A", []uv.Event{key('o', uv.ModAlt|uv.ModShift), key('a', uv.ModShift)}, nil},
+		{"\x1b]", EscTimeout, "x", []uv.Event{key(']', uv.ModAlt), text("x")}, nil},
+		{"\x1b\x1b", EscTimeout, "x", []uv.Event{key(uv.KeyEscape, uv.ModAlt), text("x")}, nil},
+		{"\x1b\x1b\x1b", EscTimeout, "x", []uv.Event{esc, esc, esc, text("x")}, nil},
+		{"\x1b\x1b[", EscTimeout, "A", []uv.Event{key('[', uv.ModAlt), key('a', uv.ModShift)}, []uv.Event{key(uv.KeyUp, uv.ModAlt)}},
 		// A body waits SeqTimeout, from its first byte.
-		{"\x1b[1", SeqTimeout - time.Millisecond, ";2A", []uv.Event{key(uv.KeyUp, uv.ModShift)}},
-		{"\x1b[1;", SeqTimeout, "2A", nil},
-		{"\x1b[<0;1", SeqTimeout, "2;3M", nil},
-		{"\x1bO5", SeqTimeout, "A", nil},
-		{"\x1b[1;", SeqTimeout, "\rq", []uv.Event{key(uv.KeyEnter, 0), text("q")}},
-		{"\x1b[1;", 2 * SeqTimeout, "2A", []uv.Event{text("2"), key('a', uv.ModShift)}},
-		{"\xc3", SeqTimeout, "\xa9", nil},
+		{"\x1b[1", SeqTimeout - time.Millisecond, ";2A", []uv.Event{key(uv.KeyUp, uv.ModShift)}, nil},
+		{"\x1b[1;", SeqTimeout, "2A", nil, nil},
+		{"\x1b[<0;1", SeqTimeout, "2;3M", nil, nil},
+		{"\x1bO5", SeqTimeout, "A", nil, nil},
+		{"\x1b[1;", SeqTimeout, "\rq", []uv.Event{key(uv.KeyEnter, 0), text("q")}, nil},
+		{"\x1b[1;", 2 * SeqTimeout, "2A", []uv.Event{text("2"), key('a', uv.ModShift)}, nil},
+		{"\xc3", SeqTimeout, "\xa9", nil, nil},
 		// Nothing of an unterminated string is typed: its rest is
-		// discarded up to its terminator for SeqTimeout more.
-		{"\x1bP>|kit", SeqTimeout, "ty\x1b\\", nil},
-		{"\x1b]2;ab", SeqTimeout, "c", nil},
-		{"\x1b]2;ab", SeqTimeout, "c\ad", []uv.Event{text("d")}},
-		{"\x1b]2;ab\x1b", SeqTimeout, "\\x", []uv.Event{text("x")}},
-		{"\x1b]2;ab\x1b", SeqTimeout, "[A", []uv.Event{key(uv.KeyUp, 0)}},
-		{"\x1b]2;ab", 2 * SeqTimeout, "c", []uv.Event{text("c")}},
+		// discarded up to its terminator, through pauses, until the
+		// input stops for PasteLost.
+		{"\x1bP>|kit", SeqTimeout, "ty\x1b\\", nil, nil},
+		{"\x1b]2;ab", SeqTimeout, "c", nil, nil},
+		{"\x1b]2;ab", SeqTimeout, "c\ad", []uv.Event{text("d")}, nil},
+		{"\x1b]2;ab\x1b", SeqTimeout, "\\x", []uv.Event{text("x")}, nil},
+		{"\x1b]2;ab\x1b", SeqTimeout, "[A", []uv.Event{key(uv.KeyUp, 0)}, nil},
+		{"\x1b]2;ab", 2 * SeqTimeout, "c", nil, nil},
+		{"\x1b]2;ab", PasteLost - time.Millisecond, "c\x1b\\d", []uv.Event{text("d")}, nil},
+		{"\x1b]2;ab", PasteLost, "c", []uv.Event{text("c")}, nil},
 	} {
-		got := run(&Parser{}, piece{0, c.a}, piece{c.gap, c.b})
-		if show(got) != show(fix(c.want)) {
-			t.Errorf("%q | %v | %q: got %s, want %s", c.a, c.gap, c.b, show(got), show(fix(c.want)))
+		for _, mouse := range []bool{false, true} {
+			want := c.want
+			if mouse && c.mouse != nil {
+				want = c.mouse
+			}
+			got := run(&Parser{Mouse: mouse}, piece{0, c.a}, piece{c.gap, c.b})
+			if show(got) != show(fix(want)) {
+				t.Errorf("mouse %v, %q | %v | %q: got %s, want %s", mouse, c.a, c.gap, c.b, show(got), show(fix(want)))
+			}
 		}
 	}
 }
 
 // A held Escape repeating every 33 ms is an Escape each time.
 func TestEscapeRepeat(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mouse=%v", mouse), func(t *testing.T) { testEscapeRepeat(t, mouse) })
+	}
+}
+
+func testEscapeRepeat(t *testing.T, mouse bool) {
 	pieces := []piece{{0, "\x1b"}}
 	for range 9 {
 		pieces = append(pieces, piece{33 * time.Millisecond, "\x1b"})
 	}
-	got := run(&Parser{}, pieces...)
+	got := run(&Parser{Mouse: mouse}, pieces...)
 	if len(got) != 10 {
 		t.Fatalf("%d events: %s", len(got), show(got))
 	}
@@ -295,12 +326,18 @@ func TestFeedStamps(t *testing.T) {
 
 // A string streaming steadily, a byte every 150 ms, isn't cut off.
 func TestStringStreams(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mouse=%v", mouse), func(t *testing.T) { testStringStreams(t, mouse) })
+	}
+}
+
+func testStringStreams(t *testing.T, mouse bool) {
 	s := "\x1b]11;rgb:0000/0000/0000\x1b\\"
 	pieces := []piece{{0, s[:3]}} // the introducer and a byte, at once
 	for i := 3; i < len(s); i++ {
 		pieces = append(pieces, piece{150 * time.Millisecond, s[i : i+1]})
 	}
-	if got := run(&Parser{}, pieces...); show(got) != show([]uv.Event{decoded(s)}) {
+	if got := run(&Parser{Mouse: mouse}, pieces...); show(got) != show([]uv.Event{decoded(s)}) {
 		t.Errorf("got %s", show(got))
 	}
 }
@@ -379,6 +416,12 @@ func TestInvalidUTF8Dropped(t *testing.T) {
 }
 
 func TestStrings(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mouse=%v", mouse), func(t *testing.T) { testStrings(t, mouse) })
+	}
+}
+
+func testStrings(t *testing.T, mouse bool) {
 	for _, c := range []struct {
 		s    string
 		want []uv.Event
@@ -400,7 +443,7 @@ func TestStrings(t *testing.T) {
 		{"\x1b[2$x", []uv.Event{key(uv.KeyInsert, uv.ModShift), text("x")}},
 		{"\x1b[3$\x1b[5^", []uv.Event{key(uv.KeyDelete, uv.ModShift), key(uv.KeyPgUp, uv.ModCtrl)}},
 	} {
-		if got := run(&Parser{}, piece{0, c.s}); show(got) != show(c.want) {
+		if got := run(&Parser{Mouse: mouse}, piece{0, c.s}); show(got) != show(c.want) {
 			t.Errorf("%q: got %s, want %s", c.s, show(got), show(c.want))
 		}
 	}
@@ -413,13 +456,19 @@ func decoded(s string) uv.Event {
 }
 
 func TestMaxSeq(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mouse=%v", mouse), func(t *testing.T) { testMaxSeq(t, mouse) })
+	}
+}
+
+func testMaxSeq(t *testing.T, mouse bool) {
 	long := "\x1b]2;" + strings.Repeat("x", 100) + "\x1b\\"
 	for _, pieces := range [][]piece{
 		{{0, long + "a"}},
 		{{0, long[:30]}, {time.Millisecond, long[30:70]}, {time.Millisecond, long[70:] + "a"}},
 		{{0, long[:len(long)-1]}, {time.Millisecond, long[len(long)-1:] + "a"}},
 	} {
-		p := &Parser{MaxSeq: 16}
+		p := &Parser{Mouse: mouse, MaxSeq: 16}
 		if got := run(p, pieces...); show(got) != show([]uv.Event{text("a")}) {
 			t.Errorf("got %s", show(got))
 		}
@@ -427,8 +476,9 @@ func TestMaxSeq(t *testing.T) {
 			t.Errorf("buffered %d", len(p.buf))
 		}
 	}
-	// Discarding never holds more than MaxSeq, and ends when the bytes stop.
-	p := &Parser{MaxSeq: 16}
+	// Discarding never holds more than MaxSeq, and a string's ends only
+	// when the bytes stop for PasteLost.
+	p := &Parser{Mouse: mouse, MaxSeq: 16}
 	now := t0
 	p.Feed([]byte("\x1b]2;"), now)
 	for range 1000 {
@@ -438,31 +488,41 @@ func TestMaxSeq(t *testing.T) {
 			t.Fatalf("buffered %d", len(p.buf))
 		}
 	}
-	p.Expire(now.Add(SeqTimeout))
-	if got := p.Feed([]byte("z"), now.Add(time.Second)); show(got) != show([]uv.Event{text("z")}) {
+	if got := p.Feed([]byte("z"), now.Add(time.Second)); len(got) != 0 {
+		t.Errorf("after a pause in a discarded string: %s", show(got))
+	}
+	now = now.Add(time.Second)
+	p.Expire(now.Add(PasteLost))
+	if got := p.Feed([]byte("z"), now.Add(PasteLost+time.Millisecond)); show(got) != show([]uv.Event{text("z")}) {
 		t.Errorf("after discarding: %s", show(got))
 	}
 	// A long CSI is discarded to its final byte.
-	if got := run(&Parser{MaxSeq: 8}, piece{0, "\x1b[" + strings.Repeat("1;", 20)}, piece{0, "2Ab"}); show(got) != show([]uv.Event{text("b")}) {
+	if got := run(&Parser{Mouse: mouse, MaxSeq: 8}, piece{0, "\x1b[" + strings.Repeat("1;", 20)}, piece{0, "2Ab"}); show(got) != show([]uv.Event{text("b")}) {
 		t.Errorf("long CSI: %s", show(got))
 	}
 }
 
 func TestPaste(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mouse=%v", mouse), func(t *testing.T) { testPaste(t, mouse) })
+	}
+}
+
+func testPaste(t *testing.T, mouse bool) {
 	// Markers split anywhere, keys around.
 	s := "a\x1b[200~x\x1b[A\ry\x1b[201~b"
 	want := show([]uv.Event{text("a"), uv.PasteEvent{Content: "x\x1b[A\ry"}, PasteEnd{}, text("b")})
 	for i := 1; i < len(s); i++ {
-		if got := show(run(&Parser{}, piece{0, s[:i]}, piece{allowed(s[:i]), s[i:]})); got != want {
+		if got := show(run(&Parser{Mouse: mouse}, piece{0, s[:i]}, piece{allowed(s[:i], mouse), s[i:]})); got != want {
 			t.Errorf("split at %d: %s", i, got)
 		}
 	}
 	// An empty paste is just its end; a stray end marker gives nothing.
-	if got := run(&Parser{}, piece{0, "\x1b[200~\x1b[201~\x1b[201~"}); show(got) != show([]uv.Event{PasteEnd{}}) {
+	if got := run(&Parser{Mouse: mouse}, piece{0, "\x1b[200~\x1b[201~\x1b[201~"}); show(got) != show([]uv.Event{PasteEnd{}}) {
 		t.Errorf("empty paste: %s", show(got))
 	}
 	// A paste with a start marker in it keeps it as text.
-	if got := run(&Parser{}, piece{0, "\x1b[200~\x1b[200~z\x1b[201~"}); show(got) != show([]uv.Event{uv.PasteEvent{Content: "\x1b[200~z"}, PasteEnd{}}) {
+	if got := run(&Parser{Mouse: mouse}, piece{0, "\x1b[200~\x1b[200~z\x1b[201~"}); show(got) != show([]uv.Event{uv.PasteEvent{Content: "\x1b[200~z"}, PasteEnd{}}) {
 		t.Errorf("nested start: %s", show(got))
 	}
 }
@@ -489,7 +549,13 @@ func pasteText(t *testing.T, evs []uv.Event) (string, int) {
 // A paste that stalls is delivered in pieces, and nothing of it is ever
 // typed: its newlines don't run.
 func TestPasteStalls(t *testing.T) {
-	got := run(&Parser{},
+	for _, mouse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mouse=%v", mouse), func(t *testing.T) { testPasteStalls(t, mouse) })
+	}
+}
+
+func testPasteStalls(t *testing.T, mouse bool) {
+	got := run(&Parser{Mouse: mouse},
 		piece{0, "\x1b[200~echo hell"},
 		piece{PasteIdle + 100*time.Millisecond, "o\rrm -rf scratch\r"},
 		piece{2 * PasteIdle, "ls\r\x1b[201~"},
@@ -508,8 +574,14 @@ func text1(s string) uv.Event { return text(s) }
 // With the end marker lost, typing is pasted text, in pieces, until a
 // pause of PasteLost; then a key is a key.
 func TestPasteLostMarker(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mouse=%v", mouse), func(t *testing.T) { testPasteLostMarker(t, mouse) })
+	}
+}
+
+func testPasteLostMarker(t *testing.T, mouse bool) {
 	var logs []string
-	p := &Parser{Logf: func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }}
+	p := &Parser{Mouse: mouse, Logf: func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }}
 	pieces := []piece{{0, "\x1b[200~abc"}}
 	for _, c := range "typing\r" {
 		pieces = append(pieces, piece{300 * time.Millisecond, string(c)})
@@ -535,14 +607,20 @@ func TestPasteLostMarker(t *testing.T) {
 // An end marker split across a piece's delivery still ends the paste:
 // its first part is held, not delivered.
 func TestPasteEndSplitAcrossFlush(t *testing.T) {
-	got := run(&Parser{},
+	for _, mouse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mouse=%v", mouse), func(t *testing.T) { testPasteEndSplitAcrossFlush(t, mouse) })
+	}
+}
+
+func testPasteEndSplitAcrossFlush(t *testing.T, mouse bool) {
+	got := run(&Parser{Mouse: mouse},
 		piece{0, "\x1b[200~ab\x1b[20"},
 		piece{PasteIdle * 2, "1~c"})
 	if show(got) != show([]uv.Event{uv.PasteEvent{Content: "ab"}, PasteEnd{}, text1("c")}) {
 		t.Errorf("got %s", show(got))
 	}
 	// At the end of the input the held part is pasted text.
-	var p Parser
+	p := Parser{Mouse: mouse}
 	p.Feed([]byte("\x1b[200~e\x1b[2"), t0)
 	if got := p.Close(); show(got) != show([]uv.Event{uv.PasteEvent{Content: "e\x1b[2"}, PasteEnd{}}) {
 		t.Errorf("close: %s", show(got))
@@ -551,7 +629,13 @@ func TestPasteEndSplitAcrossFlush(t *testing.T) {
 
 // A paste that keeps coming is delivered every PasteLimit, and goes on.
 func TestPasteLimit(t *testing.T) {
-	var p Parser
+	for _, mouse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mouse=%v", mouse), func(t *testing.T) { testPasteLimit(t, mouse) })
+	}
+}
+
+func testPasteLimit(t *testing.T, mouse bool) {
+	p := Parser{Mouse: mouse}
 	evs := p.Feed([]byte("\x1b[200~"), t0)
 	now, fed := t0, 0
 	for now.Before(t0.Add(PasteLimit + time.Second)) {
@@ -570,12 +654,18 @@ func TestPasteLimit(t *testing.T) {
 }
 
 func TestMaxPaste(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mouse=%v", mouse), func(t *testing.T) { testMaxPaste(t, mouse) })
+	}
+}
+
+func testMaxPaste(t *testing.T, mouse bool) {
 	// Pieces never exceed MaxPaste, don't cut a character or CR LF, and
 	// add up to the paste.
 	body := strings.Repeat("ab€\r\n😀", 50)
 	for _, max := range []int{5, 6, 7, 8, 9, 10, 64} {
 		for _, chunk := range []int{1, 3, 1000} {
-			p := &Parser{MaxPaste: max}
+			p := &Parser{Mouse: mouse, MaxPaste: max}
 			s := "\x1b[200~" + body + "\x1b[201~"
 			var pieces []piece
 			for i := 0; i < len(s); i += chunk {
@@ -626,15 +716,17 @@ func TestRandomChunking(t *testing.T) {
 
 func checkChunking(t *testing.T, s string, r *rand.Rand) {
 	t.Helper()
-	want := show(run(&Parser{}, piece{0, s}))
 	var pieces []piece
 	for i := 0; i < len(s); {
 		n := 1 + r.IntN(len(s)-i)
 		pieces = append(pieces, piece{0, s[i : i+n]})
 		i += n
 	}
-	if got := show(run(&Parser{}, pieces...)); got != want {
-		t.Errorf("%q in %d pieces:\n got %s\nwant %s", s, len(pieces), got, want)
+	for _, mouse := range []bool{false, true} {
+		want := show(run(&Parser{Mouse: mouse}, piece{0, s}))
+		if got := show(run(&Parser{Mouse: mouse}, pieces...)); got != want {
+			t.Errorf("mouse %v, %q in %d pieces:\n got %s\nwant %s", mouse, s, len(pieces), got, want)
+		}
 	}
 }
 
@@ -654,7 +746,13 @@ func FuzzChunking(f *testing.F) {
 // An ESC that ends a dropped string's tail is ordinary input, waiting
 // with its own deadline: Escape, not alt+ the next key.
 func TestTailEndingESC(t *testing.T) {
-	var p Parser
+	for _, mouse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mouse=%v", mouse), func(t *testing.T) { testTailEndingESC(t, mouse) })
+	}
+}
+
+func testTailEndingESC(t *testing.T, mouse bool) {
+	p := Parser{Mouse: mouse}
 	evs := p.Feed([]byte("\x1b]2;ab"), t0)
 	evs = append(evs, p.Feed([]byte("\x1b"), t0.Add(250*time.Millisecond))...)
 	if d := p.Deadline(); !d.Equal(t0.Add(270 * time.Millisecond)) {
@@ -665,7 +763,7 @@ func TestTailEndingESC(t *testing.T) {
 		t.Errorf("got %s", show(evs))
 	}
 	// A split ST's ESC alone, then its \: nothing typed.
-	p = Parser{}
+	p = Parser{Mouse: mouse}
 	evs = p.Feed([]byte("\x1b]2;ab"), t0)
 	evs = append(evs, p.Feed([]byte("cd\x1b"), t0.Add(250*time.Millisecond))...)
 	if p.Deadline().IsZero() {
@@ -679,26 +777,39 @@ func TestTailEndingESC(t *testing.T) {
 
 // A string's discarded rest is discarded while it keeps coming.
 func TestStringTailRestarts(t *testing.T) {
-	got := run(&Parser{},
+	for _, mouse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mouse=%v", mouse), func(t *testing.T) { testStringTailRestarts(t, mouse) })
+	}
+}
+
+func testStringTailRestarts(t *testing.T, mouse bool) {
+	got := run(&Parser{Mouse: mouse},
 		piece{0, "\x1b]52;c;ab"},
 		piece{250 * time.Millisecond, "cd"},
 		piece{190 * time.Millisecond, "ef\ag"})
 	if show(got) != show([]uv.Event{text("g")}) {
 		t.Errorf("got %s", show(got))
 	}
-	// But no more than MaxSeq bytes of it.
-	got = run(&Parser{MaxSeq: 16},
+	// However long it is: past MaxSeq, still up to its terminator.
+	got = run(&Parser{Mouse: mouse, MaxSeq: 16},
 		piece{0, "\x1b]52;c;ab"},
-		piece{250 * time.Millisecond, strings.Repeat("x", 20)})
-	if n := len(got); n == 0 || n > 20 {
-		t.Errorf("%d events after the tail's bound", n)
+		piece{250 * time.Millisecond, strings.Repeat("x", 20)},
+		piece{time.Second, strings.Repeat("y", 20) + "\x1b\\z"})
+	if show(got) != show([]uv.Event{text("z")}) {
+		t.Errorf("past MaxSeq: %s", show(got))
 	}
 }
 
 // A piece delivered at a pause ends on a character boundary, not after a
 // CR that an LF may follow.
 func TestPastePiecesSafe(t *testing.T) {
-	got := run(&Parser{},
+	for _, mouse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mouse=%v", mouse), func(t *testing.T) { testPastePiecesSafe(t, mouse) })
+	}
+}
+
+func testPastePiecesSafe(t *testing.T, mouse bool) {
+	got := run(&Parser{Mouse: mouse},
 		piece{0, "\x1b[200~caf\xc3"},
 		piece{600 * time.Millisecond, "\xa9 a\r"},
 		piece{600 * time.Millisecond, "\nb\x1b[201~"})
@@ -711,12 +822,18 @@ func TestPastePiecesSafe(t *testing.T) {
 // PasteEnd follows every paste: its end marker, a lost marker, the end
 // of the input.
 func TestPasteEndEvent(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mouse=%v", mouse), func(t *testing.T) { testPasteEndEvent(t, mouse) })
+	}
+}
+
+func testPasteEndEvent(t *testing.T, mouse bool) {
 	for _, pieces := range [][]piece{
 		{{0, "\x1b[200~ab\x1b[201~"}},
 		{{0, "\x1b[200~ab"}, {PasteLost, "x"}},
 		{{0, "\x1b[200~ab"}},
 	} {
-		got := run(&Parser{}, pieces...)
+		got := run(&Parser{Mouse: mouse}, pieces...)
 		if len(got) < 2 || show(got[:2]) != show([]uv.Event{uv.PasteEvent{Content: "ab"}, PasteEnd{}}) {
 			t.Errorf("%v: got %s", pieces, show(got))
 		}
@@ -726,11 +843,44 @@ func TestPasteEndEvent(t *testing.T) {
 // When a lost marker ends a paste, bytes held as the start of the end
 // marker are dropped, and so is the rest of it if it comes.
 func TestLostMarkerHeldStart(t *testing.T) {
-	got := run(&Parser{},
+	for _, mouse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mouse=%v", mouse), func(t *testing.T) { testLostMarkerHeldStart(t, mouse) })
+	}
+}
+
+func testLostMarkerHeldStart(t *testing.T, mouse bool) {
+	got := run(&Parser{Mouse: mouse},
 		piece{0, "\x1b[200~ab\x1b[20"},
 		piece{PasteLost + 100*time.Millisecond, "1~x"})
 	if show(got) != show([]uv.Event{uv.PasteEvent{Content: "ab"}, PasteEnd{}, text("x")}) {
 		t.Errorf("got %s", show(got))
+	}
+}
+
+// The rest of the held end marker is dropped however late it comes, and
+// the first byte that doesn't match it cancels it.
+func TestLostMarkerRestTimeFree(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mouse=%v", mouse), func(t *testing.T) { testLostMarkerRestTimeFree(t, mouse) })
+	}
+}
+
+func testLostMarkerRestTimeFree(t *testing.T, mouse bool) {
+	for _, c := range []struct {
+		gap  time.Duration
+		rest string
+		want []uv.Event
+	}{
+		{PasteLost + 210*time.Millisecond, "1~x", []uv.Event{text("x")}},
+		{PasteLost + time.Minute, "1~x", []uv.Event{text("x")}},
+		{PasteLost + time.Minute, "x1~", []uv.Event{text("x"), text("1"), text("~")}},
+		{PasteLost + time.Minute, "1x", []uv.Event{text("x")}},
+	} {
+		got := run(&Parser{Mouse: mouse}, piece{0, "\x1b[200~ab\x1b[20"}, piece{c.gap, c.rest})
+		want := append([]uv.Event{uv.PasteEvent{Content: "ab"}, PasteEnd{}}, c.want...)
+		if show(got) != show(want) {
+			t.Errorf("%v %q: got %s", c.gap, c.rest, show(got))
+		}
 	}
 }
 
@@ -764,5 +914,49 @@ func TestStampStepBack(t *testing.T) {
 	evs = append(evs, p.Feed([]byte("\x1b[201~"), t0.Add(PasteIdle))...)
 	if show(evs) != show([]uv.Event{uv.PasteEvent{Content: "ab"}, uv.PasteEvent{Content: "c"}, PasteEnd{}}) {
 		t.Errorf("paste: %s", show(evs))
+	}
+}
+
+// With Mouse set, a mouse report split right after its ESC or ESC [ by
+// more than EscTimeout isn't typed: ESC [ waits SeqTimeout, and after a
+// lone ESC taken as the Escape key the rest of a report is dropped.
+func TestMouseSplitAfterIntroducer(t *testing.T) {
+	esc := key(uv.KeyEscape, 0)
+	click := uv.MouseClickEvent{X: 2, Y: 3, Button: uv.MouseLeft}
+	for _, c := range []struct {
+		mouse bool
+		a     string
+		gap   time.Duration
+		b     string
+		want  []uv.Event
+	}{
+		{true, "\x1b[", EscTimeout, "<0;3;4M", []uv.Event{click}},
+		{true, "\x1b[", SeqTimeout - time.Millisecond, "<0;3;4Mx", []uv.Event{click, text("x")}},
+		{true, "\x1b[", SeqTimeout, "x", []uv.Event{key('[', uv.ModAlt), text("x")}},
+		{true, "\x1b\x1b[", EscTimeout, "A", []uv.Event{key(uv.KeyUp, uv.ModAlt)}},
+		{false, "\x1b[", EscTimeout, "<0;3;4M", []uv.Event{key('[', uv.ModAlt), text("<"), text("0"), text(";"), text("3"), text(";"), text("4"), key('m', uv.ModShift)}},
+		// After a lone ESC: the Escape key, then the report's rest dropped.
+		{true, "\x1b", EscTimeout, "[<0;3;4Mx", []uv.Event{esc, text("x")}},
+		{true, "\x1b", SeqTimeout, "[<0;3;4m", []uv.Event{esc}},
+		{true, "\x1b", SeqTimeout + EscTimeout, "[<0;3;4M", []uv.Event{esc, text("["), text("<"), text("0"), text(";"), text("3"), text(";"), text("4"), key('m', uv.ModShift)}},
+		// Anything else after it is typed, held bytes included.
+		{true, "\x1b", EscTimeout, "[x", []uv.Event{esc, text("["), text("x")}},
+		{true, "\x1b", EscTimeout, "x", []uv.Event{esc, text("x")}},
+		{true, "\x1b", EscTimeout, "[<1;2x", []uv.Event{esc, text("["), text("<"), text("1"), text(";"), text("2"), text("x")}},
+	} {
+		got := run(&Parser{Mouse: c.mouse}, piece{0, c.a}, piece{c.gap, c.b})
+		if show(got) != show(fix(c.want)) {
+			t.Errorf("mouse %v %q | %v | %q: got %s, want %s", c.mouse, c.a, c.gap, c.b, show(got), show(fix(c.want)))
+		}
+	}
+	// The held start of a report that never ends is typed at the deadline.
+	got := run(&Parser{Mouse: true}, piece{0, "\x1b"}, piece{EscTimeout, "[<1"}, piece{SeqTimeout, "x"})
+	if want := []uv.Event{esc, text("["), text("<"), text("1"), text("x")}; show(got) != show(want) {
+		t.Errorf("held start: got %s", show(got))
+	}
+	// The report's rest split again is still dropped.
+	got = run(&Parser{Mouse: true}, piece{0, "\x1b"}, piece{EscTimeout, "[<0;3"}, piece{10 * time.Millisecond, ";4M"})
+	if show(got) != show([]uv.Event{esc}) {
+		t.Errorf("split rest: got %s", show(got))
 	}
 }

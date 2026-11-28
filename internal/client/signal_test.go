@@ -677,7 +677,7 @@ func newAttachEnv(t *testing.T, setup ...func(*fakeRex)) *attachEnv {
 	})
 	makeRaw = func(int) (*term.State, error) { e.log.add("raw"); return &term.State{}, nil }
 	restoreTerm = func(int, *term.State) error { e.log.add("restore"); return nil }
-	newTerminal = func(*os.File, bool) terminal { return e.term }
+	newTerminal = func(*os.File, bool, bool) terminal { return e.term }
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { pw.Close() }) // ends the input reader
 	inputOf = func(*os.File) io.Reader { return pr }

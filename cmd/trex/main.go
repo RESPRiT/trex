@@ -39,6 +39,7 @@ func main() {
 	socket := flag.String("S", rex.DefaultSocket(), "Rex server unix socket")
 	prefix := flag.String("prefix", "ctrl+b", "prefix key for trex commands")
 	truecolor := flag.Bool("truecolor", detectTruecolor(), "use 24-bit color")
+	mouse := flag.Bool("mouse", true, "use the mouse, like tmux's mouse option (-mouse=false leaves it to the terminal)")
 	flag.Usage = usage
 	flag.Parse()
 	// Before any server call, so a bad prefix creates no session.
@@ -92,7 +93,7 @@ func main() {
 		if err != nil {
 			fatal(err)
 		}
-		attach(conn, id, *prefix, *truecolor)
+		attach(conn, id, client.Options{Prefix: *prefix, Truecolor: *truecolor, Mouse: *mouse})
 	case "new":
 		payload := map[string]any{
 			"initial_windows": []any{map[string]any{"layout": map[string]any{"block": map[string]any{"flavor": "com.superlogical.terminal.shell"}}}},
@@ -106,7 +107,7 @@ func main() {
 		if err := conn.Call(context.Background(), "session.create", payload, &res); err != nil {
 			fatal(err)
 		}
-		attach(conn, res.SessionID, *prefix, *truecolor)
+		attach(conn, res.SessionID, client.Options{Prefix: *prefix, Truecolor: *truecolor, Mouse: *mouse})
 	default:
 		usage()
 		os.Exit(2)
@@ -136,8 +137,9 @@ func signalStatus(sig os.Signal) int {
 // attach runs the client. Attach closes conn once it has attached, so
 // conn isn't closed again here: a second Close would wait on the first.
 // On an error, trex exits, which closes it.
-func attach(conn *rex.Conn, id, prefix string, truecolor bool) {
-	err := client.Attach(conn, id, os.Stdin, os.Stdout, client.Options{Prefix: prefix, Truecolor: truecolor, SignalStatus: signalStatus})
+func attach(conn *rex.Conn, id string, opts client.Options) {
+	opts.SignalStatus = signalStatus
+	err := client.Attach(conn, id, os.Stdin, os.Stdout, opts)
 	line, toStderr, status := attachResult(err)
 	w := os.Stdout
 	if toStderr {

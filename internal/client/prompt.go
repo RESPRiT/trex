@@ -143,6 +143,10 @@ func (p *Prompt) Event(c *Client, ev uv.Event) bool {
 		}
 	case uv.KeyPressEvent:
 		return !p.key(c, uv.Key(e))
+	case uv.MouseEvent:
+		// While a prompt is open the mouse does nothing (tmux takes a
+		// click on the prompt's own row to move its cursor, which trex
+		// doesn't do yet).
 	}
 	return true
 }

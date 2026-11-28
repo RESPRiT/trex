@@ -108,3 +108,33 @@ func TestClusterRepositions(t *testing.T) {
 		t.Errorf("single runes: %q", got)
 	}
 }
+
+// With Mouse set, Enter turns on mouse reporting (1000, 1002, SGR) and
+// Leave turns it off, 1003 included; without it, neither mentions it.
+func TestEnterLeaveMouse(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		var b bytes.Buffer
+		r := New(&b)
+		r.Mouse = mouse
+		if err := r.Enter(); err != nil {
+			t.Fatal(err)
+		}
+		enter := b.String()
+		b.Reset()
+		if err := r.Leave(); err != nil {
+			t.Fatal(err)
+		}
+		leave := b.String()
+		on := bytes.HasSuffix([]byte(enter), []byte("\x1b[?1000h\x1b[?1002h\x1b[?1006h"))
+		off := bytes.HasPrefix([]byte(leave), []byte(linkClose+"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l"))
+		if !bytes.HasPrefix([]byte(leave), []byte(linkClose)) {
+			t.Errorf("mouse %v: leave %q doesn't close a hyperlink first", mouse, leave)
+		}
+		if on != mouse || off != mouse {
+			t.Errorf("mouse %v: enter %q, leave %q", mouse, enter, leave)
+		}
+		if !mouse && bytes.Contains([]byte(enter+leave), []byte("?1000")) {
+			t.Errorf("mouse off: enter %q, leave %q", enter, leave)
+		}
+	}
+}

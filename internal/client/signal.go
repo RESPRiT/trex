@@ -131,7 +131,11 @@ func (w *stopWatch) run() {
 // expire ends the process for sig, which trex hasn't ended by itself in
 // time, unless unwatch has run. It restores only the terminal's mode (an
 // ioctl, which doesn't wait for output to drain; it writes no escape
-// sequences, so the alternate screen may stay on and the cursor hidden),
+// sequences, so the alternate screen may stay on, the cursor hidden, and
+// mouse reporting on, so that clicks in the shell type mouse reports
+// until something such as reset turns it off; a write could block on
+// the terminal that stopped reading, and land inside a sequence the
+// stuck loop is writing),
 // and it says no goodbye to the server, which keeps the client for its
 // grace period (60 seconds). It holds mu until the process exits, so
 // unwatch can't return meanwhile and Attach's caller can't exit first.

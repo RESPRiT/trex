@@ -357,8 +357,25 @@ func TestDefaultBindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if root := tables.Find("root"); root == nil || len(root.List()) != 0 {
-		t.Errorf("root table = %+v, want empty", root)
+	// The root table has the mouse's bindings, as tmux's has.
+	rootWant := map[string]string{
+		"MouseDown1Pane":   "select-pane -t = ; send-keys -M",
+		"MouseDown2Pane":   "select-pane -t = ; send-keys -M",
+		"MouseDown3Pane":   "select-pane -t = ; send-keys -M",
+		"MouseDown1Border": "select-pane -t =",
+		"MouseDown1Status": "select-window -t =",
+		"WheelUpStatus":    "previous-window",
+		"WheelDownStatus":  "next-window",
+	}
+	root := tables.Find("root")
+	if root == nil || len(root.List()) != len(rootWant) {
+		t.Errorf("root table = %+v, want %v", root, rootWant)
+	} else {
+		for k, cmd := range rootWant {
+			if b := root.Lookup(k); b == nil || b.Cmds.String() != cmd {
+				t.Errorf("root %s: %+v, want %s", k, b, cmd)
+			}
+		}
 	}
 	want := map[string]string{
 		"d": "detach-client", "c": "new-window", "n": "next-window", "p": "previous-window",

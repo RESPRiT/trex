@@ -250,7 +250,10 @@ func TestCopyModeFlags(t *testing.T) {
 func TestSendKeys(t *testing.T) {
 	c, _ := copyClient(t)
 	for line, want := range map[string]string{
-		"send-keys a":                               "send-keys: only -X is supported",
+		"send-keys a":                               "send-keys: only -X and -M are supported",
+		"send-keys -M":                              "send-keys: no mouse target",
+		"select-pane -t =":                          "select-pane: no mouse target",
+		"select-window -t {mouse}":                  "select-window: no mouse target",
 		"send-keys -X cursor-up":                    "send-keys: not in a mode",
 		"send-keys -X":                              "send-keys: no command given",
 		"send-keys -X -N 0 cursor-up":               "send-keys: repeat count too small",
@@ -661,6 +664,11 @@ func TestCopyModeBindings(t *testing.T) {
 		if got := vi.Lookup(k); got == nil || got.Cmds.String() != cmd {
 			t.Errorf("%s: bound to %+v", k, got)
 		}
+	}
+	// A click selects the pane, and nothing else (#9 adds the rest).
+	keysSeen["MouseDown1Pane"] = true
+	if got := vi.Lookup("MouseDown1Pane"); got == nil || got.Cmds.String() != "select-pane" {
+		t.Errorf("MouseDown1Pane: bound to %+v", got)
 	}
 	if n := len(vi.List()); n != len(keysSeen) {
 		t.Errorf("%d bindings, %d distinct keys", n, len(keysSeen))

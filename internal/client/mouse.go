@@ -1,0 +1,952 @@
+package client
+
+import (
+	"log"
+	"strings"
+	"time"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"go.mitchellh.com/libghostty"
+
+	"github.com/RESPRiT/trex/internal/command"
+	"github.com/RESPRiT/trex/internal/keys"
+	"github.com/RESPRiT/trex/internal/layout"
+	"github.com/RESPRiT/trex/internal/status"
+)
+
+// The mouse, with Options.Mouse, works as tmux's does with its mouse
+// option on. Each event gets a name in tmux's spelling from its kind,
+// button and place (keys.MouseName: MouseDown1Pane, MouseDrag1Border,
+// WheelUpStatus…) and goes through the key tables like a key: a pending
+// table, then the mode table of the pane it belongs to, then root. A
+// binding runs with the event in its Ctx, so -t = names the pane or
+// window it was on, and send-keys -M passes it to the pane's program.
+// An event on a pane that no root binding takes is passed on the same
+// way, as tmux passes unbound mouse keys to the pane. The rest of a
+// gesture, once its first press has been handled, goes to that press's
+// pane (see mouseState).
+//
+// trex decides what reaches a program, by asking the pane's mirror
+// whether its terminal would report the event (wouldReport), and sends
+// nothing the program hasn't asked for. The
+// server can't be left to drop it: a left press sent to a terminal with
+// no mouse mode on starts the server's own selection, and from then on
+// it swallows every left press, release and drag sent to that terminal,
+// even once a program there turns mouse reporting on (click a shell's
+// pane, then start vim with mouse=a, and vim's left button is dead). A
+// plain, alt or ctrl press does it, and so does a drag; a lone release,
+// lone motion, the right and middle buttons and the wheel don't. A
+// shift+left press does it even with a mouse mode on (see mousePayload).
+// The mirror can only be as new as the output trex has read: a click in
+// the moment a program turns reporting off (as it exits, say), before
+// that output reaches trex, is still sent, and can still poison the pane
+// (see applyQueuedOutput and mouseFresh for what trex does about it).
+//
+// The outer terminal reports presses, releases, the wheel and motion
+// with a button held (render.Renderer.Mouse), never motion without one:
+// tmux turns that on (1003) while a pane's program asks for it, which
+// would go here, written from the panes' mirrors after their output; so
+// a program that asks for every motion gets no hover events through trex.
+
+// hitKind is what is under the pointer.
+type hitKind int
+
+const (
+	hitNone   hitKind = iota
+	hitPane           // a pane
+	hitBorder         // a border between panes
+	hitStatus         // the status line
+)
+
+// hit is where the pointer is, as the last frame showed it.
+type hit struct {
+	Kind hitKind
+	// Block is the pane's block, or for a border the pane it borders:
+	// the one on its left or above it, as tmux has it.
+	Block string
+	// Window is the position of the window whose name is under the
+	// pointer on the status line, or -1.
+	Window int
+}
+
+// hit returns what is under the cell (x, y) of the outer terminal: the
+// panes and borders of the layout shown, and the status line as the last
+// frame drew it (mouseState.spans).
+func (c *Client) hit(x, y int) hit {
+	if x < 0 || x >= c.w || y < 0 || y >= c.h {
+		return hit{Window: -1}
+	}
+	if y == c.h-1 {
+		h := hit{Kind: hitStatus, Window: -1}
+		for i, s := range c.mouse.spans {
+			if x >= s.Start && x < s.End {
+				h.Window = i
+				break
+			}
+		}
+		return h
+	}
+	if c.lay == nil {
+		return hit{Window: -1}
+	}
+	for _, lp := range c.lay.Panes {
+		if lp.Rect.Contains(x, y) {
+			return hit{Kind: hitPane, Block: lp.BlockID, Window: -1}
+		}
+	}
+	if c.lay.IsBorder(x, y) {
+		return hit{Kind: hitBorder, Block: borderPane(c.lay, x, y), Window: -1}
+	}
+	return hit{Window: -1}
+}
+
+// borderPane returns the pane a border cell belongs to: the pane whose
+// right edge it is on, else the one whose bottom edge it is on (corners
+// included), else any pane it touches.
+func borderPane(l *layout.Result, x, y int) string {
+	for _, lp := range l.Panes {
+		r := lp.Rect
+		if x == r.X+r.W && y >= r.Y && y < r.Y+r.H {
+			return lp.BlockID
+		}
+	}
+	for _, lp := range l.Panes {
+		r := lp.Rect
+		if y == r.Y+r.H && x >= r.X && x <= r.X+r.W {
+			return lp.BlockID
+		}
+	}
+	for _, lp := range l.Panes {
+		if layout.Adjacent(lp.Rect, x, y) {
+			return lp.BlockID
+		}
+	}
+	return ""
+}
+
+// paneRect returns where block is shown, if it is.
+func (c *Client) paneRect(block string) (layout.Rect, bool) {
+	if c.lay != nil {
+		for _, lp := range c.lay.Panes {
+			if lp.BlockID == block {
+				return lp.Rect, true
+			}
+		}
+	}
+	return layout.Rect{}, false
+}
+
+// mouseState is the gesture in progress, and what the last frame showed
+// on the status line.
+//
+// A gesture is the time from a press with no button held until every
+// button is released. These are its rules:
+//
+//   - It belongs to the pane that got its first press, its owner ("" if
+//     that press wasn't on a pane: then nothing of it reaches a program).
+//   - Only its first press runs a binding, in any table, so only it can
+//     focus a pane. Every later event of the gesture (further presses,
+//     drags, releases), wherever the pointer is, on another pane, a
+//     border or the status line, goes to the owner: a later press and a
+//     drag to its program if its terminal would report them
+//     (wouldReport), and never to a pane in a mode; a drag or release
+//     may still run a binding of the owner's mode table. Its Hit is the
+//     first press's place, so -t = and send-keys -M agree: both mean the
+//     owner. Coordinates are from the owner's top-left where it is shown
+//     (or was last shown), clamped to its terminal's size.
+//   - A press is recorded as forwarded only once it is sent: the
+//     connection up, the terminal reporting it. A forwarded press is
+//     owed its release, whatever the mode then or since (a mode 9 press
+//     too; the server drops what the program wouldn't see), and
+//     buttons, in what the owner is sent, names only buttons whose press
+//     it got.
+//   - The owed release goes to the owner while the owner's block is still
+//     in the view, shown or not, in a mode or not, under a prompt or not.
+//     If the block is gone, the state is cleared and nothing is sent.
+//   - A press of a button the gesture already holds (its release was
+//     lost) abandons the gesture, and so do focus out (the outer
+//     terminal reports it: trex turns on 1004) and the loop ending, for
+//     whatever reason, before the connection is left: the owner gets
+//     the releases it is owed, and the state is cleared. The press then
+//     begins a new gesture.
+//   - When the connection drops, the state is cleared and nothing is
+//     owed across it: nothing is sent while it is down, nor made up after
+//     the reconnect.
+//   - A drag or release whose press trex never saw is not forwarded; a
+//     release that names no button (X10 style, from a terminal that
+//     ignored 1006) releases every button held.
+//   - A press that is swallowed (it dismissed a message, or an overlay
+//     took it) swallows its own button's drags and release, nothing
+//     else: another button's gesture goes on.
+//   - Only a press cancels a pending key table; motion, releases and the
+//     wheel leave it pending. The wheel isn't part of any gesture: it
+//     goes to the pane under the pointer.
+//
+// So whenever no button is held, the state is empty.
+type mouseState struct {
+	held      uint16      // the buttons held, a bit each (buttonBit)
+	down      hit         // where the gesture's first press was
+	owner     string      // the pane that got it, which gets the rest of the gesture
+	rect      layout.Rect // where the owner was last shown
+	sent      uint16      // the buttons whose press the owner's program got: each is owed its release
+	swallowed uint16      // the buttons whose press was swallowed
+	dragging  bool        // the pointer moved with a button held: the release is a MouseDragEnd
+	x, y      int         // where the last event was
+	seen      bool        // there was one
+
+	freshened bool // the gesture's first drag applied the queued output
+
+	spans    []status.Span // where the windows' names were, nil while a message showed
+	msgShown bool          // a message covered the status line
+
+	// exiting: the loop has ended (cleanup); what is sent now is kept in
+	// exitCalls for leave to send within its bound, after the terminal
+	// is restored, since a write to a server that has stopped reading
+	// would block.
+	exiting   bool
+	exitCalls []any
+
+	oracle     *mouseOracle    // wouldReport's encoder, made when first needed
+	stale      map[string]bool // panes not yet heard from since a resumed reconnect (mouseFresh)
+	staleSince time.Time
+}
+
+func buttonBit(b uv.MouseButton) uint16 {
+	if b <= uv.MouseNone || b > uv.MouseButton11 || isWheel(b) {
+		return 0
+	}
+	return 1 << b
+}
+
+func isWheel(b uv.MouseButton) bool {
+	return b >= uv.MouseWheelUp && b <= uv.MouseWheelRight
+}
+
+// clear forgets the gesture.
+func (g *mouseState) clear() {
+	g.held, g.down, g.owner, g.rect, g.sent, g.swallowed, g.dragging, g.freshened = 0, hit{Window: -1}, "", layout.Rect{}, 0, 0, false, false
+}
+
+// mouseOracle is libghostty's own mouse encoder, which trex asks
+// whether a mirror's terminal would report an event to its program.
+type mouseOracle struct {
+	enc *libghostty.MouseEncoder
+	ev  *libghostty.MouseEvent
+}
+
+func (o *mouseOracle) close() {
+	if o != nil {
+		o.enc.Close()
+		o.ev.Close()
+	}
+}
+
+// The cell size the oracle is told: any will do, since it is asked about
+// the middle of the event's cell (eventCell), inside the terminal.
+const oracleCellW, oracleCellH = 10, 20
+
+// wouldReport reports whether block's terminal, as its mirror stands,
+// would report me to its program: the encoder takes the terminal's mouse
+// state (MouseEncoder.SetFromTerminal) and encodes the event at the cell
+// it lands on (eventCell), and an empty result means the terminal
+// reports nothing for it: not in its mode, or not in its encoding (X10's
+// can't say a column past 222). That is the
+// terminal's real state, the mode that was set last, not the mode bits,
+// which can show a mode set after reporting was turned off (?1000h
+// ?1002h ?1002l leaves 1000's bit set and reporting off). The server
+// decides from the same state, so the answer is the server's too. Without
+// a ready mirror, or if the encoder fails, the answer is no.
+func (c *Client) wouldReport(block string, me *mouseEvent) bool {
+	p := c.pane(block)
+	if p == nil {
+		return false
+	}
+	o := c.mouse.oracle
+	if o == nil {
+		enc, err := libghostty.NewMouseEncoder()
+		if err != nil {
+			log.Printf("mouse: no encoder to ask: %v", err)
+			return false
+		}
+		ev, err := libghostty.NewMouseEvent()
+		if err != nil {
+			enc.Close()
+			log.Printf("mouse: no encoder to ask: %v", err)
+			return false
+		}
+		o = &mouseOracle{enc, ev}
+		c.mouse.oracle = o
+	}
+	cols, rows := max(p.Cols, 1), max(p.Rows, 1)
+	err := o.enc.SetFromTerminal(p.Term)
+	if err == nil {
+		err = o.enc.SetSize(libghostty.MouseEncoderSize{
+			ScreenWidth: uint32(cols * oracleCellW), ScreenHeight: uint32(rows * oracleCellH),
+			CellWidth: oracleCellW, CellHeight: oracleCellH,
+		})
+	}
+	if err == nil {
+		err = o.enc.SetAnyButtonPressed(me.Kind == keys.MouseDrag)
+	}
+	action, button := libghostty.MouseActionPress, ghosttyButton(me.Button)
+	switch me.Kind {
+	case keys.MouseUp, keys.MouseDragEnd:
+		action = libghostty.MouseActionRelease
+	case keys.MouseDrag, keys.MouseMove:
+		action = libghostty.MouseActionMotion
+	}
+	if err == nil {
+		err = o.ev.SetAction(action)
+	}
+	if err == nil {
+		if button == libghostty.MouseButtonUnknown {
+			err = o.ev.ClearButton()
+		} else {
+			err = o.ev.SetButton(button)
+		}
+	}
+	cx, cy := 0, 0 // an event of no pane's: the first cell
+	if me.Target == block {
+		if x, y, ok := c.eventCell(me); ok {
+			cx, cy = x, y
+		}
+	}
+	if err == nil {
+		err = o.ev.SetPosition(libghostty.MousePosition{
+			X: float32(cx*oracleCellW + oracleCellW/2), Y: float32(cy*oracleCellH + oracleCellH/2),
+		})
+	}
+	var out []byte
+	if err == nil {
+		out, err = o.enc.Encode(o.ev)
+	}
+	if err != nil {
+		log.Printf("mouse: asking the encoder: %v", err)
+		return false
+	}
+	return len(out) > 0
+}
+
+// ghosttyButton is libghostty's name for b; the wheel's directions are
+// buttons four to seven, as in X11.
+func ghosttyButton(b uv.MouseButton) libghostty.MouseButton {
+	switch b {
+	case uv.MouseLeft:
+		return libghostty.MouseButtonLeft
+	case uv.MouseMiddle:
+		return libghostty.MouseButtonMiddle
+	case uv.MouseRight:
+		return libghostty.MouseButtonRight
+	case uv.MouseWheelUp:
+		return libghostty.MouseButtonFour
+	case uv.MouseWheelDown:
+		return libghostty.MouseButtonFive
+	case uv.MouseWheelLeft:
+		return libghostty.MouseButtonSix
+	case uv.MouseWheelRight:
+		return libghostty.MouseButtonSeven
+	case uv.MouseBackward:
+		return libghostty.MouseButtonEight
+	case uv.MouseForward:
+		return libghostty.MouseButtonNine
+	case uv.MouseButton10:
+		return libghostty.MouseButtonTen
+	case uv.MouseButton11:
+		return libghostty.MouseButtonEleven
+	}
+	return libghostty.MouseButtonUnknown
+}
+
+// applyQueuedOutput applies the pane output already queued for the loop
+// (what is queued now, no more), so that a decision about a press is
+// made against the newest mirror trex has: a press read after the output
+// that turned a program's reporting off is judged by that output. What
+// is left is the output still on its way, written by the program but not
+// yet read from its stream: a click landing in that window is judged by
+// the older state.
+func (c *Client) applyQueuedOutput() {
+	for n := len(c.chunkCh); n > 0; n-- {
+		c.handleChunk(<-c.chunkCh)
+	}
+}
+
+// mouseSettle is how long after a resumed reconnect a pane whose stream
+// has sent nothing since may still be judged stale (see mouseFresh).
+var mouseSettle = time.Second
+
+// mouseFresh reports whether block's mirror can be trusted to say what
+// its program wants. After a reconnect that resumed, a mirror may be
+// behind by whatever its program wrote during the outage, which its
+// stream then delivers; so until the stream has delivered a chunk since
+// the reattach, or mouseSettle has passed (a pane whose program was quiet
+// sends nothing, and its mirror was right all along), nothing is
+// forwarded to it. A reconnect that didn't resume reopens the streams,
+// and a pane has no mirror until its new snapshot. A data stream that is
+// recovering on its own (rex.Stream reconnecting) is invisible to the
+// client today, so its mirror can lag unnoticed meanwhile: telling would
+// need the stream to expose its state.
+func (c *Client) mouseFresh(block string) bool {
+	g := &c.mouse
+	if !g.stale[block] {
+		return true
+	}
+	if time.Since(g.staleSince) >= mouseSettle {
+		g.stale = nil
+		return true
+	}
+	return false
+}
+
+// mouseReconnected is the mouse's part of a reconnect: the gesture is
+// over (it was cleared when the connection dropped, and nothing is owed
+// across it), and after a resume every pane is stale until its stream
+// speaks or mouseSettle passes.
+func (c *Client) mouseReconnected(resumed bool) {
+	g := &c.mouse
+	g.clear()
+	g.stale = nil
+	if resumed {
+		g.stale, g.staleSince = map[string]bool{}, time.Now()
+		for b := range c.panes {
+			g.stale[b] = true
+		}
+	}
+}
+
+// mouseEvent is a mouse event as the key tables and send-keys -M see it.
+type mouseEvent struct {
+	Ev   uv.Event // as received; for a release trex makes up, the event that caused it
+	Kind string   // keys.MouseDown and so on; "" for the wheel sideways, which has no name
+	// Button is the button pressed or released, the one held for a drag,
+	// or the wheel's direction; none for motion without a button.
+	Button uv.MouseButton
+	Mod    uv.KeyMod
+	X, Y   int // the outer terminal's cell
+	// Hit is the place it counts as being at: the first press's, for an
+	// event later in a gesture; else where it is.
+	Hit hit
+	// Target is the pane it goes to: the gesture's owner for a press, a
+	// drag or a release; the pane under the pointer for the wheel and
+	// motion without a button; "" for none.
+	Target string
+	Held   uint16 // the buttons held after it
+}
+
+func (m *mouseEvent) wheel() bool { return isWheel(m.Button) }
+
+// name is the event's key-table name, "" if it has none.
+func (m *mouseEvent) name() string {
+	var loc string
+	switch m.Hit.Kind {
+	case hitPane:
+		loc = keys.LocPane
+	case hitBorder:
+		loc = keys.LocBorder
+	case hitStatus:
+		loc = keys.LocStatusDefault
+		if m.Hit.Window >= 0 {
+			loc = keys.LocStatus
+		}
+	default:
+		return ""
+	}
+	if m.Kind == "" {
+		return ""
+	}
+	return keys.MouseName(m.Kind, int(m.Button), loc, m.Mod)
+}
+
+// pane is the pane the event's commands act on without -t: its target,
+// or the pane beside a border.
+func (m *mouseEvent) pane() string {
+	if m.Target != "" {
+		return m.Target
+	}
+	return m.Hit.Block
+}
+
+// handleMouse handles a mouse event from the outer terminal, by the
+// rules on mouseState.
+func (c *Client) handleMouse(ev uv.MouseEvent) {
+	m := ev.Mouse()
+	g := &c.mouse
+	h := c.hit(m.X, m.Y)
+	me := &mouseEvent{Ev: ev, Mod: m.Mod, X: m.X, Y: m.Y, Hit: h, Button: m.Button}
+	defer func() { g.x, g.y, g.seen = m.X, m.Y, true }()
+	switch ev.(type) {
+	case uv.MouseClickEvent:
+		bit := buttonBit(m.Button)
+		if bit == 0 {
+			return
+		}
+		if g.held&bit != 0 {
+			c.abandonGesture(ev) // this button's release was lost
+		}
+		first := g.held == 0
+		if first {
+			g.clear()
+			g.down = h
+			if h.Kind == hitPane {
+				g.owner = h.Block
+				g.rect, _ = c.paneRect(h.Block)
+			}
+		} else {
+			me.Hit = g.down
+		}
+		g.held |= bit
+		me.Kind, me.Target, me.Held = keys.MouseDown, g.owner, g.held
+		c.pressMouse(me, bit, first)
+	case uv.MouseReleaseEvent:
+		bits := buttonBit(m.Button)
+		if bits == 0 {
+			bits = g.held // a release that doesn't say which: all of them
+		}
+		if bits&g.held == 0 {
+			return // its press was never seen
+		}
+		for b := uv.MouseLeft; b <= uv.MouseButton11; b++ {
+			if bit := buttonBit(b); bit != 0 && bits&g.held&bit != 0 {
+				c.releaseMouse(ev, b, m.X, m.Y, m.Mod)
+			}
+		}
+	case uv.MouseMotionEvent:
+		if m.Button != uv.MouseNone {
+			c.dragMouse(me)
+			return
+		}
+		if g.held != 0 {
+			return // motion reporting no button while trex counts some held
+		}
+		me.Kind, me.Button = keys.MouseMove, uv.MouseNone
+		if h.Kind == hitPane {
+			me.Target = h.Block
+		}
+		if o := c.overlay; o != nil && o.Event(c, ev) {
+			return
+		}
+		c.dispatchMouse(me)
+	case uv.MouseWheelEvent:
+		switch m.Button {
+		case uv.MouseWheelUp:
+			me.Kind = keys.WheelUp
+		case uv.MouseWheelDown:
+			me.Kind = keys.WheelDown
+		case uv.MouseWheelLeft, uv.MouseWheelRight:
+		default:
+			return
+		}
+		if h.Kind == hitPane {
+			me.Target = h.Block
+		}
+		me.Held = g.held
+		if c.dismissMessage(me) {
+			return
+		}
+		if o := c.overlay; o != nil && o.Event(c, ev) {
+			c.dirty = true
+			return
+		}
+		c.dispatchMouse(me)
+	}
+}
+
+// dismissMessage dismisses a message for a press or the wheel, as a key
+// does, and reports whether the event was on the message itself, which
+// it does nothing else.
+func (c *Client) dismissMessage(me *mouseEvent) bool {
+	if c.mouse.msgShown && me.Y == c.h-1 {
+		c.message, c.dirty = "", true
+		return true
+	}
+	if c.message != "" {
+		c.message, c.dirty = "", true
+	}
+	return false
+}
+
+// pressMouse handles a press of the button bit: the gesture's first, or
+// a later one, which runs no binding in any table and goes to the owner.
+func (c *Client) pressMouse(me *mouseEvent, bit uint16, first bool) {
+	g := &c.mouse
+	if c.dismissMessage(me) {
+		g.swallowed |= bit
+		return
+	}
+	if o := c.overlay; o != nil && o.Event(c, me.Ev) {
+		c.dirty = true
+		g.swallowed |= bit
+		return
+	}
+	if c.table != "root" {
+		b := c.binding(c.table, me.name())
+		c.table, c.dirty = "root", true
+		if b != nil && first {
+			c.runMouseBinding(b, me)
+			return
+		}
+	}
+	if first {
+		c.dispatchMouse(me)
+		return
+	}
+	c.forwardMouse(me) // a later press runs no binding: it is the owner's, if anything
+}
+
+// dragMouse handles motion with a button held: a drag of the gesture,
+// to its owner. Motion with a button when trex counts none held belongs
+// to a press it never saw, and is dropped; so is a drag that hasn't left
+// the cell of the last event, as tmux drops them.
+func (c *Client) dragMouse(me *mouseEvent) {
+	g := &c.mouse
+	if g.held == 0 || g.seen && g.x == me.X && g.y == me.Y {
+		return
+	}
+	g.dragging = true
+	me.Kind, me.Hit, me.Target, me.Held = keys.MouseDrag, g.down, g.owner, g.held
+	if g.swallowed&buttonBit(me.Button) != 0 || me.Target == "" {
+		return
+	}
+	if c.windowOf(me.Target) == nil {
+		g.clear() // the owner is gone
+		return
+	}
+	if o := c.overlay; o != nil && o.Event(c, me.Ev) {
+		return
+	}
+	if m := c.paneModes[me.Target]; m != nil {
+		if b := c.binding(m.Table(), me.name()); b != nil {
+			c.runMouseBinding(b, me)
+		}
+		return
+	}
+	c.forwardMouse(me)
+}
+
+// releaseMouse releases button b of the gesture, at (x, y) with mod: the
+// owner gets it if it is owed (its press was forwarded), wherever it is;
+// otherwise a mode the owner is in may have a binding for it. When the
+// last button is up, the gesture is over.
+func (c *Client) releaseMouse(ev uv.Event, b uv.MouseButton, x, y int, mod uv.KeyMod) {
+	g := &c.mouse
+	bit := buttonBit(b)
+	g.held &^= bit
+	me := &mouseEvent{Ev: ev, Kind: keys.MouseUp, Button: b, Mod: mod, X: x, Y: y, Hit: g.down, Target: g.owner, Held: g.held}
+	if g.dragging {
+		me.Kind = keys.MouseDragEnd
+	}
+	defer func() {
+		if g.held == 0 {
+			g.clear()
+		}
+	}()
+	switch {
+	case g.swallowed&bit != 0:
+		g.swallowed &^= bit
+	case g.sent&bit != 0:
+		c.sendOwed(me)
+	case me.Target != "" && c.paneModes[me.Target] != nil && c.overlay == nil:
+		if mb := c.binding(c.paneModes[me.Target].Table(), me.name()); mb != nil {
+			c.runMouseBinding(mb, me)
+		}
+	}
+}
+
+// sendOwed sends the owner the release of a button whose press it got,
+// if its block is still in the view; if it isn't, the gesture is over.
+func (c *Client) sendOwed(me *mouseEvent) {
+	g := &c.mouse
+	g.sent &^= buttonBit(me.Button)
+	if c.windowOf(me.Target) == nil {
+		g.clear()
+		return
+	}
+	me.Held = g.sent
+	c.sendMouse(me)
+}
+
+// abandonGesture ends the gesture in progress, for ev (focus out, or a
+// press of a button it holds): the owner gets a release for each button
+// whose press it got, where the pointer was last, and the state is
+// cleared.
+func (c *Client) abandonGesture(ev uv.Event) {
+	g := &c.mouse
+	for b := uv.MouseLeft; b <= uv.MouseButton11; b++ {
+		if bit := buttonBit(b); bit != 0 && g.held&bit != 0 {
+			g.held &^= bit
+			if g.sent&bit != 0 {
+				c.sendOwed(&mouseEvent{Ev: ev, Kind: keys.MouseUp, Button: b, X: g.x, Y: g.y, Hit: g.down, Target: g.owner, Held: g.held})
+			}
+		}
+	}
+	g.clear()
+}
+
+// dispatchMouse runs the binding for an event that isn't the rest of a
+// gesture (a first press, the wheel, motion without a button), as
+// handleKey does for a key and tmux's server_client_key_callback for a
+// mouse key: in the mode table of the pane it goes to (an unbound event
+// there is dropped), else in root; an event no root binding takes goes
+// to its pane's program, if the program wants it.
+func (c *Client) dispatchMouse(me *mouseEvent) {
+	name := me.name()
+	if m := c.paneModes[me.Target]; me.Target != "" && m != nil {
+		if b := c.binding(m.Table(), name); name != "" && b != nil {
+			c.runMouseBinding(b, me)
+		}
+		return
+	}
+	if b := c.binding("root", name); name != "" && b != nil {
+		c.runMouseBinding(b, me)
+		return
+	}
+	c.forwardMouse(me)
+}
+
+// runMouseBinding runs b's commands for me, against me's pane when they
+// have no -t. A press or the wheel is use (SrcKey), from any table, so
+// a click that focuses a pane takes the panes shown, as a key that
+// does would; motion and releases never are (SrcModeKey).
+func (c *Client) runMouseBinding(b *command.Binding, me *mouseEvent) {
+	src := SrcModeKey
+	if me.Kind == keys.MouseDown || me.wheel() {
+		src = SrcKey
+	}
+	var opts []ctxOption
+	if p := me.pane(); p != "" {
+		opts = append(opts, withPane(p))
+	}
+	x := c.newCtx(src, opts...)
+	x.Key, x.Event, x.Mouse = b.Key, me.Ev, me
+	c.dirty = true
+	if err := c.runList(x, b.Cmds); err != nil {
+		x.onErr(err)
+	}
+}
+
+// forwardMouse sends me to its target pane's program, as tmux's
+// send-keys -M does, if the program's terminal would report it
+// (wouldReport): a press after the queued output is applied
+// (applyQueuedOutput), and only to a fresh mirror (mouseFresh); a drag
+// only in a gesture with a press forwarded (the first drag applying the
+// queued output too); motion without a button and the wheel by
+// themselves. A release goes if it is owed, whatever the mode: its press
+// was sent. Nothing goes while the connection is down, and a pane in a
+// mode gets nothing (copy mode takes the mouse with #9). A press or the
+// wheel forwarded is use, so it takes the panes shown first, as a key
+// forwarded does; motion and releases never are.
+func (c *Client) forwardMouse(me *mouseEvent) {
+	block := me.Target
+	if block == "" || !c.online() || c.paneModes[block] != nil || c.windowOf(block) == nil {
+		return
+	}
+	g := &c.mouse
+	switch me.Kind {
+	case keys.MouseDown:
+		if block != g.owner {
+			return
+		}
+		c.applyQueuedOutput()
+		if !c.mouseFresh(block) || !c.wouldReport(block, me) {
+			return
+		}
+		g.sent |= buttonBit(me.Button)
+		c.use()
+	case keys.MouseUp, keys.MouseDragEnd:
+		if block != g.owner || g.sent&buttonBit(me.Button) == 0 {
+			return
+		}
+		g.sent &^= buttonBit(me.Button)
+	case keys.MouseDrag:
+		if block != g.owner || g.sent == 0 {
+			return
+		}
+		if !g.freshened {
+			g.freshened = true
+			c.applyQueuedOutput()
+		}
+		if !c.wouldReport(block, me) {
+			return
+		}
+	case keys.MouseMove:
+		if !c.mouseFresh(block) || !c.wouldReport(block, me) {
+			return
+		}
+	default: // the wheel
+		if !c.mouseFresh(block) || !c.wouldReport(block, me) {
+			return
+		}
+		c.use()
+	}
+	c.sendMouse(me)
+}
+
+// sendMouse sends me to its target as a block.event: from the top-left
+// of where the target is shown, or for the gesture's owner where it was
+// last shown, clamped to the terminal's size as its mirror has it (else
+// to that rect). For the owner, buttons names only those whose press it
+// got.
+func (c *Client) sendMouse(me *mouseEvent) {
+	g := &c.mouse
+	if me.Target == g.owner && !me.wheel() && me.Kind != keys.MouseMove {
+		me.Held = g.sent
+	}
+	x, y, ok := c.eventCell(me)
+	if !ok || !c.online() {
+		return
+	}
+	p := mousePayload(c.session, me.Target, x, y, me)
+	switch {
+	case p == nil:
+	case g.exiting:
+		g.exitCalls = append(g.exitCalls, p) // for leave to send, bounded
+	default:
+		c.link.Go("block.event", p)
+	}
+}
+
+// eventCell is the cell of its target's terminal where me lands: from
+// the top-left of where the target is shown, or for the gesture's owner
+// where it was last shown (mouseLayoutChanged keeps that), clamped to
+// the terminal's size as its mirror has it (else to that rect). ok is
+// false if the target has no place.
+func (c *Client) eventCell(me *mouseEvent) (x, y int, ok bool) {
+	g := &c.mouse
+	rect, ok := c.paneRect(me.Target)
+	if g.owner != "" && me.Target == g.owner {
+		if ok {
+			g.rect = rect
+		}
+		rect, ok = g.rect, g.rect.W > 0 && g.rect.H > 0
+	}
+	if !ok {
+		return 0, 0, false
+	}
+	w, h := rect.W, rect.H
+	if p := c.pane(me.Target); p != nil && p.Cols > 0 && p.Rows > 0 {
+		w, h = p.Cols, p.Rows
+	}
+	return min(max(me.X-rect.X, 0), w-1), min(max(me.Y-rect.Y, 0), h-1), true
+}
+
+// mouseLayoutChanged records where a gesture's owner is now shown, when
+// the layout changes, so that once it is hidden its events are placed
+// as it was last shown (eventCell).
+func (c *Client) mouseLayoutChanged() {
+	g := &c.mouse
+	if g.owner != "" {
+		if r, ok := c.paneRect(g.owner); ok {
+			g.rect = r
+		}
+	}
+}
+
+// rexButtons are the names block.event gives the buttons. Four to seven
+// are the wheel's, never sent as buttons (the server would encode a
+// press of "four" as the wheel).
+var rexButtons = map[uv.MouseButton]string{
+	uv.MouseLeft: "left", uv.MouseMiddle: "middle", uv.MouseRight: "right",
+	uv.MouseBackward: "eight", uv.MouseForward: "nine", uv.MouseButton10: "ten", uv.MouseButton11: "eleven",
+}
+
+// mousePayload is the block.event request for me sent to block at its
+// cell (x, y) (eventCell), or nil if it has nothing to send (a button
+// block.event can't name). pixel is never sent: the server would take it over x and y.
+//
+// A press: {"type":"mouse","payload":{"action":"press","button":"left",
+// "buttons":{"left":true},"x":3,"y":1}}, and "mods" ("shift", "ctrl",
+// "alt", joined by + in that order) when there are any. A release has
+// "action":"release" and the buttons still held, if any; motion has
+// "action":"motion", no button, and the buttons held. The wheel:
+// {"type":"wheel","payload":{"x":3,"y":1,"delta_y":-1,"delta_mode":"line"}},
+// one event a notch: delta_y -1 up and 1 down, delta_x -1 left and 1
+// right.
+func mousePayload(session, block string, x, y int, me *mouseEvent) map[string]any {
+	p := map[string]any{"x": x, "y": y}
+	mod := me.Mod
+	if me.Button == uv.MouseLeft || me.Kind == keys.MouseDrag && me.Held&buttonBit(uv.MouseLeft) != 0 {
+		// The Rex server swallows a shift+left press (it starts a
+		// selection of its own, as Ghostty's shift-click does), and every
+		// later plain left press, release and drag sent to that
+		// terminal with it, until the terminal is gone. So button 1 goes
+		// without shift.
+		mod &^= uv.ModShift
+	}
+	if s := rexMods(mod); s != "" {
+		p["mods"] = s
+	}
+	typ := "mouse"
+	switch {
+	case me.wheel():
+		typ, p["delta_mode"] = "wheel", "line"
+		switch me.Button {
+		case uv.MouseWheelUp:
+			p["delta_y"] = -1
+		case uv.MouseWheelDown:
+			p["delta_y"] = 1
+		case uv.MouseWheelLeft:
+			p["delta_x"] = -1
+		default:
+			p["delta_x"] = 1
+		}
+	default:
+		switch me.Kind {
+		case keys.MouseDown, keys.MouseUp, keys.MouseDragEnd:
+			name, ok := rexButtons[me.Button]
+			if !ok {
+				return nil
+			}
+			p["action"], p["button"] = "release", name
+			if me.Kind == keys.MouseDown {
+				p["action"] = "press"
+			}
+		default:
+			p["action"] = "motion"
+		}
+		held := map[string]bool{}
+		for b, name := range rexButtons {
+			if me.Held&buttonBit(b) != 0 {
+				held[name] = true
+			}
+		}
+		if len(held) > 0 {
+			p["buttons"] = held
+		}
+	}
+	return map[string]any{
+		"session_id": session,
+		"block_id":   block,
+		"event":      map[string]any{"type": typ, "payload": p},
+	}
+}
+
+// rexMods writes mod as block.event's mods: shift, ctrl and alt (or
+// meta), joined by + in that order. A mouse report carries no others.
+func rexMods(mod uv.KeyMod) string {
+	var parts []string
+	if mod&uv.ModShift != 0 {
+		parts = append(parts, "shift")
+	}
+	if mod&uv.ModCtrl != 0 {
+		parts = append(parts, "ctrl")
+	}
+	if mod&(uv.ModAlt|uv.ModMeta) != 0 {
+		parts = append(parts, "alt")
+	}
+	return strings.Join(parts, "+")
+}
+
+// coalesceMotion drops each motion event that another with the same
+// button and modifiers follows at once, so a burst of motion read in one
+// go costs one event.
+func coalesceMotion(evs []uv.Event) []uv.Event {
+	out := evs[:0:0]
+	for i, ev := range evs {
+		if m, ok := ev.(uv.MouseMotionEvent); ok && i+1 < len(evs) {
+			if n, ok := evs[i+1].(uv.MouseMotionEvent); ok && n.Button == m.Button && n.Mod == m.Mod {
+				continue
+			}
+		}
+		out = append(out, ev)
+	}
+	return out
+}

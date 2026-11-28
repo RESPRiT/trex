@@ -14,7 +14,7 @@ const (
 	SrcKey     Source = iota // a root or prefix key binding
 	SrcPrompt                // a prompt's accepted template
 	SrcConfig                // the config
-	SrcModeKey               // a pane mode's key table, or a prompt one opened
+	SrcModeKey               // a pane mode's key table, a prompt one opened, or mouse motion or a release
 )
 
 // isUse reports whether a command from s is the user using this client
@@ -39,6 +39,9 @@ type Ctx struct {
 	Src   Source
 	Key   string   // the canonical name of the binding's key, "" if none
 	Event uv.Event // the event that ran it as received, nil if none
+	// Mouse is the mouse event that ran it, nil if none: -t = names its
+	// pane or window, and send-keys -M sends it on.
+	Mouse *mouseEvent
 
 	pane  string      // the block commands without -t act on, "" for the focused one (withPane)
 	run   *listRun    // the list running now, nil between lists
@@ -76,6 +79,9 @@ func withPane(block string) ctxOption { return func(x *Ctx) { x.pane = block } }
 // (withPane), or the focused block ("" if none).
 func (x *Ctx) Pane(a *command.Args) (string, error) {
 	if t, ok := a.Get('t'); ok {
+		if isMouseTarget(t) {
+			return x.mousePane()
+		}
 		return findPane(x.c.view, t)
 	}
 	if x.pane != "" {
@@ -91,6 +97,9 @@ func (x *Ctx) Pane(a *command.Args) (string, error) {
 // when there is no -t.
 func (x *Ctx) Window(a *command.Args) (*rex.Window, error) {
 	if t, ok := a.Get('t'); ok {
+		if isMouseTarget(t) {
+			return x.mouseWindow()
+		}
 		return findWindow(x.c.view, t)
 	}
 	return x.c.activeWindow(), nil

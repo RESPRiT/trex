@@ -20,6 +20,9 @@ type Renderer struct {
 	// the 256-color palette.
 	Truecolor bool
 
+	// Mouse makes Enter turn on mouse reporting and Leave turn it off.
+	Mouse bool
+
 	// state of the outer terminal during a draw
 	curX, curY int
 	style      Style
@@ -39,13 +42,33 @@ func (r *Renderer) Enter() error {
 	// alt screen, hide cursor, no autowrap, bracketed paste, focus events,
 	// kitty keyboard (disambiguate escape codes), clear
 	_, err := io.WriteString(r.out, "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h\x1b[?1004h\x1b[>1u\x1b[H\x1b[2J")
+	if r.Mouse && err == nil {
+		_, err = io.WriteString(r.out, mouseOn)
+	}
 	r.prev = nil
 	return err
 }
 
+// mouseOn turns on mouse reporting as tmux does with its mouse option on:
+// presses, releases and the wheel (1000), and motion while a button is
+// held (1002), in SGR's encoding (1006). Never motion without a button
+// (1003): tmux turns that on while a pane's program asks for it, which
+// trex doesn't do yet, so such a program gets no hover events. mouseOff
+// undoes it, 1003 included.
+const (
+	mouseOn  = "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
+	mouseOff = "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l"
+)
+
 // Leave restores the outer terminal.
 func (r *Renderer) Leave() error {
-	_, err := io.WriteString(r.out, linkClose+"\x1b[<u\x1b[?1004l\x1b[?2004l\x1b[?7h\x1b[0m\x1b[0 q\x1b[?25h\x1b[?1049l")
+	// The hyperlink close first; then mouse reporting off, so a click
+	// while the rest is written isn't reported; then the rest.
+	seq := linkClose
+	if r.Mouse {
+		seq += mouseOff
+	}
+	_, err := io.WriteString(r.out, seq+"\x1b[<u\x1b[?1004l\x1b[?2004l\x1b[?7h\x1b[0m\x1b[0 q\x1b[?25h\x1b[?1049l")
 	return err
 }
 

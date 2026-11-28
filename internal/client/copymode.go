@@ -36,6 +36,9 @@ func init() {
 	// again after substitution, which keeps a ' in the search intact.
 	bindDefault("copy-mode-vi", "/", `command-prompt -P -T search -p'(search down)' "send -X search-forward -- '%%'"`, "Search down")
 	bindDefault("copy-mode-vi", "?", `command-prompt -P -T search -p'(search up)' "send -X search-backward -- '%%'"`, "Search up")
+	// A click selects the pane and nothing more: the program doesn't get
+	// it, and the mode stays. Mouse selection and the wheel come with #9.
+	bindDefault("copy-mode-vi", "MouseDown1Pane", "select-pane", "Select the pane clicked")
 }
 
 // copyModeViKeys are tmux 3.8's default copy-mode-vi bindings for the

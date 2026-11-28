@@ -103,6 +103,7 @@ func (c *Client) connLost(err error) {
 		}
 	}
 	c.forgetClipboardReads("the connection was lost")
+	c.mouse.clear() // nothing of a gesture is owed across a drop
 	c.setLink(nil, "")
 	c.rc.down = true
 	c.dirty = true
@@ -286,6 +287,7 @@ func (c *Client) reattach(a attempt) {
 		c.flash(msgLost)
 	}
 	clear(c.retry) // a new connection: failed panes get a try at once
+	c.mouseReconnected(a.link.Resumed())
 	c.retryFailed()
 	c.applyView()
 }

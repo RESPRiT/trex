@@ -1,6 +1,7 @@
 package status
 
 import (
+	"fmt"
 	"runtime"
 	"strings"
 	"testing"
@@ -446,5 +447,40 @@ func TestDrawLongCost(t *testing.T) {
 		if text, _ := row(t, f, 0); !strings.HasPrefix(text, tc.text) {
 			t.Errorf("%s: row %q", tc.name, text)
 		}
+	}
+}
+
+// Draw returns the columns of each window's entry it drew: none with a
+// message, and only the part drawn of an entry the row cuts.
+func TestSpans(t *testing.T) {
+	two := []Window{{Label: "ab", Active: true}, {Label: "wide界"}}
+	for _, tc := range []struct {
+		name string
+		w    int
+		m    Model
+		want []Span
+	}{
+		{"two", 40, Model{Session: "s", Windows: two}, []Span{{4, 9}, {10, 18}}},
+		{"cut", 14, Model{Session: "s", Windows: two}, []Span{{4, 9}, {10, 14}}},
+		{"cut before the second", 10, Model{Session: "s", Windows: two}, []Span{{4, 9}}},
+		{"indicators", 22, Model{Session: "s", Windows: two, Indicators: []string{"x"}}, []Span{{4, 9}, {10, 18}}},
+		{"indicators cut", 15, Model{Session: "s", Windows: two, Indicators: []string{"x"}}, []Span{{4, 9}, {10, 12}}},
+		// A bell's flag is the window's too; the space after it isn't.
+		{"bell", 40, Model{Session: "s", Windows: []Window{{Label: "ab", Active: true}, {Label: "cd", Bell: true}, {Label: "ef"}}},
+			[]Span{{4, 9}, {10, 15}, {16, 20}}},
+		{"bell cut after its flag", 15, Model{Session: "s", Windows: []Window{{Label: "ab", Active: true}, {Label: "cd", Bell: true}}},
+			[]Span{{4, 9}, {10, 15}}},
+		{"message", 40, Model{Session: "s", Windows: two, Message: "hi"}, nil},
+		{"no windows", 40, Model{Session: "s"}, nil},
+		{"session fills the row", 4, Model{Session: "s", Windows: two}, nil},
+	} {
+		f := render.NewFrame(tc.w, 1)
+		if got := Draw(f, 0, tc.m); fmt.Sprint(got) != fmt.Sprint(tc.want) {
+			text, _ := row(t, f, 0)
+			t.Errorf("%s: spans %v, want %v (row %q)", tc.name, got, tc.want, text)
+		}
+	}
+	if got := Draw(render.NewFrame(10, 1), 1, Model{Windows: two}); got != nil {
+		t.Errorf("off the frame: %v", got)
 	}
 }

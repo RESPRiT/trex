@@ -48,7 +48,16 @@ type Model struct {
 	Indicators []string
 }
 
-// Draw draws m across row y of f, and nowhere else.
+// Span is the columns a window's entry takes on the status line, from
+// Start up to End (not included): the part of its index, name and flag
+// (* for the active window, ! for a bell) drawn, not the space after it.
+type Span struct{ Start, End int }
+
+// Draw draws m across row y of f, and nowhere else, and returns where
+// each window's entry is, indexed by the window's position: only the
+// entries drawn, so fewer than m.Windows when the list is cut, and none
+// while a message shows. A click is on window i when it falls in the
+// i'th span.
 //
 // With a message, the row is filled in the message style and the message
 // is drawn from the left edge, cut at the right edge if it is too long;
@@ -72,15 +81,15 @@ type Model struct {
 // Text is cut on a character boundary, and once anything is cut nothing
 // more is drawn on that side, so a later window's index never appears
 // after a cut label.
-func Draw(f *render.Frame, y int, m Model) {
+func Draw(f *render.Frame, y int, m Model) []Span {
 	if y < 0 || y >= f.H || f.W <= 0 {
-		return
+		return nil
 	}
 	if m.Message != "" {
 		f.Fill(0, y, f.W, 1, render.Cell{Text: " ", Width: 1, Style: styleRight})
 		l := line{f: f, y: y, end: f.W}
 		l.text(m.Message, styleRight)
-		return
+		return nil
 	}
 	f.Fill(0, y, f.W, 1, render.Cell{Text: " ", Width: 1, Style: styleStatus})
 	// The session and each window are drawn in parts, so a long name is
@@ -92,6 +101,7 @@ func Draw(f *render.Frame, y int, m Model) {
 	left.text("[", styleStatus)
 	left.text(m.Session, styleStatus)
 	left.text("] ", styleStatus)
+	var spans []Span
 	for i, w := range m.Windows {
 		// The space after a window is in the status style, as tmux's
 		// window-status-separator is, except after the active window,
@@ -103,11 +113,18 @@ func Draw(f *render.Frame, y int, m Model) {
 		case w.Bell:
 			st, flag = styleBell, "!"
 		}
+		start := left.x
 		left.text(strconv.Itoa(i)+":", st)
 		left.text(w.Label, st)
-		left.text(flag, st)
+		left.text(flag, st) // * active, ! bell
+		end := left.x
 		left.text(" ", sep)
+		if end == start {
+			break // nothing of it drawn
+		}
+		spans = append(spans, Span{start, end})
 	}
+	return spans
 }
 
 // indicators draws s against the right edge of row y in at most room
