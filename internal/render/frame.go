@@ -103,11 +103,17 @@ func (f *Frame) Set(x, y int, c Cell) {
 func (f *Frame) At(x, y int) Cell { return f.Cells[y*f.W+x] }
 
 // Text writes s starting at (x, y) with style st, one cell per rune, and
-// returns the column after the last rune written.
+// returns the column after the last rune written. A control character (C0
+// U+0000-U+001F, DEL U+007F, or C1 U+0080-U+009F) is written as a space,
+// so s can't put escape sequences on the outer terminal. Each byte of s
+// that isn't valid UTF-8 is written as U+FFFD, as ranging over s gives.
 func (f *Frame) Text(x, y int, s string, st Style) int {
 	for _, r := range s {
 		if x >= f.W {
 			break
+		}
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
+			r = ' '
 		}
 		f.Set(x, y, Cell{Text: string(r), Width: 1, Style: st})
 		x++

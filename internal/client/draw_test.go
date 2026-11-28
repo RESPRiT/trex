@@ -295,3 +295,38 @@ func TestOldTimerKeepsNewMessage(t *testing.T) {
 		t.Errorf("message %q", m)
 	}
 }
+
+// A pane's error, which can carry the server's text, is drawn without its
+// control characters.
+func TestPaneErrorNoEscape(t *testing.T) {
+	c, _ := testClient(t, "C-b")
+	c.panes["b0"] = &paneState{err: errors.New("x\x1b]0;pwn\a\u009by")}
+	f, err := c.frame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, lp := range c.lay.Panes {
+		if lp.BlockID != "b0" {
+			continue
+		}
+		found = true
+		var row strings.Builder
+		for x := lp.Rect.X; x < lp.Rect.X+lp.Rect.W; x++ {
+			row.WriteString(f.At(x, lp.Rect.Y).Text)
+		}
+		if got := row.String(); !strings.HasPrefix(got, "error: x ]0;pwn  y") {
+			t.Errorf("pane row = %q", got)
+		}
+	}
+	if !found {
+		t.Fatal("b0 not in the layout")
+	}
+	for i, cell := range f.Cells {
+		for _, ch := range cell.Text {
+			if ch < 0x20 || (ch >= 0x7f && ch <= 0x9f) {
+				t.Errorf("cell %d holds %q", i, cell.Text)
+			}
+		}
+	}
+}
