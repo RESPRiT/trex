@@ -80,3 +80,31 @@ func TestSendBetweenDraws(t *testing.T) {
 		t.Error("the second Draw wrote nothing")
 	}
 }
+
+// After a cell of more than one rune, whose width the terminal may not
+// share, the next cell is placed with an explicit cursor position; after
+// a single-rune cell, narrow or wide, it is not.
+func TestClusterRepositions(t *testing.T) {
+	draw := func(cells ...Cell) string {
+		var out bytes.Buffer
+		f := NewFrame(10, 1)
+		x := 0
+		for _, c := range cells {
+			f.Set(x, 0, c)
+			x += int(c.Width)
+		}
+		if err := New(&out).Draw(f); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	if got := draw(Cell{Text: "ｶﾞ", Width: 1}, Cell{Text: "x", Width: 1}); !bytes.Contains([]byte(got), []byte("ｶﾞ\x1b[1;2Hx")) {
+		t.Errorf("after a cluster: %q", got)
+	}
+	if got := draw(Cell{Text: "é", Width: 1}, Cell{Text: "日", Width: 2}, Cell{Text: "x", Width: 1}); !bytes.Contains([]byte(got), []byte("é\x1b[1;2H日x")) {
+		t.Errorf("after a combining cluster, then a wide rune: %q", got)
+	}
+	if got := draw(Cell{Text: "a", Width: 1}, Cell{Text: "日", Width: 2}, Cell{Text: "x", Width: 1}); !bytes.Contains([]byte(got), []byte("a日x")) {
+		t.Errorf("single runes: %q", got)
+	}
+}

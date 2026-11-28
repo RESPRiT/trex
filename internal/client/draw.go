@@ -25,7 +25,7 @@ func (c *Client) draw() error {
 }
 
 // frame composites panes (or their modes), borders, the status line, and
-// the overlay, in that order.
+// the overlay, in that order; a message is drawn again over the overlay.
 func (c *Client) frame() (*render.Frame, error) {
 	f := render.NewFrame(c.w, c.h)
 	win := c.activeWindow()
@@ -88,6 +88,14 @@ func (c *Client) frame() (*render.Frame, error) {
 	if o := c.overlay; o != nil {
 		if err := o.Draw(c, f); err != nil {
 			return nil, err
+		}
+		// A message shows over a prompt on the status row, as in tmux;
+		// the prompt's cursor there is hidden until the message clears.
+		if m := c.statusModel(); m.Message != "" {
+			status.Draw(f, c.h-1, m)
+			if f.Cursor.Y == c.h-1 {
+				f.Cursor.Visible = false
+			}
 		}
 	}
 	// A pending key table hides the cursor, even over an overlay that let

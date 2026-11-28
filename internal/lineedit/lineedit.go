@@ -23,7 +23,10 @@
 package lineedit
 
 import (
+	"iter"
+	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/clipperhouse/displaywidth"
@@ -61,25 +64,150 @@ func (e *Editor) Text() string { return strings.Join(e.buf, "") }
 // Cursor returns the cursor's position in characters.
 func (e *Editor) Cursor() int { return e.pos }
 
-// Graphemes splits s into characters (grapheme clusters), as the prompt
-// both edits and draws them. A zero-width character with nothing to
-// attach to as a cluster would (U+200B, U+2060, or a combining mark at
-// the start) joins the character before it, or is dropped if there is
-// none, so it never takes a cell of its own.
-func Graphemes(s string) []string {
-	var out []string
-	g := displaywidth.StringGraphemes(s)
-	for g.Next() {
-		c := g.Value()
-		if !isControl(c) && displaywidth.String(c) == 0 {
-			if len(out) > 0 && !isControl(out[len(out)-1]) {
-				out[len(out)-1] += c
+// Graphemes splits s into characters, as the prompt both edits and draws
+// them: the characters of Chars.
+func Graphemes(s string) []string { return slices.Collect(Chars(s)) }
+
+// maxCarried is the most code points a character keeps after its first:
+// the zero-width characters joined to it and the rest of its cluster.
+// Real text needs far fewer (the longest emoji ZWJ sequences have ten
+// code points in all, and stacked marks rarely pass three or four); the
+// bound keeps a run of zero-width characters, which costs nothing to
+// show, from making a single cell arbitrarily expensive to segment,
+// store and draw. The rest of the run is dropped.
+const maxCarried = 16
+
+// Chars yields the characters of s (grapheme clusters) in order, splitting
+// only as far as the caller reads. (It does check all of s for invalid
+// UTF-8 first, and copies s if it finds any.)
+//
+// A cluster made only of zero-width characters (combining marks, joiners,
+// variation selectors, format characters such as U+200B) joins the
+// character before it, or is dropped if there is none or that is a
+// control, so it never takes a cell of its own; any other cluster is a
+// character, even one that measures zero wide. A character carries at
+// most maxCarried code points after its first. Every control character is
+// a character of its own, even inside a cluster (CR LF is two), and each
+// byte that isn't valid UTF-8 is read as U+FFFD before s is split, so a
+// character is always valid UTF-8, never hides a control, and splitting
+// the joined characters again gives the same characters.
+func Chars(s string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		s = valid(s)
+		var (
+			held    string          // the character being built, if no joins
+			joined  strings.Builder // the character being built, once joined
+			carried int             // code points held carries after its first
+			open    bool            // a character is being built that can take joins
+		)
+		flush := func() bool {
+			c := held
+			if joined.Len() > 0 {
+				c = joined.String()
+				joined = strings.Builder{}
 			}
-			continue
+			held, open = "", false
+			return c == "" || yield(c)
 		}
-		out = append(out, c)
+		// full yields the character as soon as it can carry no more, so
+		// a caller can stop without reading the rest of a run.
+		full := func() bool {
+			if carried < maxCarried {
+				return true
+			}
+			return flush()
+		}
+		start := func(c string) bool {
+			if !flush() {
+				return false
+			}
+			carried = 0
+			for i := range c {
+				if i == 0 {
+					continue
+				}
+				if carried == maxCarried {
+					c = c[:i]
+					break
+				}
+				carried++
+			}
+			held, open = c, !isControl(c)
+			return full()
+		}
+		join := func(c string) bool {
+			if !open {
+				return true // nothing to join: dropped
+			}
+			if joined.Len() == 0 {
+				joined.WriteString(held)
+			}
+			for _, r := range c {
+				if carried == maxCarried {
+					break
+				}
+				joined.WriteRune(r)
+				carried++
+			}
+			return full()
+		}
+		g := displaywidth.StringGraphemes(s)
+		for g.Next() {
+			c := g.Value()
+			var ok bool
+			switch {
+			case isControl(c) || strings.IndexFunc(c, IsControl) < 0:
+				if zeroWidth(c) {
+					ok = join(c)
+				} else {
+					ok = start(c)
+				}
+			default:
+				ok = true
+				for _, r := range c {
+					if ch := string(r); IsControl(r) || !zeroWidth(ch) {
+						ok = start(ch)
+					} else {
+						ok = join(ch)
+					}
+					if !ok {
+						break
+					}
+				}
+			}
+			if !ok {
+				return
+			}
+		}
+		flush()
 	}
-	return out
+}
+
+// zeroWidth reports whether c is made only of zero-width characters, which
+// join the character before them: it measures zero wide, and each code
+// point is a mark or a format character.
+func zeroWidth(c string) bool {
+	if isControl(c) || displaywidth.String(c) != 0 {
+		return false
+	}
+	for _, r := range c {
+		if !unicode.In(r, unicode.Mn, unicode.Me, unicode.Mc, unicode.Cf) {
+			return false
+		}
+	}
+	return true
+}
+
+// valid is s with each byte that isn't valid UTF-8 replaced by U+FFFD.
+func valid(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // isControl reports whether c is one control character: C0, DEL or C1.
@@ -109,9 +237,10 @@ func Picture(c string) string {
 	return "^" + string(r^0x40)
 }
 
-// Printable is s with each control character shown as its Picture.
+// Printable is s with each control character shown as its Picture and
+// each byte that isn't valid UTF-8 as U+FFFD.
 func Printable(s string) string {
-	if strings.IndexFunc(s, IsControl) < 0 {
+	if utf8.ValidString(s) && strings.IndexFunc(s, IsControl) < 0 {
 		return s
 	}
 	var b strings.Builder
@@ -135,6 +264,7 @@ func (e *Editor) Insert(s string) {
 	if s == "" {
 		return
 	}
+	s = valid(s) // so the buffer's bytes line up with the line's
 	before := strings.Join(e.buf[:e.pos], "") + s
 	e.resplit(before+strings.Join(e.buf[e.pos:], ""), len(before))
 }
@@ -313,7 +443,7 @@ func (e *Editor) width(from, to int) int {
 // Width is the width of s as the prompt shows it.
 func Width(s string) int {
 	w := 0
-	for _, c := range Graphemes(s) {
+	for c := range Chars(s) {
 		w += CellWidth(c)
 	}
 	return w

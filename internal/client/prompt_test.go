@@ -415,3 +415,17 @@ func TestPromptCursorJoining(t *testing.T) {
 		t.Errorf("cursor at %d, text ends at %d", f.Cursor.X, end)
 	}
 }
+
+// A prompt draws CR LF as two pictures and invalid UTF-8 as U+FFFD, in its
+// label and its input, never as raw bytes in a cell.
+func TestPromptDrawsControlsAndInvalid(t *testing.T) {
+	c := promptClient(t)
+	c.OpenPrompt(PromptOptions{Fields: []PromptField{{Label: "a\r\nb\xff ", Input: "x\r\ny\xfe"}}})
+	f, err := c.frame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := promptRow(f, c.h-1, 0, f.W); got != "a^M^Jb� x^M^Jy�" {
+		t.Errorf("status row %q", got)
+	}
+}

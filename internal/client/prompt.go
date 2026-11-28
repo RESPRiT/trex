@@ -99,6 +99,7 @@ func (c *Client) OpenPrompt(o PromptOptions) *Prompt {
 		o.Fields = []PromptField{{}}
 	}
 	p := &Prompt{opts: o, ed: lineedit.New(o.Fields[0].Input)}
+	c.message = "" // as in tmux, so a message doesn't hide the prompt
 	c.setOverlay(p)
 	return p
 }

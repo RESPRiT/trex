@@ -48,6 +48,7 @@ func (c *Client) handleInput(ev uv.Event) {
 		c.quit = errDetached
 		return
 	}
+	c.clearMessage(ev)
 	// A pending key table takes the next key before the overlay, so the
 	// prefix works over an overlay that lets the prefix key through.
 	if o := c.overlay; o != nil && !(isKey && c.table != "root") && o.Event(c, ev) {

@@ -1,6 +1,7 @@
 package lineedit
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -176,5 +177,101 @@ func TestJoining(t *testing.T) {
 	e.pos = 1
 	if e.Key("C-h"); e.Text() != "" || e.Cursor() != 0 {
 		t.Errorf("after C-h: %q at %d", e.Text(), e.Cursor())
+	}
+}
+
+// Every control character is a character of its own, even inside a
+// cluster, and invalid UTF-8 comes out as U+FFFD, so a character never
+// carries a control or a raw byte to the terminal.
+func TestGraphemesSanitize(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want []string
+	}{
+		{"a\r\nb", []string{"a", "\r", "\n", "b"}},
+		{"\r\ń", []string{"\r", "\n"}}, // the mark has nothing to join
+		{"a\xffb", []string{"a", "�", "b"}},
+		{"\xff\xfe", []string{"�", "�"}},
+		{"é\xff\r\n", []string{"é", "�", "\r", "\n"}},
+		{"日\x01", []string{"日", "\x01"}},
+	} {
+		got := Graphemes(tc.in)
+		if strings.Join(got, "|") != strings.Join(tc.want, "|") || len(got) != len(tc.want) {
+			t.Errorf("Graphemes(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	if got := Printable("a\xffb\r\n"); got != "a�b^M^J" {
+		t.Errorf("Printable = %q", got)
+	}
+	if got := Width("a\r\nb\xff"); got != 7 {
+		t.Errorf("Width = %d, want 7", got)
+	}
+	e := New("x")
+	e.Insert("\xffy")
+	if e.Text() != "x�y" || e.Cursor() != 3 {
+		t.Errorf("after inserting invalid UTF-8: %q at %d", e.Text(), e.Cursor())
+	}
+}
+
+// A character carries at most maxCarried code points after its first, so
+// a run of zero-width characters costs linear time and a bounded cell.
+func TestCarriedBound(t *testing.T) {
+	zw := strings.Repeat("​", maxCarried)
+	marks := strings.Repeat("́", maxCarried)
+	for _, tc := range []struct {
+		in   string
+		want []string
+	}{
+		{"a" + strings.Repeat("​", 100) + "b", []string{"a" + zw, "b"}},
+		{"a" + strings.Repeat("́", 40) + "b", []string{"a" + marks, "b"}},
+		{"👨‍👩‍👧‍👦", []string{"👨‍👩‍👧‍👦"}},
+	} {
+		if got := Graphemes(tc.in); strings.Join(got, "|") != strings.Join(tc.want, "|") {
+			t.Errorf("Graphemes(%+q) = %+q, want %+q", tc.in, got, tc.want)
+		}
+	}
+	run := "a" + strings.Repeat("​", 100000)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	n := len(Graphemes(run))
+	runtime.ReadMemStats(&after)
+	if a := after.TotalAlloc - before.TotalAlloc; n != 1 || a > 64<<10 {
+		t.Errorf("a run of 100000 zero-width characters: %d characters, %d bytes allocated", n, a)
+	}
+}
+
+// Only a cluster of zero-width characters joins the character before it;
+// one with visible content gets a cell even if it measures zero wide.
+func TestVisibleZeroWidthCluster(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want []string
+	}{
+		{"؀1", []string{"؀1"}},
+		{"x؀1", []string{"x", "؀1"}},
+		{"؀", nil}, // a lone format character: dropped
+		{"a️", []string{"a️"}},
+	} {
+		if got := Graphemes(tc.in); strings.Join(got, "|") != strings.Join(tc.want, "|") || len(got) != len(tc.want) {
+			t.Errorf("Graphemes(%+q) = %+q, want %+q", tc.in, got, tc.want)
+		}
+	}
+	if w := Width("؀1"); w != 1 {
+		t.Errorf("Width = %d, want 1", w)
+	}
+}
+
+// Splitting is stable: an editor set from text with invalid bytes holds
+// the characters its own text splits into, at the same widths.
+func TestSplitStable(t *testing.T) {
+	for _, s := range []string{"é👨\xc3\xc3\xffि", "a\r\n\xff́", "x" + strings.Repeat("́", 30) + "\xff"} {
+		e := New(s)
+		again := Graphemes(e.Text())
+		if strings.Join(e.buf, "|") != strings.Join(again, "|") || len(e.buf) != len(again) {
+			t.Errorf("New(%+q): buf %+q, Graphemes(Text()) %+q", s, e.buf, again)
+		}
+		if w := e.width(0, len(e.buf)); w != Width(e.Text()) {
+			t.Errorf("New(%+q): width %d, Width(Text()) %d", s, w, Width(e.Text()))
+		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Renderer draws frames to the outer terminal.
@@ -121,6 +122,12 @@ func (r *Renderer) Draw(f *Frame) error {
 			r.setStyle(c.Style)
 			b.WriteString(c.Text)
 			r.curX += int(c.Width)
+			if len(c.Text) > 1 && utf8.RuneCountInString(c.Text) > 1 {
+				// The terminal may not give a cluster the width we
+				// do: place the next cell explicitly, so a row never
+				// runs long (and scrolls the screen from the bottom).
+				r.curX = -1
+			}
 		}
 	}
 

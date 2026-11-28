@@ -14,9 +14,11 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"golang.org/x/term"
@@ -24,6 +26,7 @@ import (
 	"github.com/RESPRiT/trex/internal/command"
 	"github.com/RESPRiT/trex/internal/keys"
 	"github.com/RESPRiT/trex/internal/layout"
+	"github.com/RESPRiT/trex/internal/lineedit"
 	"github.com/RESPRiT/trex/internal/pane"
 	"github.com/RESPRiT/trex/internal/render"
 	"github.com/RESPRiT/trex/internal/rex"
@@ -579,11 +582,11 @@ func (c *Client) flashErr(err error) {
 // the server put it, including a conflict for session.new_window, which
 // means a limit was reached.
 func (c *Client) handleAsyncErr(err error) {
-	log.Printf("async: %v", err)
 	var ce *rex.CallError
 	var apiErr *rex.APIError
 	if len(c.view.Windows) == 0 && errors.As(err, &ce) && noWindowMethods[ce.Method] &&
 		errors.As(err, &apiErr) && apiErr.Code == "conflict" {
+		log.Printf("async: %v", err) // flash logs only the hint
 		c.flash(c.msgNoWindows())
 		return
 	}
@@ -625,13 +628,52 @@ var quietMethods = map[string]bool{
 	"session.own_block":                true,
 }
 
-// flash shows msg in the status line for three seconds.
+// messageTime is how long a message shows unless a key clears it first.
+// tmux's display-time defaults to 750 ms; trex keeps its messages longer.
+const messageTime = 3 * time.Second
+
+// maxMessage is the most runes of a message flash keeps, once printable:
+// more than any status row shows, and a bound on the work of drawing it.
+const maxMessage = 512
+
+// flash shows msg in the status line for messageTime, or until a key is
+// pressed, and logs it, since a message too long for the row is cut.
 func (c *Client) flash(msg string) {
-	c.message = printable(msg)
-	c.msgUntil = time.Now().Add(3 * time.Second)
+	c.message = capMessage(msg)
+	log.Printf("message: %q", c.message)
+	c.msgUntil = time.Now().Add(messageTime)
 	c.dirty = true
 	c.msgTimer.Stop()
-	c.msgTimer = c.after(3100*time.Millisecond, func() { c.dirty = true })
+	c.msgTimer = c.after(messageTime+100*time.Millisecond, func() { c.dirty = true })
+}
+
+// capMessage is msg with each control character shown as ^X, cut on a
+// character boundary to at most maxMessage runes. It splits no more of
+// msg into characters than it keeps.
+func capMessage(msg string) string {
+	var b strings.Builder
+	n := 0
+	for ch := range lineedit.Chars(msg) {
+		p := lineedit.Picture(ch)
+		if n += utf8.RuneCountInString(p); n > maxMessage {
+			break
+		}
+		b.WriteString(p)
+	}
+	return b.String()
+}
+
+// clearMessage clears a showing message when input that clears it, as in
+// tmux, arrives: a key press or a paste. (A mouse event belongs here too
+// once trex reads the mouse.) The input is then handled as usual.
+func (c *Client) clearMessage(ev uv.Event) {
+	switch ev.(type) {
+	case uv.KeyPressEvent, uv.PasteEvent:
+		if c.message != "" {
+			c.message = ""
+			c.dirty = true
+		}
+	}
 }
 
 func (c *Client) resize() {

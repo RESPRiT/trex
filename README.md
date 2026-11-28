@@ -41,6 +41,16 @@ apply). trex's own commands follow tmux's defaults, after the prefix
 | `[` / `PgUp` | copy mode / copy mode, scrolled up a page |
 | prefix twice | send the prefix key itself |
 
+As in tmux, a message (an error, say) takes the whole status line until a
+key is pressed or three seconds pass. The key that dismisses it still does
+its normal job, and a paste dismisses it too. tmux's default is 0.75
+seconds; trex shows a message for 3. A message covers a prompt on the
+status line until it is dismissed. Messages are also written to the log
+(`TREX_LOG`). On a narrow terminal the indicators at the right (the pending
+prefix, "reconnecting…") are kept and the window list is cut. Control
+characters in names and messages are shown as `^X`, and invalid bytes as
+`�`.
+
 Copy mode freezes the focused pane and lets you scroll back through its
 history with tmux's default `copy-mode-vi` keys: `h` `j` `k` `l` and the
 arrows, `w` `b` `e` (and `W` `B` `E`), `0` `^` `$`, `H` `M` `L`, `g` `G`,
