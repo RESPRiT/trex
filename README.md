@@ -278,7 +278,8 @@ stays as trex last set it. So does a title after a forced exit (a stuck
 trex ending itself after a stop signal). A pane's terminal in Rex has no
 title stack, so with trex running inside a pane, the outer title quotes
 the inner trex's title as the pane's, and keeps showing the inner trex's
-last title after it exits.
+last title after it exits. `-title=false` leaves your terminal's
+title alone, as tmux does by default (its `set-titles` is off).
 
 A bell in a pane in another window marks that window in the status line
 (`1:vim!`, reversed) until you switch to it, as in tmux. A bell from the

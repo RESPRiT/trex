@@ -40,6 +40,7 @@ func main() {
 	prefix := flag.String("prefix", "ctrl+b", "prefix key for trex commands")
 	truecolor := flag.Bool("truecolor", detectTruecolor(), "use 24-bit color")
 	mouse := flag.Bool("mouse", true, "use the mouse, like tmux's mouse option (-mouse=false leaves it to the terminal)")
+	title := flag.Bool("title", true, "set the terminal's title, like tmux's set-titles on (-title=false leaves it alone)")
 	flag.Usage = usage
 	flag.Parse()
 	// Before any server call, so a bad prefix creates no session.
@@ -93,7 +94,7 @@ func main() {
 		if err != nil {
 			fatal(err)
 		}
-		attach(conn, id, client.Options{Prefix: *prefix, Truecolor: *truecolor, Mouse: *mouse})
+		attach(conn, id, client.Options{Prefix: *prefix, Truecolor: *truecolor, Mouse: *mouse, Titles: *title})
 	case "new":
 		payload := map[string]any{
 			"initial_windows": []any{map[string]any{"layout": map[string]any{"block": map[string]any{"flavor": "com.superlogical.terminal.shell"}}}},
@@ -107,7 +108,7 @@ func main() {
 		if err := conn.Call(context.Background(), "session.create", payload, &res); err != nil {
 			fatal(err)
 		}
-		attach(conn, res.SessionID, client.Options{Prefix: *prefix, Truecolor: *truecolor, Mouse: *mouse})
+		attach(conn, res.SessionID, client.Options{Prefix: *prefix, Truecolor: *truecolor, Mouse: *mouse, Titles: *title})
 	default:
 		usage()
 		os.Exit(2)
@@ -139,7 +140,6 @@ func signalStatus(sig os.Signal) int {
 // On an error, trex exits, which closes it.
 func attach(conn *rex.Conn, id string, opts client.Options) {
 	opts.SignalStatus = signalStatus
-	opts.Titles = true
 	err := client.Attach(conn, id, os.Stdin, os.Stdout, opts)
 	line, toStderr, status := attachResult(err)
 	w := os.Stdout
