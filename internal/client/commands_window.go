@@ -12,13 +12,15 @@ func init() {
 		ViewChanging: true, Check: checkNoShellCommand("new-window")}, cmdNewWindow)
 	commands.Register(command.Spec{Name: "next-window", Alias: "next", ViewChanging: true}, cmdNextWindow)
 	commands.Register(command.Spec{Name: "previous-window", Alias: "prev", ViewChanging: true}, cmdPreviousWindow)
-	commands.Register(command.Spec{Name: "select-window", Alias: "selectw", Flags: "t:", Usage: "[-t target-window]", ViewChanging: true}, cmdSelectWindow)
+	commands.Register(command.Spec{Name: "select-window", Alias: "selectw", Flags: "lTt:", Usage: "[-lT] [-t target-window]", ViewChanging: true}, cmdSelectWindow)
+	commands.Register(command.Spec{Name: "last-window", Alias: "last", Flags: "t:", Usage: "[-t target-session]", ViewChanging: true}, cmdLastWindow)
 	commands.Register(command.Spec{Name: "rename-window", Alias: "renamew", Flags: "t:", MinArgs: 1, MaxArgs: 1,
 		Usage: "[-t target-window] new-name", ViewChanging: true}, cmdRenameWindow)
 
 	bindDefault("prefix", "c", "new-window", "Create a new window")
 	bindDefault("prefix", "n", "next-window", "Select the next window")
 	bindDefault("prefix", "p", "previous-window", "Select the previous window")
+	bindDefault("prefix", "l", "last-window", "Select the previously current window")
 	for i := range 10 {
 		n := strconv.Itoa(i)
 		bindDefault("prefix", n, "select-window -t :="+n, "Select window "+n)
@@ -54,16 +56,49 @@ func cmdPreviousWindow(x *Ctx, _ *command.Args) error {
 	return nil
 }
 
+// cmdSelectWindow switches to the window -t names. As in tmux, -l
+// switches to the last window instead (-t, if given, must still name a
+// window), and -T to the last window when -t names the current one, so
+// that select-window -T -t 1 goes back and forth; without -t, -T is
+// last-window.
 func cmdSelectWindow(x *Ctx, a *command.Args) error {
-	if !a.Has('t') {
+	if !a.Has('t') && !a.Has('l') && !a.Has('T') {
 		return nil // the current window is already selected
 	}
 	w, err := x.Window(a)
 	if errors.Is(err, errNoMouseTarget) {
 		return errors.New("select-window: " + err.Error())
 	}
-	if err != nil {
+	if err != nil || w == nil {
 		return err
+	}
+	if a.Has('l') || a.Has('T') && w.WindowID == x.c.view.ActiveWindowID {
+		return goLastWindow(x)
+	}
+	x.goView("session.focus_window", map[string]any{"session_id": x.c.session, "window_id": w.WindowID})
+	return nil
+}
+
+// cmdLastWindow switches to the last window (see focusTrack). -t, if
+// given, must name the attached session, as rename-session's.
+func cmdLastWindow(x *Ctx, a *command.Args) error {
+	if t, ok := a.Get('t'); ok {
+		if err := x.sessionTarget(t); err != nil {
+			return err
+		}
+	}
+	return goLastWindow(x)
+}
+
+// goLastWindow switches to the last window, or fails with tmux's error
+// if there is none. The last window is the view's: pressed again before
+// the server's view of the first switch is in (on a slow link, say), it
+// names the same window again, which changes nothing, where tmux goes
+// back. (Within one list the second waits for the first's view.)
+func goLastWindow(x *Ctx) error {
+	w := x.c.lastWindow()
+	if w == nil {
+		return errNoLastWindow
 	}
 	x.goView("session.focus_window", map[string]any{"session_id": x.c.session, "window_id": w.WindowID})
 	return nil

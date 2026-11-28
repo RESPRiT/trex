@@ -851,8 +851,9 @@ func TestViewCommandsUseGoView(t *testing.T) {
 	// Arguments that make a command send its call; a command not listed
 	// runs bare.
 	variants := map[string][]string{
-		"select-window":  {"select-window -t 1"},
-		"select-pane":    {"select-pane -D", "select-pane -t :.+"},
+		"select-window":  {"select-window -t 1", "select-window -l", "select-window -T"},
+		"select-pane":    {"select-pane -D", "select-pane -t :.+", "select-pane -l"},
+		"last-pane":      {"last-pane", "last-pane -Z"},
 		"resize-pane":    {"resize-pane -Z"},
 		"rename-window":  {"rename-window x"},
 		"rename-session": {"rename-session x"},
@@ -866,6 +867,8 @@ func TestViewCommandsUseGoView(t *testing.T) {
 		}
 		for _, line := range lines {
 			c, rec := testClient(t, "ctrl+b")
+			withLast(c) // for last-window, last-pane and -l
+			rec.calls = nil
 			runCmd(c, SrcKey, line)
 			var sent []string
 			for _, cl := range rec.calls {

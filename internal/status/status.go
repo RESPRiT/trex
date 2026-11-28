@@ -39,6 +39,7 @@ type Window struct {
 	Label  string
 	Active bool
 	Bell   bool // a bell rang in it since it was last active
+	Last   bool // the last window, current before the active one
 }
 
 // Model is what the status line shows.
@@ -56,8 +57,9 @@ type Model struct {
 }
 
 // Span is the columns a window's entry takes on the status line, from
-// Start up to End (not included): the part of its index, name and flag
-// (* for the active window, ! for a bell) drawn, not the space after it.
+// Start up to End (not included): the part of its index, name and flags
+// (* for the active window, ! for a bell, - for the last window) drawn,
+// not the space after it.
 type Span struct{ Start, End int }
 
 // Layout is where Draw put things on the row.
@@ -93,11 +95,11 @@ type Layout struct {
 // session wider than the row is cut at its edge.
 //
 // A window shows as its number (Base and its position), ':', its label
-// and its flag, then a space:
-// the flag is '*' for the active window and '!' for another in which a
-// bell rang, which is drawn in the bell style; the active window never
-// shows '!'. A window without a flag has none, so the space follows its
-// label.
+// and its flags, then a space: '*' for the active window, '!' for another
+// in which a bell rang, which is drawn in the bell style, and '-' for the
+// last window, after the '!' as tmux orders them; the active window never
+// shows '!' or '-'. A window without a flag has none, so the space
+// follows its label.
 //
 // When the window list is wider than its columns, they show the part of
 // it around the active window, with '<' and '>' where it goes on past
@@ -316,13 +318,14 @@ func list(f *render.Frame, y, x0, end, full int, ws []Window, base int) []Span {
 		// The space after a window is in the status style, as tmux's
 		// window-status-separator is, except after the active window,
 		// whose bold a space doesn't show.
-		st, flag, sep := styleStatus, "", styleStatus
+		st, sep := styleStatus, styleStatus
 		switch {
 		case w.Active:
-			st, flag, sep = styleActive, "*", styleActive
+			st, sep = styleActive, styleActive
 		case w.Bell:
-			st, flag = styleBell, "!" // the active window never shows '!'
+			st = styleBell
 		}
+		flag := flags(w)
 		s.from, s.to = -1, -1
 		s.text(strconv.Itoa(base+i)+":", st)
 		s.text(label(i), st)
@@ -373,7 +376,7 @@ func btoi(b bool) int {
 }
 
 // entryWidth is the width of the entry of the window numbered i: its
-// number, ':', label (w's, as clipped) and flag, or more than limit if that is larger and limit
+// number, ':', label (w's, as clipped) and flags, or more than limit if that is larger and limit
 // isn't negative: it then reads no further than limit cells' worth of
 // the label.
 func entryWidth(i int, w Window, label string, limit int) int {
@@ -381,13 +384,28 @@ func entryWidth(i int, w Window, label string, limit int) int {
 	for j := i; j >= 10; j /= 10 {
 		n++
 	}
-	if w.Active || w.Bell {
-		n++ // the flag
-	}
+	n += len(flags(w))
 	if limit < 0 {
 		return n + widthUpTo(label, int(^uint(0)>>1))
 	}
 	return n + widthUpTo(label, max(limit-n, 0))
+}
+
+// flags is w's flags, in tmux's order: '!' for a bell, '*' for the
+// active window, '-' for the last; the active window never shows the
+// others.
+func flags(w Window) string {
+	switch {
+	case w.Active:
+		return "*"
+	case w.Bell && w.Last:
+		return "!-"
+	case w.Bell:
+		return "!"
+	case w.Last:
+		return "-"
+	}
+	return ""
 }
 
 // strip draws text laid out along a strip of columns, of which columns lo

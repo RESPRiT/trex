@@ -403,6 +403,7 @@ func TestDefaultBindings(t *testing.T) {
 		"%": "split-window -h", `"`: "split-window -v", "o": "select-pane -t :.+",
 		"Up": "select-pane -U", "Down": "select-pane -D", "Left": "select-pane -L", "Right": "select-pane -R",
 		"z": "resize-pane -Z", "x": "kill-pane", "r": "refresh-client", "C-b": "send-prefix",
+		"l": "last-window", ";": "last-pane",
 		"[": "copy-mode", "PPage": "copy-mode -u",
 		":": "command-prompt", "?": "list-keys -N",
 		",": `command-prompt -I '#W' "rename-window -- '%%'"`,

@@ -767,7 +767,7 @@ bind g command-prompt 'display ${HOME}/%%'
 func TestReparseMarks(t *testing.T) {
 	reparses := []string{"if-shell", "bind-key", "command-prompt"}
 	parsesNone := []string{
-		"=", "copy-mode", "detach-client", "display-message", "kill-pane", "list-keys", "new-window", "next-window",
+		"=", "copy-mode", "detach-client", "display-message", "kill-pane", "last-pane", "last-window", "list-keys", "new-window", "next-window",
 		"previous-window", "refresh-client", "rename-session", "rename-window", "resize-pane", "select-pane",
 		"select-window", "send-keys", "send-prefix", "set-option", "set-window-option", "show-messages",
 		"show-options", "show-window-options", "source-file", "split-window", "unbind-key",

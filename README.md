@@ -84,8 +84,10 @@ apply). trex's own commands follow tmux's defaults, after the prefix
 | `d` | detach |
 | `c` | new window |
 | `n` / `p` / `0`–`9` | next / previous / numbered window |
+| `l` | the last window (the one current before) |
 | `%` / `"` | split right / below |
 | `o`, arrows | next pane / pane in that direction |
+| `;` | the last pane (the one focused before) |
 | `z` | zoom the focused pane |
 | `x` | close the focused pane |
 | `,` / `$` | rename the window / the session |
@@ -133,6 +135,40 @@ nothing; two sessions may share a name; and a session renamed outside
 trex may hold a `:`, which then can't be named in a target's session
 part. A name accepted at `prefix ,` or `prefix $` goes into the command
 history, as in tmux, so `prefix :` and Up offer it.
+
+`prefix l` (`last-window`, `last`) goes back to the window that was
+current before this one, and `prefix ;` (`last-pane`, `lastp`) to the
+pane focused before this one in the window, so pressing either again
+goes back and forth; the status line marks the last window with `-`
+after its name (`1:vim-`, after a bell's `!`: `1:vim!-`). As in tmux,
+trex keeps a stack of the windows that were current, and one of panes
+per window, so a window's last pane survives a trip to another window,
+and when the last window or pane closes, the one before it in the stack
+takes its place; with nothing left, `no last window` or `no last pane`,
+except that, as in tmux, `last-pane` in a window of exactly two panes
+(floating ones counted) goes to the other one (the `!` target doesn't).
+The stacks follow what the server shows, whoever made the change
+(another client, a click, a Lua binding), and are by ID, so moving or
+renumbering windows changes nothing; they last through a reconnect, but
+start empty when trex attaches (tmux's server remembers the last window
+for any client; the two-pane rule above still works), and only switches trex saw count: a
+window that was current only between two of the server's updates
+isn't remembered. When the current window or pane closes, Rex picks the
+one to show (the one current before it, as tmux does), and the last is
+then the next one down the stack. The
+commands are `last-window [-t target-session]`, whose `-t` can only
+name the attached session (as `rename-session`'s), and `last-pane [-Z]
+[-t target-window]`, where `-Z` keeps a zoomed window zoomed, on the
+last pane; tmux's `-d` and `-e` (input off and on) aren't there. tmux's
+`select-window -l` and `select-pane -l` (with `-Z`, and winning over
+`-U`, `-D`, `-L` and `-R`, as in tmux) do the same, and `select-window
+-T` goes to the last window when its target is already current; plain
+`select-pane -Z` isn't there. In a list, a command after another sees
+what the one before changed: `select-window -t 2 ; last-window` comes
+back. Unlike tmux, `last-pane -t` on another window switches to it (see
+below), and `prefix l` or `prefix ;` pressed twice before the server has
+shown the first switch (on a slow link) goes to the same window or pane
+again, where tmux goes back.
 
 In `command-prompt`'s `-p` and `-I` fields, `#S` (the session's
 name), `#W` (the window's name as the status line shows it), `#I` (its
@@ -305,7 +341,7 @@ arguments, trex reports that line and carries on with the rest. Each
 problem is reported as `file:line: message`: as an error if tmux would
 refuse it too (an unknown command, a bad flag, a bad option or value, a
 failed bind), or as skipped if only trex can't do it: a tmux command
-trex doesn't have (`run-shell`, `last-window`...), a flag tmux takes and
+trex doesn't have (`run-shell`, `swap-pane`...), a flag tmux takes and
 trex doesn't (`resize-pane -L: not supported in trex`), a command given
 to `new-window` or `split-window` (`trex runs no command given to it`),
 `send-keys` with keys, a copy-mode command tmux has and trex doesn't,
@@ -512,7 +548,7 @@ characters in names and messages are shown as `^X`, and invalid bytes as
 `�`.
 
 Commands take tmux's `-t` targets (`select-window`, `rename-window`,
-`select-pane`, `kill-pane`, `split-window`, `resize-pane`, `copy-mode`,
+`last-pane`, `select-pane`, `kill-pane`, `split-window`, `resize-pane`, `copy-mode`,
 `send-keys -X`, `if-shell -F`), in the forms Rex's windows and panes can express. A window
 target is `[session:]window`, split at the first `:`; a pane target is
 `[session:]window.pane`, `.pane`, or a bare word, split at the last `.`
@@ -528,8 +564,9 @@ target (`-t work` looks for a window called work: use `-t work:`).
 | `=name` | that name exactly | `-t =logs` |
 | `^` / `$` | the first / last window | `-t ^`, `-t :$` |
 | `+` / `-`, `+N` / `-N` | the next / previous window or pane, or N on, wrapping | `-t +`, `-t .-2` |
+| `!` | the last window, or the window's last pane (see above) | `-t :!`, `-t !`, `-t :.!` |
 
-The long forms `{start}`, `{end}`, `{next}` and `{previous}` work too
+The long forms `{start}`, `{end}`, `{last}`, `{next}` and `{previous}` work too
 (tmux reads them unquoted as a `{ }` block, so there they must be
 quoted, `'{end}'`; trex takes them either way). As
 in tmux, a lone `$` is a session ID (`can't find session: $`): the last
@@ -556,16 +593,15 @@ prompt was opened in, until a command that changes the view has run,
 even if another client has switched windows since, and fails if that
 pane has closed; but a prompt opened while a command list was still
 waiting (see below) acts on the view as it is when its turn comes.
-Errors are tmux's: `prefix 9` with no window 9 says `can't find window: 9`.
-Not yet: `!` and `{last}` (the
-last window or pane, which nothing tracks yet: they say not found). Not
+Errors are tmux's: `prefix 9` with no window 9 says `can't find window: 9`,
+and `-t !` with no last window `can't find window: !`. Not
 supported: `@`, `%` and `$` IDs, patterns such as `ed*`, `{marked}` and
 `~`, `{left-of}` and the other position words, other sessions, and
 window names with a `:`; a name with a `.` works only before a pane
 (`-t a.b.0` is pane 0 of window `a.b`, but a bare or `:a.b` pane target
 isn't that window). Unlike tmux, a target in another window often
 switches to it, as Rex focuses the pane there: `select-pane -t`,
-`split-window -t`, and `resize-pane -Z -t` on a pane that isn't its
+`last-pane -t`, `select-pane -l -t`, `split-window -t`, and `resize-pane -Z -t` on a pane that isn't its
 window's focused one (zooming a window's focused pane leaves you where
 you are). `resize-pane -Z -t` on a pane of a zoomed window that isn't
 the focused one unzooms the window and focuses that pane, where tmux
@@ -825,7 +861,8 @@ last title after it exits. `-title=false` leaves your terminal's
 title alone, as tmux does by default (its `set-titles` is off).
 
 A bell in a pane in another window marks that window in the status line
-(`1:vim!`, reversed) until you switch to it, as in tmux. A bell from the
+(`1:vim!`, reversed) until you switch to it, as in tmux; on the last
+window the `!` comes before its `-` (`1:vim!-`). A bell from the
 focused pane of the window you are looking at rings your terminal, at
 most once every 500 ms; one sooner is dropped. Bells from the window's
 other panes ring nothing. A bell that comes just as windows are created

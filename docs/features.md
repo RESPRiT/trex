@@ -190,7 +190,7 @@ feature request.
 
 ### #18 Last window and last pane
 
-**Status Quo:** None.
+**Status Quo:** `prefix l` (`last-window [-t target-session]`) and `prefix ;` (`last-pane [-Z] [-t target-window]`), tmux's notes, go back to the window current before and the pane focused before (internal/client/last.go). As in tmux, a stack of windows and one of panes per window, updated as each view is installed (`installView`), whoever changed it; a closed entry leaves and the next one down is last; two panes and no last: the other. `!`/`{last}`, `select-window -l`/`-T`, `select-pane -l [-Z]` and the status line's `-` (`!-` with a bell) follow it. Differs from tmux: no last window (or pane, with 3+ panes) until a switch after attaching; `last-pane -t` on another window switches to it; two presses before the view comes go to the same place. Not built: `-d`/`-e`; plain `select-pane -Z`; other sessions.
 
 **Proposed Change:** `prefix l` (last window) and `prefix ;` (last pane), tracked client-side.
 

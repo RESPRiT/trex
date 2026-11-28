@@ -12,7 +12,8 @@ import (
 func init() {
 	commands.Register(command.Spec{Name: "split-window", Alias: "splitw", Flags: "c:hvt:", MaxArgs: -1,
 		Usage: "[-hv] [-c start-directory] [-t target-pane]", ViewChanging: true, Check: checkNoShellCommand("split-window")}, cmdSplitWindow)
-	commands.Register(command.Spec{Name: "select-pane", Alias: "selectp", Flags: "DLRUt:", Usage: "[-DLRU] [-t target-pane]", ViewChanging: true}, cmdSelectPane)
+	commands.Register(command.Spec{Name: "select-pane", Alias: "selectp", Flags: "DLlRUZt:", Usage: "[-DLlRUZ] [-t target-pane]", ViewChanging: true, Check: checkSelectPane}, cmdSelectPane)
+	commands.Register(command.Spec{Name: "last-pane", Alias: "lastp", Flags: "Zt:", Usage: "[-Z] [-t target-window]", ViewChanging: true}, cmdLastPane)
 	commands.Register(command.Spec{Name: "resize-pane", Alias: "resizep", Flags: "Zt:", Usage: "[-Z] [-t target-pane]", ViewChanging: true}, cmdResizePane)
 	commands.Register(command.Spec{Name: "kill-pane", Alias: "killp", Flags: "t:", Usage: "[-t target-pane]", ViewChanging: true}, cmdKillPane)
 	commands.Register(command.Spec{Name: "send-keys", Alias: "send", Flags: "MXN:t:", MaxArgs: -1,
@@ -21,6 +22,7 @@ func init() {
 	bindDefault("prefix", "%", "split-window -h", "Split window horizontally")
 	bindDefault("prefix", `"`, "split-window -v", "Split window vertically")
 	bindDefault("prefix", "o", "select-pane -t :.+", "Select the next pane")
+	bindDefault("prefix", ";", "last-pane", "Move to the previously active pane")
 	bindDefaultRepeat("prefix", "Up", "select-pane -U", "Select the pane above the active pane")
 	bindDefaultRepeat("prefix", "Down", "select-pane -D", "Select the pane below the active pane")
 	bindDefaultRepeat("prefix", "Left", "select-pane -L", "Select the pane to the left of the active pane")
@@ -64,7 +66,9 @@ var paneDirections = []struct {
 // -t :.+ (when the Ctx has no pane), a relative move Rex does itself, or
 // else focuses a pane: -t's,
 // or without flags the Ctx's (a mouse binding's pane), if it isn't
-// focused already.
+// focused already. -l is last-pane, in the window of the pane -t names
+// (the current one without it), with -Z to keep the zoom; as in tmux,
+// -l wins over -U, -D, -L and -R.
 func cmdSelectPane(x *Ctx, a *command.Args) error {
 	dir := ""
 	n := 0
@@ -75,6 +79,16 @@ func cmdSelectPane(x *Ctx, a *command.Args) error {
 		}
 	}
 	t, hasT := a.Get('t')
+	if a.Has('l') {
+		block, err := x.Pane(a)
+		if errors.Is(err, errNoMouseTarget) {
+			return errors.New("select-pane: " + err.Error())
+		}
+		if err != nil || block == "" {
+			return err
+		}
+		return goLastPane(x, x.c.windowOf(block), a.Has('Z'))
+	}
 	if hasT {
 		n++
 	}
@@ -95,15 +109,89 @@ func cmdSelectPane(x *Ctx, a *command.Args) error {
 		if err != nil || block == "" {
 			return err
 		}
-		// Already focused, unless a focus call for another block is in
-		// flight: the view doesn't show it yet.
-		f := x.c.focusing
-		other := f.block != "" && f.gen == x.c.gen && f.block != block
-		if win := x.c.activeWindow(); win != nil && win.FocusedBlockID == block && !other {
-			return nil
-		}
-		x.focusBlock(block)
+		x.selectBlock(block)
 	}
+	return nil
+}
+
+// checkSelectPane: -Z only with -l (last-pane -Z). Without -l it is
+// refused as a config words a flag tmux takes and trex doesn't.
+func checkSelectPane(a *command.Args) error {
+	if a.Has('Z') && !a.Has('l') {
+		return unsupportedf("select-pane -Z: %v", command.ErrUnsupported)
+	}
+	return nil
+}
+
+// selectBlock focuses block, unless it is focused already.
+func (x *Ctx) selectBlock(block string) {
+	// Already focused, unless a focus call for another block is in
+	// flight: the view doesn't show it yet.
+	f := x.c.focusing
+	other := f.block != "" && f.gen == x.c.gen && f.block != block
+	if win := x.c.activeWindow(); win != nil && win.FocusedBlockID == block && !other {
+		return
+	}
+	x.focusBlock(block)
+}
+
+// cmdLastPane focuses the last pane (see focusTrack) of the window -t
+// names, the current one without it. Unlike tmux, which changes that
+// window's active pane where it is, a window other than the active one
+// becomes active, as Rex focuses the pane there. -Z keeps the zoom, as
+// in tmux (see goLastPane); without -Z, Rex ends the zoom of the
+// window's layout when focus moves to another of its panes, and a
+// floating pane's when focus moves anywhere, as tmux unzooms.
+func cmdLastPane(x *Ctx, a *command.Args) error {
+	w, err := x.Window(a)
+	if errors.Is(err, errNoMouseTarget) {
+		return errors.New("last-pane: " + err.Error())
+	}
+	if err != nil || w == nil {
+		return err
+	}
+	return goLastPane(x, w, a.Has('Z'))
+}
+
+// goLastPane focuses w's last pane, or fails with tmux's error if it has
+// none. With keepZoom, if the zoom of the last pane's layer is on (the
+// layout's for a tiled pane, the floating layers' for a floating one,
+// as cmdResizePane reads them), it is focused zoomed in one call
+// (session.zoom_block), so the window stays zoomed.
+//
+// As in tmux's cmd-select-pane.c, a window with no last pane and exactly
+// two panes goes to the other one (a pane never visited, such as one
+// split with -d, or both at attach). The panes counted are all those
+// paneOrder lists, floating ones included: tmux has no floating panes,
+// and a floating pane is one Rex focuses and prefix o reaches like any
+// other. The ! and {last} targets have no such fallback, as in tmux.
+//
+// The last pane is the view's: pressed again before the server's view
+// of the first focus is in (on a slow link, say), it names the same pane
+// again, which changes nothing, where tmux goes back.
+func goLastPane(x *Ctx, w *rex.Window, keepZoom bool) error {
+	if w == nil {
+		return errNoLastPane
+	}
+	b := x.c.lastPane(w)
+	if order := paneOrder(w); b == "" && len(order) == 2 && slices.Contains(order, w.FocusedBlockID) {
+		b = order[0]
+		if b == w.FocusedBlockID {
+			b = order[1]
+		}
+	}
+	if b == "" {
+		return errNoLastPane
+	}
+	zoomed := w.ZoomedBlockID != "" && w.ZoomedBlockID != w.TiledZoomedBlockID // the floating layers'
+	if t := w.Tiled(); t != nil && slices.ContainsFunc(t.Blocks, func(bl rex.Block) bool { return bl.BlockID == b }) {
+		zoomed = w.TiledZoomedBlockID != ""
+	}
+	if keepZoom && zoomed {
+		x.goView("session.zoom_block", map[string]any{"session_id": x.c.session, "block_id": b, "zoom": true})
+		return nil
+	}
+	x.selectBlock(b)
 	return nil
 }
 

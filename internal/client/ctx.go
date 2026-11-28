@@ -182,14 +182,14 @@ func (x *Ctx) WindowArg(a *command.Args, flag byte) (*rex.Window, error) {
 // is the Ctx's pane's, or the active window, and the current pane the
 // Ctx's pane, or that window's focused one. A Ctx pane that has left the
 // view leaves neither, and relative targets fail (errCtxPaneClosed).
-// Nothing tracks the last window or pane yet.
+// The last window and panes are the client's (last.go).
 func (x *Ctx) targetEnv() *targetEnv {
 	e := &targetEnv{
 		view:       x.c.view,
 		session:    x.c.session,
 		label:      x.c.windowLabel,
-		lastWindow: func() *rex.Window { return nil },
-		lastPane:   func(*rex.Window) string { return "" },
+		lastWindow: x.c.lastWindow,
+		lastPane:   x.c.lastPane,
 		windowNums: x.c.windowNumbers(),
 		paneNums:   x.c.paneNumbers(),
 	}

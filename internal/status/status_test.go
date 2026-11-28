@@ -92,6 +92,34 @@ func TestDraw(t *testing.T) {
 			styles: "----BBBBBIIII-------",
 		},
 		{
+			name:   "the last window, in the status style",
+			w:      30,
+			m:      Model{Session: "work", Windows: []Window{{Label: "vim", Last: true}, {Label: "sh", Active: true}, {Label: "logs"}}},
+			text:   "[work] 0:vim- 1:sh* 2:logs    ",
+			styles: "--------------BBBBBB----------",
+		},
+		{
+			name:   "the last window with a bell: ! then -, in the bell style",
+			w:      30,
+			m:      Model{Session: "work", Windows: []Window{{Label: "vim"}, {Label: "b", Bell: true, Last: true}, {Label: "sh", Active: true}}},
+			text:   "[work] 0:vim 1:b!- 2:sh*      ",
+			styles: "-------------IIIII-BBBBBB-----",
+		},
+		{
+			name:   "the last window's flag cut at the edge",
+			w:      13,
+			m:      Model{Session: "s", Windows: []Window{{Label: "a"}, {Label: "bb", Bell: true, Last: true}, {Label: "c"}}},
+			text:   "[s] 0:a 1:bb>",
+			styles: "--------IIII-",
+		},
+		{
+			name:   "the last window numbered from 1",
+			w:      30,
+			m:      Model{Session: "work", Base: 1, Windows: []Window{{Label: "vim", Last: true}, {Label: "sh", Active: true}}},
+			text:   "[work] 1:vim- 2:sh*           ",
+			styles: "--------------BBBBBB----------",
+		},
+		{
 			name:   "a bell cut at the edge",
 			w:      15,
 			m:      Model{Session: "s", Windows: []Window{{Label: "a"}, {Label: "bb", Bell: true}}},
@@ -477,6 +505,23 @@ func TestSpans(t *testing.T) {
 			[]Span{{4, 9}, {10, 15}, {16, 20}}},
 		{"bell cut after its flag", 15, Model{Session: "s", Windows: []Window{{Label: "ab", Active: true}, {Label: "cd", Bell: true}}},
 			[]Span{{4, 9}, {10, 15}}},
+		// So is the last window's, after a bell's as in tmux.
+		{"last", 40, Model{Session: "s", Windows: []Window{{Label: "ab", Active: true}, {Label: "cd", Last: true}, {Label: "ef"}}},
+			[]Span{{4, 9}, {10, 15}, {16, 20}}},
+		{"last with a bell", 40, Model{Session: "s", Windows: []Window{{Label: "ab", Active: true}, {Label: "cd", Bell: true, Last: true}, {Label: "ef"}}},
+			[]Span{{4, 9}, {10, 16}, {17, 21}}},
+		{"last before the active", 40, Model{Session: "s", Windows: []Window{{Label: "cd", Last: true}, {Label: "ab", Active: true}}},
+			[]Span{{4, 9}, {10, 15}}},
+		{"active, marked last too", 40, Model{Session: "s", Windows: []Window{{Label: "ab", Active: true, Last: true, Bell: true}, {Label: "cd"}}},
+			[]Span{{4, 9}, {10, 14}}},
+		{"last cut in its flags", 15, Model{Session: "s", Windows: []Window{{Label: "ab", Active: true}, {Label: "cd", Bell: true, Last: true}}},
+			[]Span{{4, 9}, {10, 14}}},
+		{"last, numbered from 1", 40, Model{Session: "s", Base: 1, Windows: []Window{{Label: "ab", Active: true}, {Label: "cd", Bell: true, Last: true}, {Label: "ef"}}},
+			[]Span{{4, 9}, {10, 16}, {17, 21}}},
+		{"last, numbered from 9: 10 is wider", 40, Model{Session: "s", Base: 9, Windows: []Window{{Label: "ab", Active: true}, {Label: "cd", Last: true}}},
+			[]Span{{4, 9}, {10, 16}}},
+		{"last's flags just fit", 16, Model{Session: "s", Windows: []Window{{Label: "ab", Active: true}, {Label: "cd", Bell: true, Last: true}}},
+			[]Span{{4, 9}, {10, 16}}},
 		{"message", 40, Model{Session: "s", Windows: two, Message: "hi"}, nil},
 		{"no windows", 40, Model{Session: "s"}, nil},
 		{"session fills the row", 4, Model{Session: "s", Windows: two}, nil},
@@ -507,8 +552,8 @@ func plain(f *render.Frame, y int) string {
 // tmuxWindows is n windows named w, active the active one, labelled so
 // that trex lays them out as tmux 3.8's default format does after
 // "new-window" n-1 times and "select-window -t active": tmux marks the
-// window that was current before (0, unless it is active) with '-', and
-// puts a space after a window with no flag, before the separator.
+// window that was current before (0, unless it is active) with '-' (Last),
+// and puts a space after a window with no flag, before the separator.
 func tmuxWindows(n, active int) []Window {
 	names := make([]string, n)
 	for i := range names {
@@ -524,7 +569,7 @@ func tmuxLabels(active int, names []string) []Window {
 		case i == active:
 			ws[i] = Window{Label: n, Active: true}
 		case i == 0:
-			ws[i] = Window{Label: n + "-"}
+			ws[i] = Window{Label: n, Last: true}
 		default:
 			ws[i] = Window{Label: n + " "}
 		}
@@ -758,13 +803,7 @@ func checkSpans(t *testing.T, f *render.Frame, y int, m Model, spans []Span) {
 			}
 		}
 		w := m.Windows[i]
-		flag := ""
-		switch {
-		case w.Active:
-			flag = "*"
-		case w.Bell:
-			flag = "!"
-		}
+		flag := flags(w)
 		// Drawn in parts, so a mark starting the label doesn't join ':'.
 		entry := cells(lineedit.Graphemes(strconv.Itoa(m.Base+i)+":"), lineedit.Graphemes(clip(w.Label, f.W)), lineedit.Graphemes(flag))
 		if !contains(entry, got) {
@@ -858,7 +897,7 @@ func TestDrawProperty(t *testing.T) {
 		}
 		m := Model{Session: label(), Windows: make([]Window, n), Base: []int{0, 0, 1, 5, 98, 9999}[r.IntN(6)]}
 		for i := range m.Windows {
-			m.Windows[i] = Window{Label: label(), Bell: r.IntN(5) == 0}
+			m.Windows[i] = Window{Label: label(), Bell: r.IntN(5) == 0, Last: r.IntN(5) == 0}
 		}
 		if n > 0 && r.IntN(8) != 0 {
 			m.Windows[r.IntN(n)].Active = true

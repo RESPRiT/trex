@@ -136,12 +136,14 @@ func (c *Client) pane(block string) *pane.Pane {
 
 func (c *Client) statusModel() status.Model {
 	m := status.Model{Session: c.view.Label, Base: c.windowNumbers().shown(0)}
+	last := c.lastWindow()
 	for i := range c.view.Windows {
 		w := &c.view.Windows[i]
 		m.Windows = append(m.Windows, status.Window{
 			Label:  c.windowLabel(w),
 			Active: w.WindowID == c.view.ActiveWindowID,
 			Bell:   c.bells[w.WindowID],
+			Last:   last != nil && w.WindowID == last.WindowID,
 		})
 	}
 	if c.message != "" && time.Now().Before(c.msgUntil) {

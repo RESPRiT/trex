@@ -158,6 +158,8 @@ type sessionState struct {
 	bells map[string]bool
 	// focusing is select-pane's focus call in flight (pendingFocus).
 	focusing pendingFocus
+	// track is the last window and panes (last.go).
+	track focusTrack
 	// lists are the command lists waiting for the view, or behind one
 	// that is, in order (waitView), and listTimer the head's deadline
 	// (armListWait).
@@ -570,6 +572,7 @@ func (c *Client) setSession(s *sessionState) {
 		return
 	}
 	c.sessionState = s
+	c.installView(s.view)
 	c.dirty = true
 	if old != nil {
 		closeSession(old)
@@ -1025,7 +1028,7 @@ func (c *Client) fetchView() {
 		c.viewSeq = max(c.viewSeq, seq)
 		installed := v.Revision >= c.view.Revision
 		if installed {
-			c.view = &v
+			c.installView(&v)
 		}
 		c.settleLists() // before the claim: see waitView
 		due := c.takeOwed()
@@ -1037,6 +1040,16 @@ func (c *Client) fetchView() {
 			c.applyView()
 		}
 	})
+}
+
+// installView makes v the view shown, and updates the last window and
+// panes from it (trackFocus). Every view is installed here (attach,
+// fetch, reattach), so the tracking is up to date before anything can
+// run against the new view: the rest of a waiting list (settleLists),
+// applyView, a key.
+func (c *Client) installView(v *rex.View) {
+	c.view = v
+	c.trackFocus()
 }
 
 func (c *Client) activeWindow() *rex.Window {
