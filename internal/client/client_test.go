@@ -26,7 +26,10 @@ type fakeScreen struct {
 	invalidated int
 	sent        [][]byte
 	sendErr     error
+	mouse       []bool // SetMouse's calls
 }
+
+func (s *fakeScreen) SetMouse(on bool) { s.mouse = append(s.mouse, on) }
 
 func (s *fakeScreen) Draw(f *render.Frame) error { s.frames = append(s.frames, f); return nil }
 func (s *fakeScreen) Invalidate()                { s.invalidated++ }

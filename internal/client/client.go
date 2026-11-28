@@ -38,8 +38,9 @@ type Options struct {
 	// Empty leaves the prefix option's, tmux's C-b.
 	Prefix    string
 	Truecolor bool
-	// Mouse turns on the outer terminal's mouse reporting, like tmux's
-	// mouse option (mouse.go). Without it, trex reads no mouse.
+	// Mouse turns on the outer terminal's mouse reporting at attach, like
+	// tmux's mouse option (mouse.go); set -g mouse turns it on or off
+	// later (setMouse). Without it, trex reads no mouse.
 	Mouse bool
 	// SignalStatus is the exit status for a stop signal, for when trex
 	// can't end in time after one and exits by itself (stopDeadline).
@@ -234,6 +235,11 @@ type Client struct {
 	// oob holds what programs asked of the outer terminal until the next
 	// frame (passthrough.go).
 	oob outbox
+	// mouseReporting says the outer terminal reports the mouse, or will
+	// once the outbox's mouse sequence goes (setMouse); mouseDrain turns
+	// the parser's Mouse off a while after it stops (mouseDrainTime).
+	mouseReporting bool
+	mouseDrain     *timer
 	// title is the outer terminal's title as trex set it (passthrough.go).
 	title titleState
 
@@ -332,7 +338,8 @@ func newClient(opts Options) (*Client, error) {
 	if err := c.initOptions(); err != nil {
 		return nil, err
 	}
-	c.input.p.Mouse = c.opts.Mouse // as the config and -mouse left it
+	c.mouseReporting = c.opts.Mouse // as the config and -mouse left it
+	c.input.p.Mouse = c.opts.Mouse
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.setLink(nil, "")
 	return c, nil
@@ -419,7 +426,7 @@ func attach(l link, clientID, session string, in, out *os.File, opts Options) (e
 	}
 	defer restoreTerm(fd, state)
 
-	t := newTerminal(out, opts.Truecolor, c.opts.Mouse)
+	t := newTerminal(out, opts.Truecolor, c.mouseReporting)
 	if err := t.Enter(); err != nil {
 		return err
 	}

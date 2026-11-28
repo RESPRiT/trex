@@ -128,7 +128,7 @@ func TestPrefixQuestionHelp(t *testing.T) {
 // close it; other keys don't reach the pane.
 func TestHelpKeys(t *testing.T) {
 	c, rec := testClient(t, "ctrl+b")
-	c.opts.Mouse = true
+	c.opts.Mouse, c.mouseReporting = true, true
 	press(c, "C-b", "?")
 	h := openedHelp(t, c)
 	rows := h.rows(c) // 9

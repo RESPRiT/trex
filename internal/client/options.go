@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"fmt"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/RESPRiT/trex/internal/command"
 	"github.com/RESPRiT/trex/internal/keys"
 	"github.com/RESPRiT/trex/internal/options"
+	"github.com/RESPRiT/trex/internal/render"
 )
 
 // Options (#26): trex keeps tmux's options (internal/options), set with
@@ -45,8 +47,11 @@ import (
 //     neither. trex's default is on, tmux's external.
 //   - mode-keys: vi only (emacs is refused and logged); renumber-windows:
 //     on only (off is refused and logged); set-titles: #31's title.
-//   - mouse: kept; the mouse is turned on or off at attach (-mouse), and
-//     a change while attached says it has no effect yet.
+//   - mouse: the mouse at attach (-mouse wins over the config), then
+//     turned on or off at once (setMouse); -u goes back to the startup
+//     value.
+//   - base-index, pane-base-index: the numbers windows and panes show and
+//     are named by (index.go); a change renumbers at once.
 //
 // The option values belong to the loop.
 
@@ -291,9 +296,27 @@ func (c *Client) displayTime() time.Duration {
 // clipboardMode is set-clipboard's value: on, external or off.
 func (c *Client) clipboardMode() string { return c.opt.String("set-clipboard") }
 
-// titles reports whether trex sets the outer terminal's title: unless
-// -title=false (Options.Titles), as set-titles says (on by default).
-func (c *Client) titles() bool { return c.opts.Titles && c.opt.Flag("set-titles") }
+// titles reports whether trex sets the outer terminal's title, as
+// set-titles says (on by default; -title=false makes its startup value
+// off, which the prompt or a key may still change). Options with neither
+// Titles nor TitleGiven (tests) never set it.
+func (c *Client) titles() bool {
+	return (c.opts.Titles || c.opts.TitleGiven) && c.opt.Flag("set-titles")
+}
+
+// flagGiven says why a config file can't set option name: the command
+// line gave it (-prefix, -mouse, -title), or "" if it didn't.
+func (c *Client) flagGiven(name string) string {
+	switch {
+	case name == "prefix" && c.opts.Prefix != "":
+		return "-prefix was given"
+	case name == "mouse" && c.opts.MouseGiven:
+		return fmt.Sprintf("-mouse=%v was given", c.opts.Mouse)
+	case name == "set-titles" && c.opts.TitleGiven:
+		return fmt.Sprintf("-title=%v was given", c.opts.Titles)
+	}
+	return ""
+}
 
 // autoRename reports whether unnamed windows are named after their
 // programs (automatic-rename).
@@ -323,8 +346,10 @@ func (c *Client) optionChanged(x *Ctx, name string) {
 			}
 		}
 	case "mouse":
-		if x.Src != SrcConfig && x.Src != SrcFile {
-			c.flash("mouse: trex turns the mouse on or off only when it attaches (-mouse)")
+		// At startup the config's value is the mouse at attach (applyFlags);
+		// once attached it applies at once.
+		if c.r != nil {
+			c.setMouse(c.opt.Flag("mouse"))
 		}
 	}
 }
@@ -344,4 +369,60 @@ func (c *Client) relogKeymap() {
 	if c.keymap.fetched {
 		c.logKeymap()
 	}
+}
+
+// mouseDrainTime is how long after the mouse turns off the parser still
+// takes ESC [ as perhaps a mouse report's start (input.Parser.Mouse), for
+// reports the terminal sent before it took the change.
+const mouseDrainTime = time.Second
+
+// setMouse turns the outer terminal's mouse reporting on or off at once
+// (set -g mouse): the sequence Enter and Leave use goes out between
+// frames, before anything else queued (outMouse). Turning it off ends a
+// gesture in progress as focus out does (abandonGesture: the owner gets
+// its releases, a copy-mode drag ends and its auto-scroll stops), and
+// reports still arriving are dropped (handleInput); the parser keeps
+// waiting for split reports until mouseDrainTime after the off went out
+// (mouseFlushed).
+func (c *Client) setMouse(on bool) {
+	if on == c.mouseReporting {
+		return
+	}
+	c.mouseReporting = on
+	c.oob.put(outMouse, render.MouseReporting(on), time.Time{})
+	c.dirty = true
+	c.mouseDrain.Stop()
+	c.mouseDrain = nil
+	c.input.p.Mouse = true // until mouseDrainTime after an off is sent
+	if !on {
+		c.abandonGesture(uv.BlurEvent{})
+	}
+}
+
+// mouseFlushed is told how flushOOB's Send of seq, a MouseReporting
+// sequence, went. A failed Send is queued again after titleRetry, as a
+// title is. The screen is told (SetMouse) of an off once it went out, and
+// of an on as soon as it was tried: part of it may have reached the
+// terminal, which Leave must then turn off. The parser's drain starts
+// when an off has gone out, so reports the terminal sent until it took
+// the change are still read whole.
+func (c *Client) mouseFlushed(seq []byte, err error, now time.Time) {
+	on := bytes.Equal(seq, render.MouseReporting(true))
+	if err != nil {
+		c.oob.put(outMouse, seq, now.Add(titleRetry))
+	}
+	if m, ok := c.r.(interface{ SetMouse(bool) }); ok && (err == nil || on) {
+		m.SetMouse(on)
+	}
+	if err != nil || on {
+		return
+	}
+	c.mouseDrain.Stop()
+	c.mouseDrain = c.after(mouseDrainTime, func() {
+		c.mouseDrain = nil
+		if !c.mouseReporting {
+			c.input.p.Mouse = false
+			c.armInput()
+		}
+	})
 }

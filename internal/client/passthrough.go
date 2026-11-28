@@ -20,7 +20,8 @@ import (
 type outKind uint8
 
 const (
-	outClipboard outKind = iota // OSC 52 from a program's copy (#30)
+	outMouse     outKind = iota // mouse reporting on or off (setMouse)
+	outClipboard                // OSC 52 from a program's copy (#30)
 	outTitle                    // the outer terminal's title (#31)
 	outBell                     // a bell (#32)
 	numOutKinds
@@ -28,6 +29,8 @@ const (
 
 func (k outKind) String() string {
 	switch k {
+	case outMouse:
+		return "mouse"
 	case outClipboard:
 		return "clipboard"
 	case outTitle:
@@ -92,7 +95,7 @@ func (c *Client) closeOutbox() {
 }
 
 // flushOOB sends the queued sequences that are due at now, at most one
-// per kind, in kind order (clipboard, title, bell), with c.r.Send. draw
+// per kind, in kind order (mouse, clipboard, title, bell), with c.r.Send. draw
 // calls it between building a frame and drawing it, so a sequence never
 // lands inside a frame. A kind not yet due stays queued, and one timer is
 // armed for the earliest of them, which sets dirty so that a frame sends
@@ -117,8 +120,11 @@ func (c *Client) flushOOB(now time.Time) error {
 		o.drop(k)
 		o.sent[k] = now
 		err := c.r.Send(seq)
-		if k == outTitle {
+		switch k {
+		case outTitle:
 			c.titleFlushed(seq, err, now)
+		case outMouse:
+			c.mouseFlushed(seq, err, now)
 		}
 		if err != nil {
 			c.r.Invalidate()
@@ -576,7 +582,7 @@ type titleState struct {
 
 // titleString is the outer terminal's title for the view, as tmux's
 // set-titles-string by default, without its alerts:
-// <session>:<index>:<window> - "<pane title>", the session, window index
+// <session>:<number>:<window> - "<pane title>", the session, window number
 // and window as the status line has them. The pane part is the focused
 // pane's own title (OSC 0 or 2), left out while it has none or the pane
 // isn't ready. A session with no active window is its name alone.
@@ -587,7 +593,7 @@ func (c *Client) titleString() string {
 		if w.WindowID != c.view.ActiveWindowID {
 			continue
 		}
-		t += fmt.Sprintf(":%d:%s", i, c.windowLabel(w))
+		t += fmt.Sprintf(":%d:%s", c.windowNumbers().shown(i), c.windowLabel(w))
 		if p := c.pane(w.FocusedBlockID); p != nil {
 			if pt, err := p.Term.Title(); err == nil && pt != "" {
 				t += ` - "` + pt + `"`

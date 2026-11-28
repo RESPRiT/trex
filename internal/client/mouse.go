@@ -16,8 +16,9 @@ import (
 	"github.com/RESPRiT/trex/internal/status"
 )
 
-// The mouse, with Options.Mouse, works as tmux's does with its mouse
-// option on. Each event gets a name in tmux's spelling from its kind,
+// The mouse, while the mouse option is on (Options.Mouse at attach, then
+// set -g mouse: setMouse), works as tmux's does with its mouse option
+// on. Each event gets a name in tmux's spelling from its kind,
 // button and place (keys.MouseName: MouseDown1Pane, MouseDrag1Border,
 // WheelUpStatus…) and goes through the key tables like a key: a pending
 // table, then the mode table of the pane it belongs to, then root. A

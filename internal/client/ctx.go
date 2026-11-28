@@ -190,6 +190,8 @@ func (x *Ctx) targetEnv() *targetEnv {
 		label:      x.c.windowLabel,
 		lastWindow: func() *rex.Window { return nil },
 		lastPane:   func(*rex.Window) string { return "" },
+		windowNums: x.c.windowNumbers(),
+		paneNums:   x.c.paneNumbers(),
 	}
 	if x.pane != "" {
 		if e.cur = x.c.windowOf(x.pane); e.cur != nil {

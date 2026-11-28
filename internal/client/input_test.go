@@ -503,7 +503,7 @@ func TestClientMatchesParser(t *testing.T) {
 				// The mouse on, and programs that take all of it, so
 				// what the clients make of mouse reports shows in calls.
 				for _, cl := range []*Client{c, ref} {
-					cl.opts.Mouse, cl.input.p.Mouse = true, true
+					cl.opts.Mouse, cl.mouseReporting, cl.input.p.Mouse = true, true, true
 					for _, b := range []string{"b0", "b1", "b2"} {
 						cl.panes[b] = &paneState{p: modePane(t, b, modeAny)}
 					}

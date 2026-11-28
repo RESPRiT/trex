@@ -287,10 +287,11 @@ func TestSetOptionCommand(t *testing.T) {
 			t.Errorf("%s = %q, want %q", name, got, want)
 		}
 	}
-	// mouse is kept, and says it takes effect only at attach.
+	// mouse applies at once, saying nothing.
+	c.message = ""
 	mustRun(t, c, "set -g mouse on")
-	if !c.opt.Flag("mouse") || !strings.Contains(c.message, "only when it attaches") {
-		t.Errorf("mouse: %v, message %q", c.opt.Flag("mouse"), c.message)
+	if !c.opt.Flag("mouse") || !c.mouseReporting || c.message != "" {
+		t.Errorf("mouse: %v %v, message %q", c.opt.Flag("mouse"), c.mouseReporting, c.message)
 	}
 }
 

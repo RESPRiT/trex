@@ -149,11 +149,15 @@ func (c *Client) handleInput(ev uv.Event) {
 		c.quit = errDetached
 		return
 	}
-	if me, ok := ev.(uv.MouseEvent); ok && c.opts.Mouse {
-		c.handleMouse(me)
+	if me, ok := ev.(uv.MouseEvent); ok {
+		// With the mouse off, a report still on its way (sent before the
+		// terminal took the change) is dropped: never typed, never a key.
+		if c.mouseReporting {
+			c.handleMouse(me)
+		}
 		return
 	}
-	if _, blur := ev.(uv.BlurEvent); blur && c.opts.Mouse {
+	if _, blur := ev.(uv.BlurEvent); blur && c.mouseReporting {
 		c.abandonGesture(ev) // focus out ends a gesture (mouseState)
 	}
 	c.clearMessage(ev)

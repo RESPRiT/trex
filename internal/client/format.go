@@ -44,8 +44,9 @@ func (c *Client) condTrue(s, block string) (bool, error) {
 
 // expandFormats expands tmux's short formats in s for block's pane: #S
 // the session's name, #W its window's name as the status line shows it
-// (windowLabel, automatic names included), #I that window's index, #P
-// the pane's index in its window (paneOrder), and ## a single #. Any
+// (windowLabel, automatic names included), #I that window's number
+// (from base-index), #P the pane's number in its window (paneOrder, from
+// pane-base-index), and ## a single #. Any
 // other # sequence, #{...} included, is left as it is. It makes one
 // pass, so text it puts in is never read again. For a block not in the
 // view, #W, #I and #P expand to "", and #P too for one its window's
@@ -74,12 +75,12 @@ func (c *Client) expandFormats(s, block string) string {
 			}
 		case 'I':
 			if w != nil {
-				b.WriteString(strconv.Itoa(windowIndex(c.view.Windows, w.WindowID)))
+				b.WriteString(strconv.Itoa(c.windowNumbers().shown(windowIndex(c.view.Windows, w.WindowID))))
 			}
 		case 'P':
 			if w != nil {
 				if i := slices.Index(paneOrder(w), block); i >= 0 {
-					b.WriteString(strconv.Itoa(i))
+					b.WriteString(strconv.Itoa(c.paneNumbers().shown(i)))
 				}
 			}
 		case '#':

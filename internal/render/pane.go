@@ -497,9 +497,9 @@ func allowedURI(u string) bool {
 // localFile reports whether rest, a percent-encoded file URI after
 // "file:", names a file on this host, whose name is local: it is "/path"
 // with no authority, or "//host/path" where host is empty, "localhost",
-// local, or local's first label ("lilly" for "lilly.example.com"),
+// local, or local's first label ("host" for "host.example.com"),
 // compared as ASCII without case; never a longer name whose first label
-// is local ("lilly.evil.example" for "lilly"). The host must be letters, digits, '-' and '.' between non-empty
+// is local ("host.evil.example" for "host"). The host must be letters, digits, '-' and '.' between non-empty
 // labels, so a port, user info, an IPv6 literal or a percent-encoded byte
 // makes the URI plain text, as does a path that is empty. Nothing is
 // resolved.
@@ -508,7 +508,7 @@ func allowedURI(u string) bool {
 // file is plain text, never mended: one with a backslash anywhere (a
 // backslash is printable, so encoding leaves it as it is), or whose path
 // (up to any '?' or '#') holds "//" or an encoded '/' or '\' (%2F, %5C,
-// in either case), as in file:////host/share or file:///%5C%5Chost/share.
+// in either case), as in file:////other/share or file:///%5C%5Cother/share.
 func localFile(rest, local string) bool {
 	if strings.IndexByte(rest, '\\') >= 0 {
 		return false

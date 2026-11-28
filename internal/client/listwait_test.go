@@ -1455,7 +1455,7 @@ func TestResumedPromptOpensAtOnce(t *testing.T) {
 func TestMousePromptPinnedWhileListsWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, _, l := loopClient(t, paneCalls)
-		c.opts.Mouse, c.input.p.Mouse = true, true
+		c.opts.Mouse, c.mouseReporting, c.input.p.Mouse = true, true, true
 		startLoop(t, c)
 		synctest.Wait()
 		onLoop(t, c, func() {

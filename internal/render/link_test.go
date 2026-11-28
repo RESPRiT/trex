@@ -519,7 +519,7 @@ func setHostname(t testing.TB, h string) {
 }
 
 func TestLinkURI(t *testing.T) {
-	setHostname(t, "lilly.example.com")
+	setHostname(t, "host.example.com")
 	long := "https://example.com/" + strings.Repeat("a", MaxLinkURI-len("https://example.com/"))
 	for _, tc := range []struct {
 		in, want string
@@ -564,26 +564,26 @@ func TestLinkURI(t *testing.T) {
 		{"FILE:///a b", "FILE:///a%20b", true},
 		{"file://localhost/etc", "file://localhost/etc", true},
 		{"file://LOCALHOST/etc", "file://LOCALHOST/etc", true},
-		{"file://lilly.example.com/x", "file://lilly.example.com/x", true},
-		{"file://LILLY.Example.COM/x", "file://LILLY.Example.COM/x", true},
-		{"file://lilly/x", "file://lilly/x", true},
-		{"file://lilly.other.org/x", "", false},
+		{"file://host.example.com/x", "file://host.example.com/x", true},
+		{"file://HOST.Example.COM/x", "file://HOST.Example.COM/x", true},
+		{"file://host/x", "file://host/x", true},
+		{"file://host.other.org/x", "", false},
 		{"file://otherhost/x", "", false},
-		{"file://lilly.example.com.evil/x", "", false},
-		{"file://lillyx/x", "", false},
-		{"file://lilly:80/x", "", false},
-		{"file://user@lilly/x", "", false},
+		{"file://host.example.com.evil/x", "", false},
+		{"file://hostx/x", "", false},
+		{"file://host:80/x", "", false},
+		{"file://user@host/x", "", false},
 		{"file://lil%6Cy/x", "", false},
 		{"file://lil ly/x", "", false},
 		{"file://[::1]/x", "", false},
-		{"file://lilly./x", "", false},
-		{"file://.lilly/x", "", false},
-		{"file://lilly", "", false},
+		{"file://host./x", "", false},
+		{"file://.host/x", "", false},
+		{"file://host", "", false},
 		{"file://", "", false},
 		{"file:", "", false},
 		{"file:x", "", false},
 		{"file:\u00e9/x", "", false},
-		{"file://lilly/home/harrison/My%20Files/a%23b.txt", "file://lilly/home/harrison/My%20Files/a%23b.txt", true}, // ls --hyperlink
+		{"file://host/home/user/My%20Files/a%23b.txt", "file://host/home/user/My%20Files/a%23b.txt", true}, // ls --hyperlink
 		{"file:///a?q=//x#//y", "file:///a?q=//x#//y", true},
 		{"file:///a%2e%2E/b", "file:///a%2e%2E/b", true},
 	} {
@@ -597,7 +597,7 @@ func TestLinkURI(t *testing.T) {
 // File URIs that a file handler could read as another machine's file
 // are plain text.
 func TestLinkURIOtherHostPaths(t *testing.T) {
-	setHostname(t, "lilly")
+	setHostname(t, "host")
 	for name, uri := range otherHostFiles {
 		if got, ok := linkURI(uri); ok {
 			t.Errorf("%s: %q passed as %q", name, uri, got)
@@ -607,20 +607,20 @@ func TestLinkURIOtherHostPaths(t *testing.T) {
 
 // otherHostFiles are file URIs naming another machine's file by way of
 // slashes, backslashes, or their percent-encodings, or by a host whose
-// first label is the local name, lilly.
+// first label is the local name, host.
 var otherHostFiles = map[string]string{
-	"four slashes":                  `file:////host/share`,
-	"five slashes":                  `file://///host/share`,
-	"UNC backslashes":               `file:///\\host\share`,
+	"four slashes":                  `file:////other/share`,
+	"five slashes":                  `file://///other/share`,
+	"UNC backslashes":               `file:///\\other\share`,
 	"backslash after one slash":     `file:/\evil.example/x`,
 	"backslash after a dot":         `file:/./\evil/x`,
-	"encoded slashes":               `file:///%2F%2Fhost/share`,
+	"encoded slashes":               `file:///%2F%2Fother/share`,
 	"encoded backslashes":           `file:/%5C%5Cevil/x`,
-	"encoded slashes, lower case":   `file:///%2f%2fhost/share`,
-	"encoded backslash, lower case": `file://lilly/%5cx`,
-	"double slash later in a path":  `file://lilly/a//b`,
+	"encoded slashes, lower case":   `file:///%2f%2fother/share`,
+	"encoded backslash, lower case": `file://host/%5cx`,
+	"double slash later in a path":  `file://host/a//b`,
 	"backslash in the query":        `file:///a?\x`,
-	"local short name, then more":   `file://lilly.evil.example/x`,
+	"local short name, then more":   `file://host.evil.example/x`,
 }
 
 // localFile matches the local name, or its first label, but not a longer
@@ -631,16 +631,16 @@ func TestLocalFile(t *testing.T) {
 		local, rest string
 		ok          bool
 	}{
-		{"lilly", "//lilly/x", true},
-		{"lilly", "//LILLY/x", true},
-		{"lilly", "//lilly.example.com/x", false},
-		{"lilly", "//lilly.evil.example/x", false},
-		{"lilly", "//lillyx/x", false},
-		{"lilly.example.com", "//lilly/x", true},
-		{"lilly.example.com", "//example/x", false},
+		{"host", "//host/x", true},
+		{"host", "//HOST/x", true},
+		{"host", "//host.example.com/x", false},
+		{"host", "//host.evil.example/x", false},
+		{"host", "//hostx/x", false},
+		{"host.example.com", "//host/x", true},
+		{"host.example.com", "//example/x", false},
 		{"", "//localhost/x", true},
 		{"", "///x", true},
-		{"", "//lilly/x", false},
+		{"", "//host/x", false},
 		{"", "///", true},
 	} {
 		if got := localFile(tc.rest, tc.local); got != tc.ok {
@@ -650,7 +650,7 @@ func TestLocalFile(t *testing.T) {
 }
 
 func FuzzLinkURI(f *testing.F) {
-	for _, s := range []string{"https://example.com", "javascript:x", "file:///a b", "file://lilly/x", "file://other/x", "mailto:\x1b\\", "", strings.Repeat("%", 3000), "http\u017f://x", "ftp://x"} {
+	for _, s := range []string{"https://example.com", "javascript:x", "file:///a b", "file://host/x", "file://other/x", "mailto:\x1b\\", "", strings.Repeat("%", 3000), "http\u017f://x", "ftp://x"} {
 		f.Add(s)
 	}
 	for _, s := range otherHostFiles {
@@ -658,7 +658,7 @@ func FuzzLinkURI(f *testing.F) {
 	}
 	f.Add("mailto:a@b?x")
 	f.Add("mailto:a@b%0Dx")
-	setHostname(f, "lilly.example.com")
+	setHostname(f, "host.example.com")
 	f.Fuzz(func(t *testing.T, s string) {
 		got, ok := linkURI(s)
 		if !ok {
@@ -686,7 +686,7 @@ func FuzzLinkURI(f *testing.F) {
 			if auth, ok := strings.CutPrefix(rest, "//"); ok {
 				host, _, _ := strings.Cut(auth, "/")
 				switch strings.ToLower(host) {
-				case "", "localhost", "lilly", "lilly.example.com":
+				case "", "localhost", "host", "host.example.com":
 				default:
 					t.Fatalf("%q: file host %q", s, host)
 				}

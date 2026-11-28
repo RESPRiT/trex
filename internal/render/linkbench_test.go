@@ -101,7 +101,7 @@ func lsLine(n int) string {
 	var b strings.Builder
 	for i := range 8 {
 		name := fmt.Sprintf("file-%06d-%d.txt", n, i)
-		fmt.Fprintf(&b, "\x1b]8;;file://lilly/home/harrison/some/dir/%s\x1b\\%-22s\x1b]8;;\x1b\\  ", name, name)
+		fmt.Fprintf(&b, "\x1b]8;;file://host/home/user/some/dir/%s\x1b\\%-22s\x1b]8;;\x1b\\  ", name, name)
 	}
 	return b.String()
 }
@@ -197,14 +197,14 @@ func BenchmarkLinks2640Unchanged(b *testing.B) {
 }
 
 func BenchmarkLinksLsUnchanged(b *testing.B) {
-	setHostname(b, "lilly")
+	setHostname(b, "host")
 	d := newDrawer(b)
 	p := newBenchPane(b, benchLines(benchH, lsLine), NewFrame(benchW, benchH), 0)
 	runBench(b, d, func(int) { p.draw(b, d, "p") })
 }
 
 func BenchmarkLinksLsScrolling(b *testing.B) {
-	setHostname(b, "lilly")
+	setHostname(b, "host")
 	d := newDrawer(b)
 	p := newBenchPane(b, benchLines(benchH, lsLine), NewFrame(benchW, benchH), 0)
 	runBench(b, d, func(i int) {

@@ -30,9 +30,15 @@ var trexOptions = map[string]struct {
 		}
 		return ""
 	}},
-	// trex sets the outer terminal's title unless -title=false (#31).
+	// trex sets the outer terminal's title (#31); -title, if given, wins
+	// over config files.
 	"set-titles": {dflt: "on"},
-	// The mouse is turned on or off at attach (-mouse); runtime changes
-	// come later.
+	// The mouse turns on or off at once; -mouse, if given, wins over
+	// config files (a file's set -g mouse is skipped), not over the
+	// prompt or a key.
 	"mouse": {},
+	// Windows are numbered densely by position from base-index, panes
+	// from pane-base-index (internal/client/index.go).
+	"base-index":      {},
+	"pane-base-index": {},
 }

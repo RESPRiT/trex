@@ -33,7 +33,8 @@ var (
 	styleRight = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 0}, Bg: render.Color{Kind: render.ColorPalette, V: 3}}
 )
 
-// Window is one entry in the window list. Its index is its position.
+// Window is one entry in the window list. Its number is its position
+// plus Model.Base.
 type Window struct {
 	Label  string
 	Active bool
@@ -44,6 +45,9 @@ type Window struct {
 type Model struct {
 	Session string
 	Windows []Window
+	// Base is the number shown for the first window (base-index); the
+	// others follow it in order.
+	Base int
 	// Message, if set, replaces the whole row; otherwise Indicators are
 	// shown on the right, in order and space-separated, such as the
 	// prefix key while it is pending.
@@ -88,7 +92,8 @@ type Layout struct {
 // right end (as tmux keeps status-right's) and lose their left, and a
 // session wider than the row is cut at its edge.
 //
-// A window shows as its index, ':', its label and its flag, then a space:
+// A window shows as its number (Base and its position), ':', its label
+// and its flag, then a space:
 // the flag is '*' for the active window and '!' for another in which a
 // bell rang, which is drawn in the bell style; the active window never
 // shows '!'. A window without a flag has none, so the space follows its
@@ -129,7 +134,7 @@ func Draw(f *render.Frame, y int, m Model) Layout {
 		return Layout{List: Span{left.x, left.x}} // the session took the row
 	}
 	return Layout{
-		Windows: list(f, y, left.x, left.end, f.W, m.Windows),
+		Windows: list(f, y, left.x, left.end, f.W, m.Windows, m.Base),
 		List:    Span{left.x, left.end},
 	}
 }
@@ -245,7 +250,7 @@ func runeCut(s string, n int) int {
 // Cost: finding the active window reads every Window (no text); beyond
 // that only the entries within about one row's width of it are measured
 // and drawn, each read no further than clip allows.
-func list(f *render.Frame, y, x0, end, full int, ws []Window) []Span {
+func list(f *render.Frame, y, x0, end, full int, ws []Window, base int) []Span {
 	area, wide := end-x0, full-x0
 	if area <= 0 || len(ws) == 0 {
 		return nil
@@ -266,7 +271,7 @@ func list(f *render.Frame, y, x0, end, full int, ws []Window) []Span {
 	first, start := a, 0
 	for first > 0 && start > -wide {
 		first--
-		start -= entryWidth(first, ws[first], label(first), -1) + 1
+		start -= entryWidth(base+first, ws[first], label(first), -1) + 1
 	}
 	before := -start // exact if first is 0; otherwise more than wide anyway
 	if first > 0 {
@@ -275,10 +280,10 @@ func list(f *render.Frame, y, x0, end, full int, ws []Window) []Span {
 	// after is the strip from the active entry's start to its end, and aw
 	// the active entry's width; either one, once past wide, is only known
 	// to be past it.
-	aw := entryWidth(a, ws[a], label(a), wide)
+	aw := entryWidth(base+a, ws[a], label(a), wide)
 	after := aw
 	for i := a + 1; i < len(ws) && after <= wide; i++ {
-		after += 1 + entryWidth(i, ws[i], label(i), wide)
+		after += 1 + entryWidth(base+i, ws[i], label(i), wide)
 	}
 	v := place(wide, aw, before, after) // the strip's column shown in x0
 	if area < wide && before+after > area {
@@ -319,7 +324,7 @@ func list(f *render.Frame, y, x0, end, full int, ws []Window) []Span {
 			st, flag = styleBell, "!" // the active window never shows '!'
 		}
 		s.from, s.to = -1, -1
-		s.text(strconv.Itoa(i)+":", st)
+		s.text(strconv.Itoa(base+i)+":", st)
 		s.text(label(i), st)
 		s.text(flag, st)
 		if s.from >= 0 {
@@ -367,8 +372,8 @@ func btoi(b bool) int {
 	return 0
 }
 
-// entryWidth is the width of window i's entry, its index, ':', label (w's,
-// as clipped) and flag, or more than limit if that is larger and limit
+// entryWidth is the width of the entry of the window numbered i: its
+// number, ':', label (w's, as clipped) and flag, or more than limit if that is larger and limit
 // isn't negative: it then reads no further than limit cells' worth of
 // the label.
 func entryWidth(i int, w Window, label string, limit int) int {

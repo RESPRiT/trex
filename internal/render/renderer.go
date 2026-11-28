@@ -20,8 +20,13 @@ type Renderer struct {
 	// the 256-color palette.
 	Truecolor bool
 
-	// Mouse makes Enter turn on mouse reporting and Leave turn it off.
+	// Mouse makes Enter turn on mouse reporting and Leave turn it off;
+	// SetMouse changes it at runtime.
 	Mouse bool
+	// mouseEver says the mouse was turned on in this run (Enter or
+	// SetMouse): Leave then turns it off whatever Mouse says now, in case
+	// a sequence that turned it off didn't arrive whole.
+	mouseEver bool
 
 	// state of the outer terminal during a draw
 	curX, curY int
@@ -49,6 +54,7 @@ func (r *Renderer) Enter() error {
 	// would), clear
 	_, err := io.WriteString(r.out, "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h\x1b[?1004h\x1b[>5u\x1b[H\x1b[2J")
 	if r.Mouse && err == nil {
+		r.mouseEver = true
 		_, err = io.WriteString(r.out, mouseOn)
 	}
 	r.prev = nil
@@ -66,12 +72,29 @@ const (
 	mouseOff = "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l"
 )
 
+// MouseReporting is the sequence that turns the outer terminal's mouse
+// reporting on or off at runtime, as Enter and Leave do: sent with Send
+// between frames, then told to SetMouse.
+func MouseReporting(on bool) []byte {
+	if on {
+		return []byte(mouseOn)
+	}
+	return []byte(mouseOff)
+}
+
+// SetMouse records that MouseReporting(on) was sent. Leave turns the
+// mouse off if it was ever on in this run.
+func (r *Renderer) SetMouse(on bool) {
+	r.Mouse = on
+	r.mouseEver = r.mouseEver || on
+}
+
 // Leave restores the outer terminal.
 func (r *Renderer) Leave() error {
 	// The hyperlink close first; then mouse reporting off, so a click
 	// while the rest is written isn't reported; then the rest.
 	seq := linkClose
-	if r.Mouse {
+	if r.Mouse || r.mouseEver {
 		seq += mouseOff
 	}
 	_, err := io.WriteString(r.out, seq+"\x1b[<u\x1b[?1004l\x1b[?2004l\x1b[?7h\x1b[0m\x1b[0 q\x1b[?25h\x1b[?1049l")

@@ -31,11 +31,12 @@ import (
 // (the Ctx's pane's, else the active one), and an empty ppart the window's
 // focused pane, or the current pane (the Ctx's) in the current window.
 //
-// Digits are an index: a window's position in the view, from 0, as the
-// status line shows, or a pane's in paneOrder; window digits past the
-// last index are tried as an exact name, never as a prefix (unlike tmux,
-// where -t 12 reaches a window named 123). A name matches the shown name
-// (windowLabel) exactly, or else as a unique prefix; =name matches
+// Digits are a number: a window's position in the view, counted from
+// base-index, as the status line shows, or a pane's in paneOrder, counted
+// from pane-base-index (index.go); window digits naming no window are
+// tried as an exact name, never as a prefix (unlike tmux, where -t 12
+// reaches a window named 123). A name matches the shown name (windowLabel)
+// exactly, or else as a unique prefix; =name matches
 // exactly only, and a name that matches several windows matches none.
 // {start} and ^ are the first window, {end} and $ the last, {last} and !
 // the last window or pane (targetEnv's lastWindow, lastPane), and {next},
@@ -72,6 +73,8 @@ type targetEnv struct {
 	label      func(*rex.Window) string   // the name as shown
 	lastWindow func() *rex.Window         // nil if none
 	lastPane   func(w *rex.Window) string // "" if none
+	windowNums numbering                  // window digits (base-index)
+	paneNums   numbering                  // pane digits (pane-base-index)
 }
 
 // findWindow resolves a window target (see Targets above) to a window of
@@ -215,7 +218,10 @@ func (e *targetEnv) window(s string) (*rex.Window, error) {
 			}
 			return e.cur, nil
 		case "^":
-			s = "0"
+			if len(ws) == 0 {
+				return nil, nf
+			}
+			return &ws[0], nil
 		case "$":
 			if len(ws) == 0 {
 				return nil, nf
@@ -249,8 +255,10 @@ func (e *targetEnv) window(s string) (*rex.Window, error) {
 	// prefix, so a mistyped index can't reach another window.
 	digits := isDigits(s)
 	if digits {
-		if i, err := strconv.Atoi(s); err == nil && i < len(ws) {
-			return &ws[i], nil
+		if i, err := strconv.Atoi(s); err == nil {
+			if p, ok := e.windowNums.pos(i, len(ws)); ok {
+				return &ws[p], nil
+			}
 		}
 	}
 	var match *rex.Window
@@ -319,10 +327,11 @@ func (e *targetEnv) paneIn(w *rex.Window, s string) (*rex.Window, string, error)
 	}
 	if isDigits(s) {
 		i, err := strconv.Atoi(s)
-		if err != nil || i >= len(order) {
+		p, ok := e.paneNums.pos(i, len(order))
+		if err != nil || !ok {
 			return nil, "", nf
 		}
-		return w, order[i], nil
+		return w, order[p], nil
 	}
 	return nil, "", nf
 }

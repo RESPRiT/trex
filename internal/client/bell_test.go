@@ -206,7 +206,7 @@ func TestBellLoop(t *testing.T) {
 func TestBellClickStatus(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, _, l := loopClient(t)
-		c.opts.Mouse, c.input.p.Mouse = true, true
+		c.opts.Mouse, c.mouseReporting, c.input.p.Mouse = true, true, true
 		startLoop(t, c)
 		settle(time.Second)
 		l.emit(bellEvent("b1"))

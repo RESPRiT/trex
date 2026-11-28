@@ -155,8 +155,6 @@ func TestSampleConfig(t *testing.T) {
 	wantSkips := []string{
 		"~/.tmux.conf:17: resize-pane -L: not supported in trex",
 		"~/.tmux.conf:18: resize-pane -R: not supported in trex",
-		"~/.tmux.conf:21: base-index: no effect in trex",
-		"~/.tmux.conf:22: pane-base-index: no effect in trex",
 		"~/.tmux.conf:23: escape-time: no effect in trex",
 		"~/.tmux.conf:24: history-limit: no effect in trex",
 		"~/.tmux.conf:32: not supported in trex: run-shell",
@@ -166,7 +164,7 @@ func TestSampleConfig(t *testing.T) {
 	if got := msgTexts(c, true); !slices.Equal(got, wantSkips) {
 		t.Errorf("skips\n%s", strings.Join(got, "\n"))
 	}
-	if c.confMsgs[0].text != "loaded ~/.tmux.conf: 2 errors, 9 skipped" || !c.confMsgs[0].head {
+	if c.confMsgs[0].text != "loaded ~/.tmux.conf: 2 errors, 7 skipped" || !c.confMsgs[0].head {
 		t.Errorf("header %+v", c.confMsgs[0])
 	}
 	if c.message != "config: 2 errors (C-a : show-messages)" {
@@ -205,7 +203,7 @@ func TestSampleConfig(t *testing.T) {
 	if last := h.raw[len(h.raw)-1]; last.key != "error" || !strings.HasSuffix(last.text, "unknown command: nosuchcommand") {
 		t.Errorf("last line %+v", last)
 	}
-	if !slices.ContainsFunc(h.raw, func(l helpLine) bool { return l.heading && l.text == "loaded ~/.tmux.conf: 2 errors, 9 skipped" }) {
+	if !slices.ContainsFunc(h.raw, func(l helpLine) bool { return l.heading && l.text == "loaded ~/.tmux.conf: 2 errors, 7 skipped" }) {
 		t.Errorf("no header in %+v", h.raw)
 	}
 }
@@ -661,6 +659,14 @@ func TestShowOptions(t *testing.T) {
 	mustRun(t, c, "show -gv @nl")
 	if h := openedHelp(t, c); !hasLine(h, "", "a") || !hasLine(h, "", "b") {
 		t.Errorf("-v %+v", h.raw)
+	}
+	mustRun(t, c, "set -g base-index 1", "setw -g pane-base-index 2", "show -g base-index")
+	if h := openedHelp(t, c); !hasLine(h, "base-index", "1") {
+		t.Errorf("base-index %+v", h.raw)
+	}
+	mustRun(t, c, "show -gw pane-base-index")
+	if h := openedHelp(t, c); !hasLine(h, "pane-base-index", "2") {
+		t.Errorf("pane-base-index %+v", h.raw)
 	}
 	mustRun(t, c, "show -g status-po")
 	if h := openedHelp(t, c); !hasLine(h, "status-position", "bottom") {

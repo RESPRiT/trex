@@ -724,7 +724,8 @@ func listArea(w int, m Model) (int, int) {
 	return start, end
 }
 
-// checkSpans checks Draw's spans against the row it drew: each span
+// checkSpans checks Draw's spans against the row it drew (numbers from
+// m.Base): each span
 // lies in the list's columns, after the one before; its cells show a
 // run of its window's entry's characters, whole; every other cell of the
 // list's columns is blank, or a mark at either end; and the active
@@ -765,7 +766,7 @@ func checkSpans(t *testing.T, f *render.Frame, y int, m Model, spans []Span) {
 			flag = "!"
 		}
 		// Drawn in parts, so a mark starting the label doesn't join ':'.
-		entry := cells(lineedit.Graphemes(strconv.Itoa(i)+":"), lineedit.Graphemes(clip(w.Label, f.W)), lineedit.Graphemes(flag))
+		entry := cells(lineedit.Graphemes(strconv.Itoa(m.Base+i)+":"), lineedit.Graphemes(clip(w.Label, f.W)), lineedit.Graphemes(flag))
 		if !contains(entry, got) {
 			t.Fatalf("span %d %v shows %q, not part of %q", i, s, got, entry)
 		}
@@ -790,11 +791,11 @@ func checkSpans(t *testing.T, f *render.Frame, y int, m Model, spans []Span) {
 		if i >= len(spans) || spans[i].Start == spans[i].End {
 			t.Fatalf("active window %d not drawn in %d columns: %v, row %q", i, end-start, spans, plain(f, y))
 		}
-		if c := f.At(spans[i].Start, y).Text; c != strconv.Itoa(i)[:1] {
+		if c := f.At(spans[i].Start, y).Text; c != strconv.Itoa(m.Base + i)[:1] {
 			t.Fatalf("active window %d starts with %q: row %q", i, c, plain(f, y))
 		}
 		// Whole, when it fits between the marks.
-		aw := lineedit.Width(strconv.Itoa(i)+":") + lineedit.Width(clip(w.Label, f.W)) + 1
+		aw := lineedit.Width(strconv.Itoa(m.Base+i)+":") + lineedit.Width(clip(w.Label, f.W)) + 1
 		if aw <= end-start-2 && spans[i].End-spans[i].Start != aw {
 			t.Fatalf("active window %d, %d wide, shows as %v in %d columns: row %q", i, aw, spans[i], end-start, plain(f, y))
 		}
@@ -855,7 +856,7 @@ func TestDrawProperty(t *testing.T) {
 		case 1:
 			n = 1
 		}
-		m := Model{Session: label(), Windows: make([]Window, n)}
+		m := Model{Session: label(), Windows: make([]Window, n), Base: []int{0, 0, 1, 5, 98, 9999}[r.IntN(6)]}
 		for i := range m.Windows {
 			m.Windows[i] = Window{Label: label(), Bell: r.IntN(5) == 0}
 		}
@@ -887,7 +888,7 @@ func TestDrawProperty(t *testing.T) {
 			a := activeIndex(m)
 			var aw int
 			if a >= 0 {
-				aw = lineedit.Width(strconv.Itoa(a)+":") + lineedit.Width(clip(m.Windows[a].Label, w)) + 1
+				aw = lineedit.Width(strconv.Itoa(m.Base+a)+":") + lineedit.Width(clip(m.Windows[a].Label, w)) + 1
 			}
 			// Only an active entry that fits between the marks moves the
 			// least it can; a wider one starts at the left (see list).
@@ -1090,5 +1091,27 @@ func TestDrawClipped(t *testing.T) {
 	Draw(f, 0, Model{Session: "s", Indicators: []string{strings.Repeat("x", 5000) + "tail"}})
 	if got := plain(f, 0); !strings.HasSuffix(got, "xxtail ") {
 		t.Errorf("a long indicator lost its end: %q", got)
+	}
+}
+
+// Windows are numbered from Model.Base: the entries, and the cut list
+// with numbers wider than the positions'.
+func TestDrawBase(t *testing.T) {
+	for _, tc := range []struct {
+		m    Model
+		w    int
+		want string
+	}{
+		{Model{Session: "s", Windows: labeled(0, "a", "b"), Base: 1}, 20, "[s] 1:a* 2:b        "},
+		{Model{Session: "s", Windows: labeled(1, "a", "b"), Base: 5}, 20, "[s] 5:a 6:b*        "},
+		{Model{Session: "s", Windows: labeled(1, "a", "b", "c"), Base: 99}, 20, "[s] 99:a 100:b* 101>"},
+		{Model{Session: "s", Windows: labeled(5, "a", "b", "c", "d", "e", "f", "g", "h"), Base: 98}, 20, "[s] <2:e 103:f* 104>"},
+	} {
+		f := render.NewFrame(tc.w, 1)
+		lay := Draw(f, 0, tc.m)
+		if got := plain(f, 0); got != tc.want {
+			t.Errorf("base %d: %q, want %q", tc.m.Base, got, tc.want)
+		}
+		checkSpans(t, f, 0, tc.m, lay.Windows)
 	}
 }

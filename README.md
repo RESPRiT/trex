@@ -204,10 +204,13 @@ prefix C-a` then `bind C-a send-prefix` works as in tmux, and
 key), `word-separators`, `automatic-rename`, `set-clipboard` (`on`,
 trex's default: programs' copies and copy mode's reach your terminal;
 `external`, tmux's default: copy mode's only; `off`: neither) and
-`set-titles` (unless `-title=false`). `mode-keys` takes only `vi` and
-`renumber-windows` only `on`; another value is logged and ignored.
-`mouse` is kept but the mouse goes on or off only when trex attaches
-(`-mouse`). A value trex refuses says why on the status line
+`set-titles` (unless `-title=false`), `base-index` and `pane-base-index`
+(see targets below), and `mouse`, which turns the mouse on or off at
+once (`set -g mouse` toggles; a gesture in progress ends as if the
+pointer had left the terminal: the program gets its release, a
+copy-mode drag stops where it was; `-mouse=false` keeps it off whatever
+config files say, and `set -gu mouse` goes back to that). `mode-keys` takes only `vi` and `renumber-windows` only `on`;
+another value is logged and ignored. A value trex refuses says why on the status line
 (`mode-keys: trex has vi keys only`); the rest of tmux's options are
 kept with no effect, silently. `show-options` (`show`) shows them as
 tmux prints them, over the screen in `prefix ?`'s viewer: with `-g`
@@ -253,7 +256,12 @@ a device or a socket is refused, never opened); a default file that
 doesn't exist is passed over silently; one that is a directory,
 unreadable or larger than 1 MiB is reported, and startup goes on. The
 files run over the default bindings, and then `-prefix`, `-mouse` and
-`-title`, if given, are applied over them.
+`-title`, if given, are applied over them. They keep winning over config
+files later too: a file run by `source-file` that sets `prefix`, `mouse`
+or `set-titles` against a flag given is skipped (`mouse: -mouse=false
+was given`), while the same `set` at the prompt or from a key applies.
+An explicit `-mouse=true` or `-title=true` counts as given too: a file's
+`set -g mouse off` is then skipped.
 
 The syntax is tmux's: one command per line or several joined with `;`,
 `\` at a line's end to continue it (in single quotes and comments too),
@@ -398,7 +406,8 @@ config changes (a `rex config reload` that changes nothing logs
 nothing).
 
 The mouse is on, as with tmux's `mouse` option (on by default in tmux
-3.8); `-mouse=false` leaves it to your terminal. A click on a pane, with
+3.8); `-mouse=false` leaves it to your terminal, and `set -g mouse
+off` or `on` changes it at any time. A click on a pane, with
 the left, right or middle button, focuses it, a click on a border
 focuses the pane on its left or above it, a click on a window's name in the status line switches to it, and
 the wheel over the window list goes to the previous or next window: over
@@ -527,10 +536,17 @@ in tmux, a lone `$` is a session ID (`can't find session: $`): the last
 window is `:$`. A bare word is a pane of the current window if it can be
 (`-t 1` is pane 1), else a window (its focused pane), except `{start}`,
 `{end}`, other `{…}` words and `=name`, which never fall back to a window
-(`{next}`, `{previous}` and `{last}` do, as `+`, `-` and `!`). Windows are numbered 0, 1, 2… by position, with no gaps,
-as in tmux with `base-index 0` and `renumber-windows on`: closing a window
-renumbers the ones after it, so a number can name a different window
-than it would in tmux. Unlike tmux, digits never match the beginning of
+(`{next}`, `{previous}` and `{last}` do, as `+`, `-` and `!`). Windows
+are numbered by position from `base-index` (0 by default), with no
+gaps, as in tmux with `renumber-windows on`: closing a window renumbers
+the ones after it, so a number can name a different window than it
+would in tmux; and changing `base-index` renumbers every window at once
+(tmux keeps the existing windows' numbers and uses it for new ones). Panes
+are numbered from `pane-base-index`, as in tmux. The status line, the
+title, `#I`, `#P` and every target use these numbers; `prefix 0` to `9`
+are `select-window -t :=0` to `:=9` whatever `base-index` is, as in tmux,
+so with `base-index 1` `prefix 1` is the first window and `prefix 0`
+finds none. Unlike tmux, digits never match the beginning of
 a window's name, so a mistyped index can't pick another window: `-t 12`
 with windows `a`, `b` and `123` is not found (tmux picks `123`), though a
 window named `5` is still `-t 5` when there is no window 5. Offsets larger than the number of windows or
@@ -745,8 +761,8 @@ Hyperlinks (OSC 8) that programs print in a pane, such as those from
 `ls --hyperlink`, are passed on to your terminal, in copy mode too, if
 their scheme is `http` or `https`, `mailto` with no `?` (no subject,
 body or other headers) and no encoded line break, or `file` with no host,
-`localhost`, or this machine's name (or its first part, `lilly` for
-`lilly.example.com`, but not `lilly.example.com` for `lilly`); any other link is shown as
+`localhost`, or this machine's name (or its first part, `host` for
+`host.example.com`, but not `host.example.com` for `host`); any other link is shown as
 plain text, so a program can't hand your terminal a link to an arbitrary
 URL handler, nor a link to another machine's file, which your terminal
 would open as the local file of that name. So links from `ls
