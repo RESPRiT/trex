@@ -48,6 +48,9 @@ type Ctx struct {
 	pane  string      // the block commands without -t act on, "" for the focused one (withPane)
 	run   *listRun    // the list running now, nil between lists
 	onErr func(error) // reports an error from a resumed list
+
+	// untilView ends pane once a ViewChanging command has run (withPromptPane).
+	untilView bool
 }
 
 // listRun is one running command list. Each runList has its own, so a
@@ -79,6 +82,15 @@ type ctxOption func(*Ctx)
 // template against the pane the prompt was opened on. Once block has
 // left the view, Pane and Window fail (errCtxPaneClosed).
 func withPane(block string) ctxOption { return func(x *Ctx) { x.pane = block } }
+
+// withPromptPane is withPane until a command that may change the view
+// (Spec.ViewChanging) has run: the commands after it act as a key
+// binding's do, as if the Ctx never had a pane, so split-window ;
+// split-window doesn't split the prompt's pane twice and kill-pane ;
+// kill-pane doesn't kill it twice.
+func withPromptPane(block string) ctxOption {
+	return func(x *Ctx) { x.pane, x.untilView = block, true }
+}
 
 // errCtxPaneClosed is the error once the Ctx's pane (withPane) has left
 // the view: the command fails rather than act on another pane.
@@ -215,6 +227,9 @@ func (c *Client) runList(x *Ctx, l command.List) error {
 		cmd := l[0]
 		l = l[1:]
 		err := commands.Exec(x, cmd)
+		if x.untilView && cmd.Spec != nil && cmd.Spec.ViewChanging {
+			x.pane, x.untilView = "", false
+		}
 		if ins := r.inserted; len(ins) > 0 {
 			r.inserted = nil
 			l = append(ins[:len(ins):len(ins)], l...)

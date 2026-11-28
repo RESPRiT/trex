@@ -63,7 +63,56 @@ apply). trex's own commands follow tmux's defaults, after the prefix
 | `x` | close the focused pane |
 | `r` | redraw |
 | `[` / `PgUp` | copy mode / copy mode, scrolled up a page |
+| `:` | command prompt |
+| `?` | list the key bindings |
 | prefix twice | send the prefix key itself |
+
+`prefix :` opens tmux's command prompt on the status line. Type a
+command line in tmux's syntax, such as `split-window -h` or
+`select-window -t 2`; several commands can be joined with ` ; `. The
+commands are trex's (those its key bindings run, plus `list-keys`), by
+their tmux names, aliases, or any unambiguous prefix; an unknown one
+shows `unknown command: …` and nothing on the line runs. The first
+command, and any before a command that changes the view (a split, a
+window or pane change, a kill), run against the pane that was focused
+when the prompt opened, even if the focus has moved since; those after
+act as a key binding's do. Until a command list waits for the view to
+change (coming), later commands in a typed `a ; b` line still see the
+view from before `a`: avoid lines such as `select-window -t 0 ;
+kill-pane`, which kills the pane focused before the window changed.
+Enter on
+an empty line does nothing; Escape or `C-c` cancels; Up and Down walk the
+prompt's history, kept while trex runs. The line edits with tmux's emacs
+keys, without Tab completion.
+
+`prefix ?` (`list-keys -N`) lists the key bindings with their
+descriptions over the screen, the status line left showing: the prefix
+table, copy mode's keys, the mouse bindings, then Rex's own bindings
+from `init.lua`. `j`/`k`, the arrows, `C-n`/`C-p` and `C-e`/`C-y`
+scroll a line; `Space`, `C-f`, `PgDn` and `PgUp` a page (and `C-b` up a
+page, unless it is the prefix); `C-d`/`C-u` half a page; `g`/`G` (or Home/End) go to the top
+and the bottom; the wheel scrolls five lines; `q`, Escape, `C-c` or
+Enter close it. The prefix still works over it (`prefix :` replaces it
+with the prompt). `list-keys` without `-N` shows each binding's
+commands, and `list-keys -T TABLE` one table (`-T rex` for Rex's).
+
+Of Rex's own bindings, only a single key bound to a Lua function fires
+through trex: trex sends Rex every key it doesn't use itself, with
+`client.key`, where those functions see it first. (trex sends ctrl+i,
+ctrl+m and ctrl+[ as Tab, Enter and Escape to a program that hasn't
+asked for the kitty keyboard protocol, as a legacy terminal would,
+except when Rex binds the key to a function: then it goes as it is.) A key sequence
+(`ctrl+b>c`) never fires, since trex sends keys one at a time, and nor
+does a binding to a client action (`pane.split` and the like), which a
+client such as Rex.app performs and trex doesn't. trex's prefix key
+takes precedence over Rex's binding on it, which fires only when you
+press the prefix twice (trex then sends the key on); any root table
+binding takes precedence over Rex's, and while a pane is in copy mode
+its keys never reach Rex. The help marks each Rex binding that can't
+fire and why, and each one trex shadows is logged (`TREX_LOG`) when
+trex fetches Rex's keymap: at attach, after a reconnect, and when Rex's
+config changes (a `rex config reload` that changes nothing logs
+nothing).
 
 The mouse is on, as with tmux's `mouse` option (on by default in tmux
 3.8); `-mouse=false` leaves it to your terminal. A click on a pane, with
@@ -428,12 +477,12 @@ show.
 | `internal/layout` | `layout.c` (read side) | Turns Rex's fractional split tree into cell rectangles with one-cell borders |
 | `internal/render` | `screen-redraw.c`, `tty.c` | Composites panes, borders, and status into a frame; writes only changed cells, with their hyperlinks, inside synchronized output |
 | `internal/input` | `tty-keys.c` | Frames the bytes read from the terminal into whole sequences (reassembling ones split across reads, telling Escape from a sequence's start, collecting bracketed pastes) and decodes them into key, paste, mouse and focus events |
-| `internal/keys` | `key-string.c` | Turns decoded keys into Rex key events (W3C key codes, US layout), and names and parses keys in tmux's spelling |
+| `internal/keys` | `key-string.c` | Turns decoded keys into Rex key events (W3C key codes, US layout), and names and parses keys in tmux's spelling and Rex's keymap spelling |
 | `internal/command` | `cmd-parse.y`, `arguments.c`, `cmd.c`, `key-bindings.c` | Parses tmux command syntax and flags, looks up commands by name, alias, or prefix, fills in command-prompt templates, and holds the key tables |
 | `internal/lineedit` | `prompt.c`, `prompt-history.c` | The prompt's line editor (tmux's emacs keys) and its history |
 | `internal/status` | `status.c` | Draws the status line from a model of the session and its windows |
 | `internal/copymode` | `window-copy.c`, `grid-reader.c` | Copy mode's cursor motion, scrolling, search, selection, and the text a copy copies, over a frozen grid, run by tmux's copy-mode command names |
-| `internal/client` | `server-client.c`, `cmd-queue.c`, `cmd-find.c`, `cmd-*.c`, `status.c` | The single-owner event loop, with posted callbacks, timers, and requests; trex's commands (`commands_*.go`), their targets, and default bindings; the client overlay and per-pane modes; the prompt and `command-prompt`; copy mode over a clone of the pane's terminal; passing programs' clipboard copies, the title and bells to the outer terminal between frames; windows' automatic names |
+| `internal/client` | `server-client.c`, `cmd-queue.c`, `cmd-find.c`, `cmd-*.c`, `status.c` | The single-owner event loop, with posted callbacks, timers, and requests; trex's commands (`commands_*.go`), their targets, and default bindings; the client overlay and per-pane modes; the prompt and `command-prompt`; key help (`list-keys`) and Rex's keymap; copy mode over a clone of the pane's terminal; passing programs' clipboard copies, the title and bells to the outer terminal between frames; windows' automatic names |
 
 The protocol is documented by the server itself: fetch
 `http://localhost/llms.txt` over its unix socket.

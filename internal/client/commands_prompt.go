@@ -27,6 +27,7 @@ import (
 func init() {
 	commands.Register(command.Spec{Name: "command-prompt", Flags: "1NPI:T:p:", MaxArgs: 1,
 		Usage: "[-1NP] [-I inputs] [-p prompts] [-T prompt-type] [template]"}, cmdCommandPrompt)
+	bindDefault("prefix", ":", "command-prompt", "Prompt for a command")
 }
 
 // cmdCommandPrompt opens a prompt and runs template with the answers, as
@@ -39,7 +40,8 @@ func init() {
 //
 // The answers go into the template (see command.ExpandTemplate), which
 // is then parsed and run against the pane the prompt was opened on, even
-// if another pane has the focus by then. Without a template the answer
+// if another pane has the focus by then, until a command that may change
+// the view has run (withPromptPane). Without a template the answer
 // is the command line. Formats such as #W in -p, -I or the template are
 // not expanded: they are taken literally.
 //
@@ -98,7 +100,7 @@ func cmdCommandPrompt(x *Ctx, a *command.Args) error {
 			c.flash(err.Error())
 			return
 		}
-		px := c.newCtx(x.Src.template(), withPane(target))
+		px := c.newCtx(x.Src.template(), withPromptPane(target))
 		if err := c.runList(px, l); err != nil {
 			px.onErr(err)
 		}

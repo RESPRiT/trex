@@ -9,6 +9,7 @@ import (
 	"github.com/RESPRiT/trex/internal/command"
 	"github.com/RESPRiT/trex/internal/input"
 	"github.com/RESPRiT/trex/internal/render"
+	"github.com/RESPRiT/trex/internal/rex"
 )
 
 // promptRecord is what test-prompt-record ran with, in order, its
@@ -21,6 +22,26 @@ var (
 )
 
 func init() {
+	commands.Register(command.Spec{Name: "test-prompt-view", MaxArgs: -1, ViewChanging: true}, func(x *Ctx, a *command.Args) error {
+		pane, err := x.Pane(a)
+		promptRecord = append(promptRecord, "view "+strings.Join(a.Positional, " "))
+		promptPanes = append(promptPanes, pane)
+		x.goView("session.focus_block", map[string]any{"session_id": x.c.session, "block_id": pane})
+		return err
+	})
+	// test-prompt-close stands for kill-pane whose view has come back:
+	// its pane (b2) leaves the view and b0 has the focus.
+	commands.Register(command.Spec{Name: "test-prompt-close", ViewChanging: true}, func(x *Ctx, a *command.Args) error {
+		pane, err := x.Pane(a)
+		promptRecord = append(promptRecord, "close")
+		promptPanes = append(promptPanes, pane)
+		x.goView("block.close", map[string]any{"session_id": x.c.session, "block_id": pane})
+		w := &x.c.view.Windows[0]
+		w.Layers[0].Layout = &rex.Node{BlockID: "b0"}
+		w.Layers[0].Blocks = w.Layers[0].Blocks[:1]
+		w.FocusedBlockID = "b0"
+		return err
+	})
 	commands.Register(command.Spec{Name: "test-prompt-record", MaxArgs: -1}, func(x *Ctx, a *command.Args) error {
 		promptRecord = append(promptRecord, strings.Join(a.Positional, " "))
 		promptArgs = append(promptArgs, a.Positional)
@@ -462,5 +483,111 @@ func TestPromptDrawsControlsAndInvalid(t *testing.T) {
 	}
 	if got := promptRow(f, c.h-1, 0, f.W); got != "a^M^Jb� x^M^Jy�" {
 		t.Errorf("status row %q", got)
+	}
+}
+
+// prefix : opens the command prompt; what is typed runs as a command
+// line against the pane it opened on; an empty line does nothing; an
+// unknown command shows an error.
+func TestPrefixColonPrompt(t *testing.T) {
+	c := promptClient(t)
+	press(c, "C-b", ":")
+	p, ok := c.overlay.(*Prompt)
+	if !ok || p.opts.Fields[0].Label != ":" || p.opts.Type != "command" {
+		t.Fatalf("overlay %#v", c.overlay)
+	}
+	f, err := c.frame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := strings.TrimRight(rowText(f, f.H-1), " "); row != ":" {
+		t.Errorf("status row %q", row)
+	}
+	typeText(c, "test-prompt-record one ; test-prompt-record two")
+	press(c, "Enter")
+	if got := strings.Join(promptRecord, "|"); got != "one|two" || c.overlay != nil {
+		t.Errorf("ran %q, overlay %v", got, c.overlay)
+	}
+
+	promptRecord = nil
+	press(c, "C-b", ":", "Enter")
+	if c.overlay != nil || c.message != "" || promptRecord != nil {
+		t.Errorf("empty line: overlay %v, message %q, ran %q", c.overlay, c.message, promptRecord)
+	}
+
+	press(c, "C-b", ":")
+	typeText(c, "test-prompt-record x ; bogus")
+	press(c, "Enter")
+	if c.message != "unknown command: bogus" || promptRecord != nil {
+		t.Errorf("unknown: message %q, ran %q", c.message, promptRecord)
+	}
+
+	// Up brings back the last line.
+	press(c, "C-b", ":", "Up")
+	if p := c.overlay.(*Prompt); p.Text() != "test-prompt-record x ; bogus" {
+		t.Errorf("history %q", p.Text())
+	}
+	press(c, "Escape")
+}
+
+// The prompt's pane holds for the commands typed until one that may
+// change the view has run; those after it act on the focused pane, as a
+// key binding's do.
+func TestPromptPaneUntilView(t *testing.T) {
+	c := promptClient(t)
+	press(c, "C-b", ":")
+	c.view.Windows[0].FocusedBlockID = "b2" // the focus moves while the prompt is open
+	typeText(c, "test-prompt-record a ; test-prompt-view b ; test-prompt-record c ; test-prompt-view d")
+	press(c, "Enter")
+	if got := strings.Join(promptRecord, "|"); got != "a|view b|c|view d" {
+		t.Fatalf("ran %q", got)
+	}
+	if got := strings.Join(promptPanes, " "); got != "b0 b0 b2 b2" {
+		t.Errorf("panes %q, want b0 b0 b2 b2", got)
+	}
+}
+
+// A line of only spaces runs nothing and isn't kept in the history.
+func TestPromptBlankHistory(t *testing.T) {
+	c := promptClient(t)
+	press(c, "C-b", ":")
+	typeText(c, "test-prompt-record x")
+	press(c, "Enter", "C-b", ":")
+	typeText(c, "   ")
+	press(c, "Enter")
+	if c.message != "" || len(promptRecord) != 1 {
+		t.Errorf("blank line: message %q, ran %q", c.message, promptRecord)
+	}
+	press(c, "C-b", ":", "Up")
+	if p := c.overlay.(*Prompt); p.Text() != "test-prompt-record x" {
+		t.Errorf("history %q", p.Text())
+	}
+}
+
+// Once the pin is dropped, the prompt's commands act as a binding's do,
+// even though the pane they were for has closed: they reach the focused
+// pane, not the closed-pane error.
+func TestPromptPinDroppedPaneClosed(t *testing.T) {
+	c := promptClient(t)
+	c.view.Windows[0].FocusedBlockID = "b2"
+	press(c, "C-b", ":")
+	typeText(c, "test-prompt-close ; test-prompt-record after ; select-window -t :1")
+	press(c, "Enter")
+	pump(c)
+	if c.message != "" || strings.Join(promptRecord, "|") != "close|after" || strings.Join(promptPanes, " ") != "b2 b0" {
+		t.Errorf("message %q, ran %q on %q", c.message, promptRecord, promptPanes)
+	}
+}
+
+// A search for spaces is kept in the search history.
+func TestPromptBlankSearchHistory(t *testing.T) {
+	c := promptClient(t)
+	openPrompt(t, c, `command-prompt -T search "test-prompt-record %%"`)
+	typeText(c, "  ")
+	press(c, "Enter")
+	openPrompt(t, c, `command-prompt -T search "test-prompt-record %%"`)
+	press(c, "Up")
+	if p := c.overlay.(*Prompt); p.Text() != "  " {
+		t.Errorf("search history %q", p.Text())
 	}
 }

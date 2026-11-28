@@ -212,7 +212,9 @@ func (p *Prompt) key(c *Client, k uv.Key) (pass bool) {
 	}
 	switch name {
 	case "Enter", "C-j", "C-m":
-		if h := c.promptHistory(p.opts.Type); h != nil {
+		// A command line of only spaces runs nothing and isn't kept; a
+		// search for spaces is, as in tmux.
+		if h := c.promptHistory(p.opts.Type); h != nil && (p.opts.Type != "command" || strings.TrimSpace(p.ed.Text()) != "") {
 			h.Add(p.ed.Text())
 		}
 		p.accept(c, p.ed.Text())

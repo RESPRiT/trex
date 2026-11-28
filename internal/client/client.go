@@ -215,6 +215,7 @@ type Client struct {
 	table      string // the key table for the next key: "root", or "prefix" after the prefix
 	overlay    Overlay
 	history    promptHistories // the prompt's, by type (prompt.go)
+	keymap     keymapState     // Rex's key bindings (keymap.go)
 
 	// oob holds what programs asked of the outer terminal until the next
 	// frame (passthrough.go).
@@ -596,6 +597,7 @@ func (c *Client) run(stop <-chan os.Signal) error {
 
 	c.resize()
 	c.applyView()
+	c.fetchKeymap()
 	return c.loop(winch, stop)
 }
 
@@ -826,6 +828,8 @@ func (c *Client) handleEvent(ev rex.Event) {
 		c.handleBlockEvent(ev.Payload)
 	case "event_dropped":
 		c.handleEventDropped(ev)
+	case "keymap_changed":
+		c.keymapChanged(ev.Payload)
 	}
 }
 

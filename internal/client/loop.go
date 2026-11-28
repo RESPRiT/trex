@@ -97,7 +97,10 @@ func (t *timer) Stop() {
 func request[T any](c *Client, method string, payload any, done func(T, error)) {
 	call, gen, sess := c.link, c.gen, c.sessionState
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		// The call ends with the loop: c.ctx is canceled when the loop
+		// returns, before leave closes the connection, so a call still
+		// out (or not yet made) then fails with the context's error.
+		ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
 		defer cancel()
 		var out T
 		err := call.Call(ctx, method, payload, &out)

@@ -5,6 +5,7 @@
 package keys
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 
@@ -109,10 +110,22 @@ func Translate(k uv.Key, action string) (ev Event, ok bool) {
 		} else {
 			text = ""
 		}
+	} else if k.Code >= uv.KeyF1 && k.Code <= uv.KeyF25 {
+		// Rex names F1 to F25 (f1...), as the W3C codes do.
+		ev.Key = fmt.Sprintf("f%d", k.Code-uv.KeyF1+1)
+		text = ""
 	} else if k.Code > 0 && k.Code < 0x80 {
 		code := k.Code
-		if mods&uv.ModShift != 0 && k.ShiftedCode != 0 {
+		switch {
+		case mods&uv.ModShift != 0 && k.ShiftedCode != 0:
 			code = k.ShiftedCode
+		case mods&uv.ModShift != 0 && mods&(uv.ModAlt|uv.ModMeta) != 0 && mods&uv.ModCtrl == 0 && code >= 'a' && code <= 'z':
+			// alt and shift and a letter, with no shifted code: the kitty
+			// protocol without its alternates (CSI 97;4u), or ESC O, ESC P
+			// or ESC X, which the parser can't take as the capital. The
+			// terminal would have typed the capital, so send that, as ESC
+			// A does.
+			code -= 'a' - 'A'
 		}
 		name, unshifted, shift := usKey(code)
 		if name == "" {
@@ -124,11 +137,22 @@ func Translate(k uv.Key, action string) (ev Event, ok bool) {
 			ev.ConsumedMods = "shift"
 		}
 		// Text is what the key types without ctrl/alt; Rex encodes the
-		// modified key itself.
-		if mods&(uv.ModCtrl|uv.ModAlt|uv.ModMeta|uv.ModSuper) != 0 {
-			text = ""
-		} else if text == "" {
+		// modified key itself. A character typed with shift keeps its
+		// text under ctrl or alt too: without it Rex's legacy encoding
+		// writes the unshifted key (alt+> as ESC .) or nothing at all
+		// (ctrl+_ for 0x1f, ctrl+^ for 0x1e); with it, ESC > and 0x1f.
+		// When the program asked for the kitty protocol, Rex reports the
+		// text's character as the shifted key if the program asked for
+		// alternates too, and otherwise doesn't use it.
+		switch {
+		case mods&(uv.ModCtrl|uv.ModAlt|uv.ModMeta|uv.ModSuper) == 0:
+			if text == "" {
+				text = string(code)
+			}
+		case shift:
 			text = string(code)
+		default:
+			text = ""
 		}
 	} else if k.Code >= 0x80 && k.Code <= unicode.MaxRune {
 		// Non-ASCII text, such as é or an emoji: no physical key to infer.
@@ -142,4 +166,22 @@ func Translate(k uv.Key, action string) (ev Event, ok bool) {
 	ev.Mods = modString(mods)
 	ev.Text = text
 	return ev, true
+}
+
+// legacyControls are the keys whose ctrl form a legacy terminal sends as
+// another key's byte: ctrl+i is Tab, ctrl+m Enter, ctrl+[ Escape.
+var legacyControls = map[string]string{"key_i": "tab", "key_m": "enter", "bracket_left": "escape"}
+
+// LegacyControl is ev as a legacy terminal sends it, for a program that
+// hasn't asked for the kitty keyboard protocol: ctrl+i, ctrl+m and ctrl+[
+// become Tab, Enter and Escape. Rex's legacy encoding writes nothing for
+// them (a kitty-protocol terminal sends them distinctly, so they reach
+// trex as ctrl and the key), while a program that asked for the kitty
+// protocol should get them as they are. Any other event is unchanged.
+func LegacyControl(ev Event) Event {
+	k, ok := legacyControls[ev.Key]
+	if !ok || ev.Mods != "ctrl" {
+		return ev
+	}
+	return Event{Key: k, Action: ev.Action}
 }

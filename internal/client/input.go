@@ -325,5 +325,6 @@ func (c *Client) sendKey(k uv.Key) {
 		log.Printf("untranslatable key %q", k.String())
 		return
 	}
+	ev = c.forKitty(c.focused(), k, ev)
 	c.link.Go("client.key", map[string]any{"session_id": c.session, "key": ev})
 }
