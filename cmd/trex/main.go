@@ -67,7 +67,6 @@ func main() {
 	if err != nil {
 		fatal(err)
 	}
-	defer conn.Close()
 
 	switch cmd {
 	case "ls", "list":
@@ -81,6 +80,7 @@ func main() {
 			fmt.Fprintf(tw, "%s\t%s\n", s.Label, s.SessionID)
 		}
 		tw.Flush()
+		conn.Close()
 	case "attach", "a":
 		target := ""
 		if len(args) > 0 {
@@ -111,6 +111,9 @@ func main() {
 	}
 }
 
+// attach runs the client. Attach closes conn once it has attached, so
+// conn isn't closed again here: a second Close would wait on the first.
+// On an error, fatal exits, which closes it.
 func attach(conn *rex.Conn, id, prefix string, truecolor bool) {
 	err := client.Attach(conn, id, os.Stdin, os.Stdout, client.Options{Prefix: prefix, Truecolor: truecolor})
 	if err != nil {

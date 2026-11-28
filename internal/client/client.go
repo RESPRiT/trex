@@ -34,27 +34,40 @@ type Options struct {
 	Truecolor bool
 }
 
+// paneState is a block's mirror and its data stream. Every stream is
+// either in its block's paneState or closed. A paneState with no stream
+// failed for good (err says why) or is a placeholder; reattach clears
+// them so the block gets another try.
 type paneState struct {
 	p      *pane.Pane
-	stream *rex.Stream
+	stream stream
+	gen    uint64 // the connection generation (Client.gen) the stream was opened on
 	err    error
+	// upSince is when the stream was installed, for paneFailed.
+	upSince time.Time
 }
 
 // opened goes on an unbuffered channel. A stream's reader sends it before
 // its first chunk, so the send completes only when the loop receives it, and
 // the loop registers the pane (handleOpened) before it can select that chunk
-// or a RestartError, which handleChunk would otherwise drop.
+// or a RestartError, which handleChunk would otherwise drop. gen and sess
+// say what the open was for, so a late one can be told apart.
 type opened struct {
 	block  string
 	p      *pane.Pane
-	stream *rex.Stream
+	stream stream
 	err    error
+	gen    uint64
+	sess   *sessionState
 }
 
+// chunk is what a stream's reader read. It applies only to the paneState
+// that holds stream.
 type chunk struct {
-	block string
-	data  []byte
-	err   error
+	block  string
+	stream stream
+	data   []byte
+	err    error
 }
 
 type size struct{ w, h int }
@@ -70,6 +83,8 @@ type sessionState struct {
 	opening map[string]bool
 	sizes   map[string]size // sizes trex has requested
 	claimed map[string]bool // blocks trex has claimed
+	// retry paces reopening blocks whose streams failed (see paneFailed).
+	retry map[string]*paneRetry
 	// paneModes are by block ID, apart from paneState, so a mode outlives
 	// its block's stream being replaced.
 	paneModes map[string]PaneMode
@@ -83,6 +98,7 @@ func newSessionState(session string, view *rex.View) *sessionState {
 		opening:   map[string]bool{},
 		sizes:     map[string]size{},
 		claimed:   map[string]bool{},
+		retry:     map[string]*paneRetry{},
 		paneModes: map[string]PaneMode{},
 	}
 }
@@ -98,11 +114,24 @@ type Client struct {
 	*sessionState
 
 	opts Options
-	// conn is used only by Attach, run's Events and AsyncErrs arms,
-	// setConn, and open; everything else goes through call and clientID.
-	conn     *rex.Conn
-	call     caller
-	clientID string
+	// link is the connection to the server (never nil), and clientID the
+	// client ID the server gave it. setLink sets them, gen, and the
+	// connection's channels that loop selects on (nil while there is
+	// none). gen counts installs, so work started on an older connection
+	// can tell.
+	link      link
+	clientID  string
+	gen       uint64
+	events    <-chan rex.Event
+	asyncErrs <-chan error
+	rc        reconnState
+	attemptCh chan attempt // unbuffered: see redial
+
+	// ctx is canceled when loop returns: the one way everything off the
+	// loop learns to stop. A goroutine that can't hand over what it holds
+	// (a stream, a pane, a connection) closes it itself.
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	in  *os.File
 	out *os.File
@@ -157,14 +186,32 @@ func newClient(opts Options) (*Client, error) {
 		openedCh:   make(chan opened), // must stay unbuffered: see opened
 		chunkCh:    make(chan chunk, 256),
 		inputCh:    make(chan uv.Event, 256),
+		attemptCh:  make(chan attempt),
 	}
-	c.setConn(nil)
+	c.ctx, c.cancel = context.WithCancel(context.Background())
+	c.setLink(nil, "")
 	return c, nil
 }
 
 // Attach attaches to session over conn and runs until detach. It takes over
-// the terminal on in/out.
+// the terminal on in/out. If conn drops, it reconnects and attaches again,
+// showing "reconnecting…" meanwhile.
+//
+// Once session.attach on conn has succeeded, Attach owns conn, and the
+// caller must not close it: on every return after that, Attach has
+// restored the terminal and then left the connection it ended on (conn
+// or a successor) with a close frame, waiting at most leaveTimeout for
+// the server (see leave). If it returns an error before that, conn is the
+// caller's to close.
 func Attach(conn *rex.Conn, session string, in, out *os.File, opts Options) error {
+	if conn == nil {
+		return attach(nil, "", session, in, out, opts)
+	}
+	return attach(rexLink{conn}, conn.ClientID, session, in, out, opts)
+}
+
+// attach is Attach over a link; clientID is the welcome's, if any.
+func attach(l link, clientID, session string, in, out *os.File, opts Options) error {
 	c, err := newClient(opts)
 	if err != nil {
 		return err
@@ -177,13 +224,16 @@ func Attach(conn *rex.Conn, session string, in, out *os.File, opts Options) erro
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := conn.Call(ctx, "session.attach", map[string]any{"session_id": session}, &att); err != nil {
+	if err := l.Call(ctx, "session.attach", map[string]any{"session_id": session}, &att); err != nil {
 		return err
 	}
-	if conn.ClientID == "" {
-		conn.ClientID = att.ClientID
+	if att.ClientID != "" {
+		clientID = att.ClientID
 	}
-	c.setConn(conn)
+	c.setLink(l, clientID)
+	c.rc.last, c.rc.upSince = c.link, time.Now()
+	// Deferred first, so it runs last: after the terminal is restored.
+	defer c.leave()
 	c.setSession(newSessionState(session, &att.View))
 
 	pd, err := render.NewPaneDrawer()
@@ -216,11 +266,44 @@ func Attach(conn *rex.Conn, session string, in, out *os.File, opts Options) erro
 }
 
 // cleanup closes the overlay and everything the session holds, once,
-// whichever way the loop ended.
+// whichever way the loop ended. The connection is left by leave.
 func (c *Client) cleanup() {
 	c.clearOverlay(c.overlay)
 	if c.sessionState != nil {
 		closeSession(c.sessionState)
+	}
+}
+
+// leave closes the connection with a close frame, so that the server ends
+// the client at once, but waits at most leaveTimeout in all for the
+// server to answer, so that a wedged server can't hold up exit.
+//
+// Two things it can't do. If the client is down (detached while
+// reconnecting), there is no connection to close, so the server keeps the
+// client attached until its grace period ends, up to 60 seconds. And if
+// an attempt is out, the attempt closes its own connection once the loop
+// has stopped; leave waits for that within the same leaveTimeout, so a
+// close past it may be cut short by the process exiting.
+func (c *Client) leave() {
+	t := time.NewTimer(leaveTimeout)
+	defer t.Stop()
+	if c.rc.attempting {
+		select {
+		case <-c.rc.attemptDone:
+		case <-t.C:
+			return
+		}
+	}
+	l := c.link
+	c.setLink(nil, "")
+	done := make(chan struct{})
+	go func() {
+		l.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-t.C:
 	}
 }
 
@@ -242,6 +325,12 @@ func (c *Client) setSession(s *sessionState) {
 // it goes so nothing is closed twice. It collects the modes first so a
 // Close that changes the map can't upset the walk.
 func closeSession(s *sessionState) {
+	closeModes(s)
+	closePanes(s)
+}
+
+// closeModes closes s's pane modes.
+func closeModes(s *sessionState) {
 	var blocks []string
 	for block := range s.paneModes {
 		blocks = append(blocks, block)
@@ -252,6 +341,10 @@ func closeSession(s *sessionState) {
 			m.Close()
 		}
 	}
+}
+
+// closePanes closes s's streams and panes, leaving its pane modes.
+func closePanes(s *sessionState) {
 	for id, ps := range s.panes {
 		delete(s.panes, id)
 		if ps.stream != nil {
@@ -271,7 +364,14 @@ func (c *Client) run() error {
 
 	c.resize()
 	c.applyView()
+	return c.loop(winch)
+}
 
+// loop runs the client until it quits. When it returns, everything off the
+// loop is told to stop (stopReconnect); cleanup then closes what the
+// client holds.
+func (c *Client) loop(winch <-chan os.Signal) error {
+	defer c.stopReconnect()
 	frame := time.NewTimer(time.Hour)
 	frame.Stop()
 	armed := false
@@ -282,11 +382,14 @@ func (c *Client) run() error {
 			armed = true
 		}
 		select {
-		case ev, ok := <-c.conn.Events:
+		case ev, ok := <-c.events:
 			if !ok {
-				return fmt.Errorf("lost connection to the Rex server: %v", c.conn.Err())
+				c.connLost(c.link.Err())
+				break
 			}
 			c.handleEvent(ev)
+		case a := <-c.attemptCh:
+			c.handleAttempt(a)
 		case <-c.wake:
 			c.runPosted()
 		case o := <-c.openedCh:
@@ -297,10 +400,10 @@ func (c *Client) run() error {
 			c.handleInput(ev)
 		case <-winch:
 			c.resize()
+			c.retryFailed()
 			c.applyView()
-		case err := <-c.conn.AsyncErrs:
-			log.Printf("async: %v", err)
-			c.flash(err.Error())
+		case err := <-c.asyncErrs:
+			c.handleAsyncErr(err)
 		case <-frame.C:
 			armed = false
 			c.dirty = false
@@ -310,6 +413,35 @@ func (c *Client) run() error {
 		}
 	}
 	return c.quit
+}
+
+// flashErr shows a command's error in the status line, except errNoConn,
+// which a command gets while down: the status line says "reconnecting…",
+// and a message would hide that.
+func (c *Client) flashErr(err error) {
+	if errors.Is(err, errNoConn) {
+		log.Printf("%v", err)
+		return
+	}
+	c.flash(err.Error())
+}
+
+// handleAsyncErr shows the server's refusal of a call made with Go.
+// Calls the connection lost don't come here: connLost counts them.
+func (c *Client) handleAsyncErr(err error) {
+	log.Printf("async: %v", err)
+	c.flash(err.Error())
+}
+
+// quietMethods are the methods trex sends for keys, pastes, sizes, and
+// claims: when the connection loses one, nobody is told. Any other lost
+// call was a user's command, and reattach says once that a command may
+// not have run.
+var quietMethods = map[string]bool{
+	"client.key":                       true,
+	"block.event":                      true,
+	"com.superlogical.terminal.resize": true,
+	"session.own_block":                true,
 }
 
 // flash shows msg in the status line for three seconds.
@@ -346,7 +478,12 @@ func (c *Client) handleEvent(ev rex.Event) {
 			c.fetchView()
 		}
 	case "session_destroyed":
-		c.quit = fmt.Errorf("session %s was destroyed", c.view.Label)
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.SessionID == c.session {
+			c.sessionGone()
+		}
 	}
 }
 
@@ -358,6 +495,7 @@ func (c *Client) fetchView() {
 		}
 		if v.Revision >= c.view.Revision {
 			c.view = &v
+			c.retryFailed()
 			c.applyView()
 		}
 	})
@@ -368,7 +506,11 @@ func (c *Client) activeWindow() *rex.Window {
 }
 
 // applyView recomputes the layout, opens streams for newly visible panes,
-// and claims and sizes them.
+// and claims and sizes them. It claims only a visible block trex has
+// never claimed and doesn't own: one the view says trex owns is marked
+// claimed, so that once another client takes it, only a typed key takes
+// it back (reclaim), never a view change. Without a connection it only
+// lays out: reattach claims and sizes again what needs it.
 func (c *Client) applyView() {
 	c.dirty = true
 	c.closeGoneModes()
@@ -378,6 +520,9 @@ func (c *Client) applyView() {
 		return
 	}
 	c.lay = layout.Compute(win, layout.Rect{X: 0, Y: 0, W: c.w, H: c.h - 1})
+	if !c.online() {
+		return
+	}
 
 	owners := map[string]string{}
 	for _, l := range win.Layers {
@@ -391,12 +536,15 @@ func (c *Client) applyView() {
 		if _, ok := c.panes[id]; !ok && !c.opening[id] {
 			c.open(id)
 		}
-		if !c.claimed[id] && owners[id] != c.clientID {
+		switch {
+		case owners[id] == c.clientID:
+			c.claimed[id] = true
+		case !c.claimed[id]:
 			claim = append(claim, id)
 		}
 	}
 	if len(claim) > 0 {
-		c.call.Go("session.own_block", map[string]any{"session_id": c.session, "block_ids": claim, "mode": "take"})
+		c.link.Go("session.own_block", map[string]any{"session_id": c.session, "block_ids": claim, "mode": "take"})
 		for _, id := range claim {
 			c.claimed[id] = true
 			delete(c.sizes, id) // send the size again now that we own it
@@ -408,7 +556,7 @@ func (c *Client) applyView() {
 			continue
 		}
 		c.sizes[lp.BlockID] = want
-		c.call.Go("com.superlogical.terminal.resize", map[string]any{
+		c.link.Go("com.superlogical.terminal.resize", map[string]any{
 			"session_id": c.session,
 			"block_id":   lp.BlockID,
 			"args":       map[string]any{"columns": want.w, "rows": want.h},
@@ -419,11 +567,14 @@ func (c *Client) applyView() {
 // reclaim takes back the visible panes if another client has taken them,
 // such as the Rex app. It runs when the user types in trex, so the panes
 // follow whichever client was used last, like tmux's window-size latest.
+//
+// It also gives blocks whose streams failed another try (retryFailed).
 func (c *Client) reclaim() {
 	win := c.activeWindow()
 	if win == nil {
 		return
 	}
+	c.retryFailed()
 	for _, l := range win.Layers {
 		for _, b := range l.Blocks {
 			if b.Owner != "" && b.Owner != c.clientID && c.claimed[b.BlockID] {
@@ -434,26 +585,49 @@ func (c *Client) reclaim() {
 	c.applyView()
 }
 
+// open opens block's stream off the loop, on the current connection, and
+// reads it until it ends. Everything the goroutine uses is read here, on
+// the loop.
 func (c *Client) open(block string) {
 	c.opening[block] = true
+	l, session, sess, gen, ctx := c.link, c.session, c.sessionState, c.gen, c.ctx
+	openedCh, chunkCh := c.openedCh, c.chunkCh
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		s, err := c.conn.OpenTerminal(ctx, c.session, block)
+		send := func(o opened) bool {
+			o.block, o.gen, o.sess = block, gen, sess
+			select {
+			case openedCh <- o:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
+		octx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		s, nonce, err := l.OpenTerminal(octx, session, block)
+		cancel()
 		if err != nil {
-			c.openedCh <- opened{block: block, err: err}
+			send(opened{err: err})
 			return
 		}
-		p, err := pane.New(block, s.Nonce)
+		p, err := pane.New(block, nonce)
 		if err != nil {
 			s.Close()
-			c.openedCh <- opened{block: block, err: err}
+			send(opened{err: err})
 			return
 		}
-		c.openedCh <- opened{block: block, p: p, stream: s}
+		if !send(opened{p: p, stream: s}) {
+			s.Close()
+			p.Close()
+			return
+		}
+		// The loop has the stream now, and closes it.
 		for {
 			data, err := s.Read(context.Background())
-			c.chunkCh <- chunk{block: block, data: data, err: err}
+			select {
+			case chunkCh <- chunk{block: block, stream: s, data: data, err: err}:
+			case <-ctx.Done():
+				return
+			}
 			if _, restart := err.(*rex.RestartError); err != nil && !restart {
 				return
 			}
@@ -461,20 +635,50 @@ func (c *Client) open(block string) {
 	}()
 }
 
+// handleOpened registers an opened stream. One opened for another session
+// state is closed. One opened on an older connection is closed too, and
+// the block opened again on the current one, if there is one.
+//
+// A failed open leaves a paneState with the error, like a stream that
+// ended for good (see handleChunk).
 func (c *Client) handleOpened(o opened) {
+	stale := o.sess != c.sessionState || o.gen != c.gen
+	if stale {
+		if o.stream != nil {
+			o.stream.Close()
+		}
+		if o.p != nil {
+			o.p.Close()
+		}
+		if o.sess != c.sessionState {
+			return // its opening entry belongs to the old state
+		}
+	}
 	delete(c.opening, o.block)
+	if stale {
+		c.applyView()
+		return
+	}
 	if o.err != nil {
 		log.Printf("open %s: %v", o.block, o.err)
-		c.panes[o.block] = &paneState{err: o.err}
+		c.panes[o.block] = &paneState{err: o.err, gen: o.gen}
+		c.paneFailed(o.block, time.Time{})
 		c.dirty = true
 		return
 	}
-	c.panes[o.block] = &paneState{p: o.p, stream: o.stream}
+	c.panes[o.block] = &paneState{p: o.p, stream: o.stream, gen: o.gen, upSince: time.Now()}
 }
 
+// handleChunk feeds a chunk to its pane. A stream that ends for good
+// leaves a paneState with the error, shown in the pane. The failure never
+// reopens it by itself: retryFailed does, on the next forwarded key, view
+// change, resize, or reconnect, so a block that keeps failing is opened
+// once per such event. But a stream opened on an older connection is
+// opened again on the current one at once, since it may have failed only
+// because its connection was gone; that happens once per connection.
 func (c *Client) handleChunk(ch chunk) {
 	ps := c.panes[ch.block]
-	if ps == nil || ps.p == nil {
+	if ps == nil || ps.p == nil || ps.stream != ch.stream {
 		return
 	}
 	if rs, ok := ch.err.(*rex.RestartError); ok {
@@ -485,15 +689,23 @@ func (c *Client) handleChunk(ch chunk) {
 		if ps.p, ps.err = pane.New(ch.block, rs.Nonce); ps.err != nil {
 			log.Printf("open %s: %v", ch.block, ps.err)
 			ps.stream.Close()
-			c.panes[ch.block] = &paneState{err: ps.err}
+			c.panes[ch.block] = &paneState{err: ps.err, gen: ps.gen}
+			c.paneFailed(ch.block, ps.upSince)
 		}
 		return
 	}
 	if ch.err != nil {
 		log.Printf("stream %s ended: %v", ch.block, ch.err)
 		ps.p.Close()
-		delete(c.panes, ch.block)
+		ps.stream.Close()
 		c.dirty = true
+		if ps.gen != c.gen {
+			delete(c.panes, ch.block)
+			c.applyView()
+			return
+		}
+		c.panes[ch.block] = &paneState{err: ch.err, gen: ps.gen}
+		c.paneFailed(ch.block, ps.upSince)
 		return
 	}
 	if err := ps.p.Feed(ch.data); err != nil {
@@ -501,4 +713,69 @@ func (c *Client) handleChunk(ch chunk) {
 		ps.err = err
 	}
 	c.dirty = true
+}
+
+// Pacing for reopening failed blocks. Variables so tests can name them.
+var (
+	// paneRetryMin and paneRetryMax bound the wait after a block fails
+	// before a trigger may reopen it, doubling with each failure.
+	paneRetryMin = 250 * time.Millisecond
+	paneRetryMax = 5 * time.Second
+	// paneStable is how long a stream must have stayed up for its failure
+	// to start the doubling over.
+	paneStable = 10 * time.Second
+)
+
+// paneRetry is a block's reopen pacing, as in rex.Stream: no reopen
+// before notBefore, which each failure pushes out by a wait that doubles
+// from paneRetryMin to paneRetryMax.
+type paneRetry struct {
+	strikes   int
+	notBefore time.Time
+}
+
+// paneFailed records that block's open failed, or its stream (installed
+// at upSince, zero if none) ended for good.
+func (c *Client) paneFailed(block string, upSince time.Time) {
+	now := time.Now()
+	r := c.retry[block]
+	if r == nil {
+		r = &paneRetry{}
+		c.retry[block] = r
+	}
+	if !upSince.IsZero() && now.Sub(upSince) >= paneStable {
+		r.strikes = 0
+	}
+	r.strikes++
+	d := paneRetryMin
+	for i := 1; i < r.strikes && d < paneRetryMax; i++ {
+		d *= 2
+	}
+	r.notBefore = now.Add(min(d, paneRetryMax))
+}
+
+// retryFailed forgets the panes whose streams failed for good, so that
+// the applyView that follows opens them again: on a forwarded key
+// (reclaim), a view change, a resize, or a reconnect, never because of a
+// failure. A block is retried only once its pacing allows (paneFailed);
+// before that it keeps showing its error. And while its open is out
+// (c.opening), it isn't in c.panes, so nothing opens it again. Without a
+// connection it does nothing, so the error stays shown.
+func (c *Client) retryFailed() {
+	if !c.online() {
+		return
+	}
+	now := time.Now()
+	for id, ps := range c.panes {
+		if ps.stream != nil || ps.err == nil {
+			continue
+		}
+		if r := c.retry[id]; r != nil && now.Before(r.notBefore) {
+			continue
+		}
+		if ps.p != nil {
+			ps.p.Close()
+		}
+		delete(c.panes, id)
+	}
 }

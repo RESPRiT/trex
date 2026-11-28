@@ -39,7 +39,7 @@ type listRun struct {
 // newCtx returns a Ctx for src that reports errors from resumed lists in
 // the status line.
 func (c *Client) newCtx(src Source) *Ctx {
-	return &Ctx{c: c, Src: src, onErr: func(err error) { c.flash(err.Error()) }}
+	return &Ctx{c: c, Src: src, onErr: c.flashErr}
 }
 
 // Pane returns the block -t names, or the focused block ("" if none) when

@@ -7,8 +7,6 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
-
-	"github.com/RESPRiT/trex/internal/rex"
 )
 
 func TestPostFromOtherGoroutines(t *testing.T) {
@@ -207,7 +205,7 @@ func TestRequestStale(t *testing.T) {
 			ran, gotErr = v.N != 0, err
 		})
 		synctest.Wait()
-		c.setCaller(nil, &recorder{}, "me")
+		c.setLink(newFakeLink(), "me")
 		pump(c)
 		if ran || gotErr != errConnReplaced {
 			t.Errorf("connection replaced: ran with a reply %v, err %v", ran, gotErr)
@@ -215,33 +213,33 @@ func TestRequestStale(t *testing.T) {
 	})
 }
 
-func TestSetConn(t *testing.T) {
+func TestSetLink(t *testing.T) {
 	c, err := newClient(Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// No connection yet: calls fail rather than panic.
-	if err := c.call.Call(context.Background(), "x", nil, nil); err != errNoConn {
+	// No connection yet: calls fail rather than panic, and there are no
+	// channels to select.
+	if err := c.link.Call(context.Background(), "x", nil, nil); err != errNoConn {
 		t.Errorf("new client: Call = %v", err)
 	}
-	c.call.Go("x", nil)
+	c.link.Go("x", nil)
+	if c.online() || c.events != nil || c.asyncErrs != nil {
+		t.Errorf("new client: online %v, events %v, asyncErrs %v", c.online(), c.events, c.asyncErrs)
+	}
 
-	conn := &rex.Conn{ClientID: "abc"}
-	c.setConn(conn)
-	if c.conn != conn || c.call != caller(conn) || c.clientID != "abc" {
-		t.Errorf("setConn: conn %p, call %v, clientID %q", c.conn, c.call, c.clientID)
+	l := newFakeLink()
+	gen := c.gen
+	c.setLink(l, "abc")
+	if c.link != link(l) || c.clientID != "abc" || !c.online() || c.events != l.events || c.asyncErrs != l.asyncErrs || c.gen != gen+1 {
+		t.Errorf("setLink: link %v, clientID %q, online %v, gen %d (was %d)", c.link, c.clientID, c.online(), c.gen, gen)
 	}
-	c.setConn(nil)
-	if c.conn != nil || c.call == nil || c.clientID != "" {
-		t.Errorf("setConn(nil): conn %v, call %v, clientID %q", c.conn, c.call, c.clientID)
+	c.setLink(nil, "ignored")
+	if c.online() || c.clientID != "" || c.events != nil || c.gen != gen+2 {
+		t.Errorf("setLink(nil): online %v, clientID %q, events %v, gen %d", c.online(), c.clientID, c.events, c.gen)
 	}
-	if err := c.call.Call(context.Background(), "x", nil, nil); err != errNoConn {
-		t.Errorf("setConn(nil): Call = %v", err)
-	}
-	rec := &recorder{}
-	c.setCaller(nil, rec, "me")
-	if c.call != caller(rec) || c.clientID != "me" {
-		t.Errorf("setCaller: call %v, clientID %q", c.call, c.clientID)
+	if err := c.link.Call(context.Background(), "x", nil, nil); err != errNoConn {
+		t.Errorf("setLink(nil): Call = %v", err)
 	}
 }
 
@@ -267,7 +265,7 @@ func TestRequestRedraws(t *testing.T) {
 			request(c, "x", nil, func(struct{}, error) {})
 			synctest.Wait()
 			if replace {
-				c.setCaller(nil, &recorder{}, "me")
+				c.setLink(newFakeLink(), "me")
 			}
 			c.dirty = false
 			pump(c)

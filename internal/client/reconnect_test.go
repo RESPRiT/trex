@@ -1,0 +1,1159 @@
+package client
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/coder/websocket"
+	"go.mitchellh.com/libghostty"
+
+	"github.com/RESPRiT/trex/internal/rex"
+)
+
+var errRefused = errors.New("connection refused")
+
+// settle lets virtual time pass, then waits for everything to block.
+func settle(d time.Duration) {
+	time.Sleep(d)
+	synctest.Wait()
+}
+
+// send types keys, one at a time: each is handled, and what it started
+// has finished or blocked, before the next. If the loop isn't taking
+// input (it quit), it fails the test rather than block.
+func send(t *testing.T, c *Client, names ...string) {
+	t.Helper()
+	for _, n := range names {
+		select {
+		case c.inputCh <- uv.KeyPressEvent(key(n)):
+		default:
+			t.Errorf("key %s not taken: the loop has stopped reading input", n)
+			return
+		}
+		synctest.Wait()
+	}
+}
+
+func repeat(s dialStep, n int) []dialStep {
+	var p []dialStep
+	for range n {
+		p = append(p, s)
+	}
+	return p
+}
+
+func methods(calls []call) []string {
+	var m []string
+	for _, c := range calls {
+		m = append(m, c.Method)
+	}
+	return m
+}
+
+func offsets(times []time.Time, t0 time.Time) []time.Duration {
+	var d []time.Duration
+	for _, t := range times {
+		d = append(d, t.Sub(t0))
+	}
+	return d
+}
+
+func ms(v ...int) []time.Duration {
+	var d []time.Duration
+	for _, x := range v {
+		d = append(d, time.Duration(x)*time.Millisecond)
+	}
+	return d
+}
+
+func take(blocks ...string) call {
+	b, _ := json.Marshal(blocks)
+	return call{"session.own_block", `{"block_ids":` + string(b) + `,"mode":"take","session_id":"sess"}`}
+}
+
+func isResize(cl call, block string) bool {
+	return cl.Method == "com.superlogical.terminal.resize" && strings.Contains(cl.Payload, `"block_id":"`+block+`"`)
+}
+
+// ownersView has window w0 split into b0 | (b2 / b3), owned as given.
+func ownersView(b0, b2, b3 string) rex.View {
+	return rex.View{Revision: 10, Label: "work", ActiveWindowID: "w0", Windows: []rex.Window{{
+		WindowID: "w0", Label: "one", FocusedBlockID: "b0", Layers: []rex.Layer{{
+			Kind: "tiled",
+			Layout: &rex.Node{Split: &rex.Split{Direction: "horizontal", Ratio: 0.5,
+				Before: rex.Node{BlockID: "b0"},
+				After: rex.Node{Split: &rex.Split{Direction: "vertical", Ratio: 0.5,
+					Before: rex.Node{BlockID: "b2"}, After: rex.Node{BlockID: "b3"}}}}},
+			Blocks: []rex.Block{{BlockID: "b0", Owner: b0}, {BlockID: "b2", Owner: b2}, {BlockID: "b3", Owner: b3}},
+		}},
+	}}}
+}
+
+func withLayout(v rex.View) func(*fakeRex) {
+	return func(f *fakeRex) { f.layout = v }
+}
+
+// snapshot is a terminal stream's start, as the server sends one: a 20x5
+// snapshot showing lines, then its size, marked with the fake's nonce.
+func snapshot(t *testing.T, lines ...string) []byte {
+	t.Helper()
+	src, err := libghostty.NewTerminal(libghostty.WithSize(20, 5), libghostty.WithMaxScrollbackBytes(1<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	src.VTWrite([]byte(strings.Join(lines, "\r\n")))
+	snap, err := src.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(snap, fmt.Sprintf(resizeMsg, 20, 5)...)
+}
+
+// frameRows returns the frame's rows, or nil and a test error. Safe on the
+// loop.
+func frameRows(t *testing.T, c *Client) []string {
+	f, err := c.frame()
+	if err != nil {
+		t.Errorf("frame: %v", err)
+		return nil
+	}
+	var rows []string
+	for y := range f.H {
+		rows = append(rows, rowText(f, y))
+	}
+	return rows
+}
+
+func screenHas(rows []string, s string) bool {
+	for _, r := range rows {
+		if strings.Contains(r, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// While the server is down the status line says so, and attempts are
+// paced: exact doubling waits from 250ms to the 5s cap. The fresh view is
+// applied once back.
+func TestReconnectPacing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t)
+		f.setPlan(dialStep{}, repeat(dialStep{err: errRefused}, 8)...)
+		startLoop(t, c)
+		synctest.Wait()
+		t0 := time.Now()
+		l.drop() // within redialStable of connecting: the first attempt waits
+		synctest.Wait()
+		onLoop(t, c, func() {
+			if m := c.statusModel(); !slices.Contains(m.Indicators, "reconnecting…") {
+				t.Errorf("indicators %q while down", m.Indicators)
+			}
+		})
+		settle(time.Minute)
+		dials, _, _ := f.state()
+		if got, want := offsets(dials, t0), ms(250, 750, 1750, 3750, 7750, 12750, 17750, 22750, 27750); !slices.Equal(got, want) {
+			t.Errorf("dials at %v, want %v", got, want)
+		}
+		onLoop(t, c, func() {
+			if m := c.statusModel(); c.rc.down || len(m.Indicators) != 0 || !c.online() {
+				t.Errorf("after reconnecting: down %v, indicators %q, online %v", c.rc.down, m.Indicators, c.online())
+			}
+			// Revision 10 at attach, 11 when the drop left b0 and b2
+			// without an owner, 12 when the resume gave them back.
+			if c.view.Revision != 12 || c.view.Windows[0].Label != "one-12" || !c.link.Resumed() {
+				t.Errorf("view revision %d, label %q, resumed %v; want the fresh view, resumed", c.view.Revision, c.view.Windows[0].Label, c.link.Resumed())
+			}
+		})
+	})
+}
+
+// A server that stays down gets an attempt every 5s at most, for good.
+func TestReconnectSteadyState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t)
+		f.setPlan(dialStep{err: errRefused})
+		startLoop(t, c)
+		synctest.Wait()
+		l.drop()
+		settle(10 * time.Minute)
+		dials, _, _ := f.state()
+		if n := len(dials); n < 115 || n > 600/5+8 {
+			t.Errorf("%d dials in 10 minutes, want about %d", n, 600/5)
+		}
+		for i := 6; i < len(dials); i++ {
+			if d := dials[i].Sub(dials[i-1]); d != redialMax {
+				t.Fatalf("dials %d and %d %v apart, want %v", i-1, i, d, redialMax)
+			}
+		}
+	})
+}
+
+// Losing a connection that stayed up reconnects at once; losing one that
+// didn't waits. Each reconnects from the newest connection and continues
+// the same client.
+func TestReconnectFromNewest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t)
+		startLoop(t, c)
+		settle(redialStable)
+		t0 := time.Now()
+		l.drop()
+		settle(time.Second)
+		t1 := time.Now()
+		f.newest().drop()
+		settle(time.Second)
+		dials, _, _ := f.state()
+		if len(dials) != 2 {
+			t.Fatalf("%d dials, want 2", len(dials))
+		}
+		if dials[0] != t0 || dials[1].Sub(t1) != redialMin {
+			t.Errorf("dials %v after the first drop and %v after the second, want 0 and %v", dials[0].Sub(t0), dials[1].Sub(t1), redialMin)
+		}
+		onLoop(t, c, func() {
+			if c.link != link(f.newest()) || !c.link.Resumed() || c.clientID != "me" {
+				t.Errorf("link newest %v, resumed %v, client %q", c.link == link(f.newest()), c.link.Resumed(), c.clientID)
+			}
+		})
+	})
+}
+
+// A resumed client keeps its streams, and the server gave back its blocks
+// and kept their sizes: nothing to send. Keys typed while down go nowhere.
+func TestReconnectResumed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t)
+		startLoop(t, c)
+		synctest.Wait()
+		s0, s2 := f.mustStream(t, "b0", 0), f.mustStream(t, "b2", 0)
+		l.sent()
+		l.drop()
+		synctest.Wait()
+		send(t, c, "a", "b")
+		if calls := l.sent(); len(calls) != 0 {
+			t.Errorf("calls while down: %v", calls)
+		}
+		settle(time.Second)
+		_, opens, _ := f.state()
+		nl := f.newest()
+		onLoop(t, c, func() {
+			if c.link != link(nl) || !nl.resumed || c.panes["b0"].stream != s0 || c.panes["b2"].stream != s2 {
+				t.Errorf("not resumed with the streams kept")
+			}
+		})
+		if s0.isClosed() || s2.isClosed() || opens["b0"] != 1 || opens["b2"] != 1 {
+			t.Errorf("streams closed %v %v, opens %v", s0.isClosed(), s2.isClosed(), opens)
+		}
+		if calls := nl.sent(); len(calls) != 0 {
+			t.Errorf("after reattach sent %v, want nothing", calls)
+		}
+		if got := nl.requested(); !slices.Equal(got, []string{"server.status", "session.attach"}) {
+			t.Errorf("requests %v", got)
+		}
+	})
+}
+
+// A new client closes and reopens its streams and claims and sizes its
+// blocks as a fresh attach does, but keeps pane modes and the overlay; a
+// pane that isn't ready still reads as nil.
+func TestReconnectNewClient(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t)
+		f.setPlan(dialStep{}, dialStep{forget: true})
+		startLoop(t, c)
+		synctest.Wait()
+		s0 := f.mustStream(t, "b0", 0)
+		m, o := &fakePaneMode{}, &fakeOverlay{}
+		onLoop(t, c, func() {
+			c.setPaneMode("b0", m)
+			c.setOverlay(o)
+		})
+		l.drop()
+		settle(time.Second)
+		_, opens, _ := f.state()
+		nl := f.newest()
+		if !s0.isClosed() || opens["b0"] != 2 || opens["b2"] != 2 {
+			t.Errorf("old stream closed %v, opens %v", s0.isClosed(), opens)
+		}
+		if calls := nl.sent(); len(calls) != 3 || calls[0] != take("b0", "b2") {
+			t.Errorf("after reattach sent %v", calls)
+		}
+		onLoop(t, c, func() {
+			if c.clientID != "new1" || c.paneModes["b0"] != m || c.overlay != o || m.closes != 0 || o.closes != 0 {
+				t.Errorf("client %q, mode kept %v (closes %d), overlay kept %v (closes %d)",
+					c.clientID, c.paneModes["b0"] == m, m.closes, c.overlay == o, o.closes)
+			}
+			if s := f.stream("b0", -1); s == nil || c.panes["b0"].stream != s || c.pane("b0") != nil {
+				t.Errorf("b0: on the new stream %v, pane %v", s != nil && c.panes["b0"].stream == s, c.pane("b0"))
+			}
+		})
+	})
+}
+
+// Blocks claimed at the first attach are claimed again by a new client.
+func TestNewClientReclaimsBlocks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t, withLayout(ownersView("", "", "")))
+		f.setPlan(dialStep{}, dialStep{forget: true})
+		startLoop(t, c)
+		synctest.Wait()
+		if calls := l.sent(); len(calls) == 0 || calls[0] != take("b0", "b2", "b3") {
+			t.Fatalf("first attach sent %v", calls)
+		}
+		l.drop()
+		settle(time.Second)
+		if calls := f.newest().sent(); len(calls) == 0 || calls[0] != take("b0", "b2", "b3") {
+			t.Errorf("after a new-client reconnect sent %v, want %v first", calls, take("b0", "b2", "b3"))
+		}
+	})
+}
+
+// A client down longer than the server keeps it comes back as a new one:
+// its panes are reopened once each and its blocks claimed again.
+func TestReconnectAfterTokenExpired(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t)
+		f.setPlan(dialStep{err: errRefused})
+		startLoop(t, c)
+		synctest.Wait()
+		l.drop()
+		settle(keepClient + 10*time.Second)
+		f.setPlan(dialStep{})
+		settle(10 * time.Second)
+		_, opens, _ := f.state()
+		if opens["b0"] != 2 || opens["b2"] != 2 {
+			t.Errorf("opens %v, want each block reopened once", opens)
+		}
+		if calls := f.newest().sent(); len(calls) == 0 || calls[0] != take("b0", "b2") {
+			t.Errorf("sent %v, want the blocks claimed again", calls)
+		}
+		onLoop(t, c, func() {
+			if c.clientID != "new1" || c.link.Resumed() {
+				t.Errorf("client %q, resumed %v", c.clientID, c.link.Resumed())
+			}
+		})
+	})
+}
+
+// After a resumed reconnect trex claims a block with no owner, leaves one
+// another client took to the next typed key, and leaves its own alone.
+// After a new-client reconnect it claims them all, as a fresh attach does.
+func TestReconnectOwnership(t *testing.T) {
+	for _, newClient := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newClient=%v", newClient), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, f, l := loopClient(t, withLayout(ownersView("me", "me", "me")))
+				f.setPlan(dialStep{}, dialStep{forget: newClient})
+				startLoop(t, c)
+				synctest.Wait()
+				l.drop()
+				synctest.Wait()
+				f.setOwner("b3", "rex-app") // taken while trex is away
+				f.setOwner("b2", "")        // given up while trex is away
+				settle(time.Second)
+				nl := f.newest()
+				calls := nl.sent()
+				if newClient {
+					if len(calls) != 4 || calls[0] != take("b0", "b2", "b3") {
+						t.Errorf("new client sent %v", calls)
+					}
+					return
+				}
+				if len(calls) != 2 || calls[0] != take("b2") || !isResize(calls[1], "b2") {
+					t.Errorf("resumed client sent %v, want b2 claimed and sized", calls)
+				}
+				send(t, c, "a")
+				calls = nl.sent()
+				if len(calls) != 3 || calls[0] != take("b3") || !isResize(calls[1], "b3") || calls[2] != (call{"client.key", keyJSON(t, "a")}) {
+					t.Errorf("a typed key sent %v, want b3 taken back, sized, then the key", calls)
+				}
+			})
+		})
+	}
+}
+
+// A block trex owns, from a resume or because trex created it, that
+// another client then takes is taken back only by a typed key, not by
+// the view change.
+func TestOwnedBlocksNotStolenBack(t *testing.T) {
+	for _, resumed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("resumed=%v", resumed), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// Owned by "me" from the start, as blocks trex created are.
+				c, f, l := loopClient(t)
+				startLoop(t, c)
+				synctest.Wait()
+				if resumed {
+					l.drop()
+					settle(time.Second)
+				}
+				nl := f.newest()
+				nl.sent()
+				f.setOwner("b2", "rex-app")
+				settle(time.Second)
+				if calls := nl.sent(); len(calls) != 0 {
+					t.Errorf("another client's take sent %v, want nothing", calls)
+				}
+				send(t, c, "a")
+				if calls := nl.sent(); len(calls) != 3 || calls[0] != take("b2") || !isResize(calls[1], "b2") || calls[2] != (call{"client.key", keyJSON(t, "a")}) {
+					t.Errorf("a typed key sent %v, want b2 taken back, sized, then the key", calls)
+				}
+			})
+		})
+	}
+}
+
+// A failed session.attach after a successful reconnect drops that
+// connection without a close frame, so the client survives and the next
+// attempt continues it from that connection's token.
+func TestAttachFailureKeepsClient(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t)
+		conflict := &rex.APIError{Code: "conflict", Message: "busy", Status: 409}
+		f.setPlan(dialStep{}, dialStep{attachErr: conflict})
+		startLoop(t, c)
+		synctest.Wait()
+		s0 := f.mustStream(t, "b0", 0)
+		l.drop()
+		settle(time.Second)
+		_, _, links := f.state()
+		if len(links) != 3 {
+			t.Fatalf("%d connections, want 3", len(links))
+		}
+		if closes, abandons := links[1].closed(); closes != 0 || abandons != 1 {
+			t.Errorf("failed attempt's connection: %d close frames, %d abandoned; want 0 and 1", closes, abandons)
+		}
+		onLoop(t, c, func() {
+			if c.link != link(links[2]) || !c.link.Resumed() || c.clientID != "me" || c.panes["b0"].stream != s0 {
+				t.Errorf("not resumed: link %v, resumed %v, client %q", c.link == link(links[2]), c.link.Resumed(), c.clientID)
+			}
+		})
+	})
+}
+
+// A hung attempt, at the dial or at session.attach, times out after
+// attemptTimeout, counts as a strike, and the next attempt goes out.
+func TestHungAttempt(t *testing.T) {
+	for _, step := range []dialStep{{hang: true}, {hangAttach: true}} {
+		t.Run(fmt.Sprintf("hangAttach=%v", step.hangAttach), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, f, l := loopClient(t)
+				f.setPlan(dialStep{}, step)
+				startLoop(t, c)
+				synctest.Wait()
+				t0 := time.Now()
+				l.drop()
+				settle(time.Minute)
+				dials, _, _ := f.state()
+				if got, want := offsets(dials, t0), ms(250, 10750); !slices.Equal(got, want) {
+					t.Errorf("dials at %v, want %v", got, want)
+				}
+				onLoop(t, c, func() {
+					if c.rc.down || !c.link.Resumed() {
+						t.Errorf("down %v, resumed %v", c.rc.down, c.link.Resumed())
+					}
+				})
+			})
+		})
+	}
+}
+
+// The server back without the session ends the client like a destroyed
+// session, leaving with a close frame; an unreachable server doesn't.
+func TestReconnectSessionGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t)
+		f.setPlan(dialStep{gone: true}, dialStep{err: errRefused}, dialStep{err: errRefused})
+		_, finished := startLoop(t, c)
+		synctest.Wait()
+		l.drop()
+		settle(time.Second)
+		if _, ended := finished(); ended {
+			t.Fatal("quit while the server was unreachable")
+		}
+		settle(5 * time.Second)
+		err, ended := finished()
+		if !ended || err == nil || err.Error() != "session work was destroyed" {
+			t.Fatalf("ended %v with %v", ended, err)
+		}
+		synctest.Wait()
+		if closes, abandons := f.newest().closed(); closes != 1 || abandons != 0 {
+			t.Errorf("the attempt's connection: %d close frames, %d abandoned", closes, abandons)
+		}
+	})
+}
+
+// session_destroyed for another session is ignored; for this one it
+// leaves through quit, and cleanup and leave close the overlay, the
+// modes, and the connection once.
+func TestSessionDestroyedEvent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _, l := loopClient(t)
+		_, finished := startLoop(t, c)
+		m, o := &fakePaneMode{}, &fakeOverlay{}
+		onLoop(t, c, func() {
+			c.setPaneMode("b0", m)
+			c.setOverlay(o)
+		})
+		l.events <- rex.Event{Type: "session_destroyed", Payload: json.RawMessage(`{"session_id":"other"}`)}
+		synctest.Wait()
+		if _, ended := finished(); ended {
+			t.Fatal("quit for another session's session_destroyed")
+		}
+		l.events <- rex.Event{Type: "session_destroyed", Payload: json.RawMessage(`{"session_id":"sess"}`)}
+		synctest.Wait()
+		err, ended := finished()
+		if !ended || err == nil || err.Error() != "session work was destroyed" {
+			t.Fatalf("ended %v with %v", ended, err)
+		}
+		if closes, _ := l.closed(); m.closes != 1 || o.closes != 1 || closes != 1 {
+			t.Errorf("closes: mode %d, overlay %d, connection %d", m.closes, o.closes, closes)
+		}
+	})
+}
+
+// A server that refuses the handshake for good ends the client; one that
+// closes it for a passing reason doesn't.
+func TestReconnectPermanentFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t)
+		backlog := fmt.Errorf("reading welcome: %w", websocket.CloseError{Code: websocket.StatusPolicyViolation, Reason: "event backlog exceeded"})
+		revision := fmt.Errorf("reading welcome: %w", websocket.CloseError{Code: websocket.StatusPolicyViolation, Reason: "no common API revision: update the client"})
+		f.setPlan(dialStep{}, dialStep{err: backlog}, dialStep{err: revision})
+		_, finished := startLoop(t, c)
+		synctest.Wait()
+		l.drop()
+		settle(time.Minute)
+		err, ended := finished()
+		if dials, _, _ := f.state(); len(dials) != 2 {
+			t.Errorf("%d dials, want 2", len(dials))
+		}
+		if !ended || err == nil || !strings.HasPrefix(err.Error(), "lost connection to the Rex server: ") {
+			t.Errorf("ended %v with %v", ended, err)
+		}
+	})
+}
+
+// Detach works while down: while waiting for an attempt, while a dial is
+// out, and while session.attach is out. Leaving waits for the attempt's
+// own connection to close (with a close frame), and nothing is left
+// running: the bubble ends only once every goroutine has.
+func TestDetachWhileDown(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		step dialStep
+		wait time.Duration
+	}{
+		{"waiting", dialStep{err: errRefused}, 0},
+		{"dial out", dialStep{hang: true}, redialMin},
+		{"attach out", dialStep{hangAttach: true}, redialMin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, f, l := loopClient(t)
+				f.setPlan(dialStep{err: errRefused}, tc.step)
+				_, finished := startLoop(t, c)
+				synctest.Wait()
+				l.drop()
+				synctest.Wait()
+				settle(tc.wait)
+				send(t, c, "ctrl+b", "d")
+				err, ended := finished()
+				if !ended || err != errDetached {
+					t.Fatalf("ended %v with %v", ended, err)
+				}
+				dials, _, links := f.state()
+				if tc.step.hangAttach {
+					if closes, _ := links[len(links)-1].closed(); closes != 1 {
+						t.Errorf("the attempt's connection closed %d times when leave returned", closes)
+					}
+				}
+				settle(time.Minute)
+				if tc.wait == 0 && len(dials) != 0 || tc.wait != 0 && len(dials) != 1 {
+					t.Errorf("%d dials", len(dials))
+				}
+				f.mu.Lock()
+				canceled := f.canceled
+				f.mu.Unlock()
+				if tc.step.hang && canceled != 1 {
+					t.Errorf("hung dial not canceled")
+				}
+			})
+		})
+	}
+}
+
+// While down, key tables, pane modes, and overlays still work; only keys
+// for Rex are dropped, and "not connected" doesn't hide "reconnecting…".
+func TestLocalKeysWhileDown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t)
+		f.setPlan(dialStep{hang: true})
+		mustBind(t, c, "test-mode", "j", "test-record")
+		startLoop(t, c)
+		synctest.Wait()
+		l.sent()
+		l.drop()
+		synctest.Wait()
+		onLoop(t, c, func() {
+			seen = nil
+			c.setPaneMode("b0", &fakePaneMode{table: "test-mode"})
+		})
+		send(t, c, "j")
+		onLoop(t, c, func() {
+			if len(seen) != 1 {
+				t.Errorf("a pane mode's binding ran %d times while down", len(seen))
+			}
+			c.exitPaneMode("b0")
+		})
+		send(t, c, "a", "ctrl+b", "c")
+		onLoop(t, c, func() {
+			c.newCtx(SrcKey).onErr(fmt.Errorf("select-window: %w", errNoConn))
+			if m := c.statusModel(); m.Message != "" || !slices.Equal(m.Indicators, []string{"reconnecting…"}) {
+				t.Errorf("message %q, indicators %q", m.Message, m.Indicators)
+			}
+		})
+	})
+}
+
+// A command whose reply the connection lost says, once, after the
+// reconnect, that it may not have run; nothing shows while down. A key
+// lost the same way says nothing. LostCalls makes it deterministic.
+func TestLostCommand(t *testing.T) {
+	var many []string
+	for range 200 {
+		many = append(many, "a")
+	}
+	for _, tc := range []struct {
+		name string
+		keys []string
+		lost int // user commands lost
+	}{
+		{"split-window", []string{"ctrl+b", "%"}, 1},
+		{"key", []string{"a"}, 0},
+		// More lost calls than AsyncErrs could hold: the command still
+		// counts, once.
+		{"200 keys and a split-window", append(append([]string(nil), many...), "ctrl+b", "%"), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, f, l := loopClient(t)
+				f.setPlan(dialStep{}, dialStep{err: errRefused})
+				startLoop(t, c)
+				synctest.Wait()
+				l.mu.Lock()
+				l.holdReplies = true
+				l.mu.Unlock()
+				send(t, c, tc.keys...)
+				l.drop()
+				synctest.Wait()
+				onLoop(t, c, func() {
+					if m := c.statusModel(); c.rc.lost != tc.lost || m.Message != "" || !slices.Equal(m.Indicators, []string{"reconnecting…"}) {
+						t.Errorf("while down: %d lost commands (want %d), message %q, indicators %q", c.rc.lost, tc.lost, m.Message, m.Indicators)
+					}
+				})
+				settle(time.Second)
+				onLoop(t, c, func() {
+					want := ""
+					if tc.lost > 0 {
+						want = msgLost
+					}
+					if m := c.statusModel(); c.rc.down || m.Message != want || c.rc.lost != 0 {
+						t.Errorf("after reconnecting: down %v, message %q, want %q", c.rc.down, m.Message, want)
+					}
+				})
+			})
+		})
+	}
+}
+
+// An error from the server that arrived just before the drop is still
+// shown, whichever the loop takes first.
+func TestAPIErrorBeforeDrop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t)
+		f.setPlan(dialStep{hang: true})
+		startLoop(t, c)
+		synctest.Wait()
+		refused := &rex.CallError{Method: "session.new_split", Err: &rex.APIError{Code: "conflict", Message: "no room", Status: 409}}
+		onLoop(t, c, func() { // both ready when the loop next selects
+			l.asyncErrs <- refused
+			l.drop()
+		})
+		synctest.Wait()
+		onLoop(t, c, func() {
+			if m := c.statusModel(); m.Message != refused.Error() {
+				t.Errorf("message %q, want %q", m.Message, refused.Error())
+			}
+		})
+	})
+}
+
+// A size change while down is sent once reconnected.
+func TestResizeWhileDown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t)
+		f.setPlan(dialStep{}, dialStep{err: errRefused})
+		startLoop(t, c)
+		synctest.Wait()
+		l.drop()
+		synctest.Wait()
+		onLoop(t, c, func() {
+			c.w = 60
+			c.applyView()
+		})
+		settle(time.Second)
+		cols := 0
+		for _, cl := range f.newest().sent() {
+			var p struct {
+				Args struct{ Columns int } `json:"args"`
+			}
+			json.Unmarshal([]byte(cl.Payload), &p)
+			cols += p.Args.Columns
+		}
+		if cols != 59 {
+			t.Errorf("sizes sent add up to %d columns, want 59 for a 60-column split", cols)
+		}
+	})
+}
+
+// A restarted server's view jumps to a revision around 2e9: it is applied,
+// and later changes aren't taken for old ones.
+func TestRestartRevisionJump(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t)
+		f.setPlan(dialStep{}, dialStep{forget: true, revision: 2_000_000_000})
+		startLoop(t, c)
+		synctest.Wait()
+		l.drop()
+		settle(time.Second)
+		f.touch()
+		settle(time.Second)
+		f.mu.Lock()
+		rev := f.rev
+		f.mu.Unlock()
+		onLoop(t, c, func() {
+			if rev <= 2_000_000_000 || c.view.Revision != rev {
+				t.Errorf("revision %d, server at %d: a change after the restart was dropped", c.view.Revision, rev)
+			}
+		})
+	})
+}
+
+// An open that finishes after the connection changed is closed, and the
+// block opened again on the current connection.
+func TestStaleOpen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t)
+		f.setPlan(dialStep{}, dialStep{forget: true})
+		startLoop(t, c)
+		synctest.Wait()
+		hold := make(chan struct{})
+		f.mu.Lock()
+		f.openHold["b0"] = hold
+		f.mu.Unlock()
+		l.drop() // a new client: b0 reopens, and its open is held
+		settle(time.Second)
+		f.newest().drop() // resumed: b0 is still opening
+		settle(time.Second)
+		if _, opens, _ := f.state(); opens["b0"] != 2 {
+			t.Fatalf("opens %v before the held open finished", opens)
+		}
+		close(hold)
+		synctest.Wait()
+		stale := f.mustStream(t, "b0", 1)
+		_, opens, _ := f.state()
+		if !stale.isClosed() || opens["b0"] != 3 {
+			t.Errorf("stale stream closed %v, opens %v", stale.isClosed(), opens)
+		}
+		onLoop(t, c, func() {
+			if s := f.stream("b0", 2); s == nil || c.panes["b0"] == nil || c.panes["b0"].stream != s || c.opening["b0"] {
+				t.Errorf("b0 not on its new stream: %+v, opening %v", c.panes["b0"], c.opening["b0"])
+			}
+		})
+	})
+}
+
+// A stream that ends for good shows its error and isn't reopened by the
+// failure; a typed key reopens it, but only once its pacing allows: 250ms
+// after the first failure, doubling after each, and starting over once a
+// stream has stayed up 10s.
+func TestFailedPaneRecovers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, _ := loopClient(t)
+		startLoop(t, c)
+		synctest.Wait()
+		t0 := time.Now()
+		settle(time.Second)
+		f.mustStream(t, "b0", 0).end <- errors.New("boom") // up 1s
+		synctest.Wait()
+		settle(100 * time.Millisecond)
+		send(t, c, "a") // too soon
+		onLoop(t, c, func() {
+			if rows := frameRows(t, c); !strings.Contains(rows[0], "error: boom") {
+				t.Errorf("pane shows %q, want the error", rows[0])
+			}
+		})
+		settle(150 * time.Millisecond)
+		send(t, c, "a") // reopens: this stream works
+		settle(paneStable)
+		f.mustStream(t, "b0", 1).end <- errors.New("boom") // up 10s: pacing starts over
+		synctest.Wait()
+		settle(249 * time.Millisecond)
+		send(t, c, "a")
+		settle(time.Millisecond)
+		send(t, c, "a")                                    // reopens at 250ms, not 500ms
+		f.mustStream(t, "b0", 2).end <- errors.New("boom") // up 0s: 500ms now
+		synctest.Wait()
+		settle(250 * time.Millisecond)
+		send(t, c, "a")
+		settle(250 * time.Millisecond)
+		send(t, c, "a")
+		if got, want := offsets(f.opened("b0"), t0), ms(0, 1250, 11500, 12000); !slices.Equal(got, want) {
+			t.Errorf("b0 opened at %v, want %v", got, want)
+		}
+	})
+}
+
+// A block whose opens always fail is reopened only by a typed key, view
+// change, resize, or reconnect, and no sooner than its pacing allows:
+// waits doubling from 250ms to 5s from each failure. A reconnect clears
+// the pacing. Nothing else opens it.
+func TestFailingBlockOpensBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, _ := loopClient(t)
+		f.openErr["b2"] = &rex.APIError{Code: "not_found", Message: "no such block", Status: 404}
+		devnull, err := os.Open(os.DevNull)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer devnull.Close()
+		c.out = devnull
+		winch := make(chan os.Signal, 1)
+		startLoopWinch(t, c, winch)
+		synctest.Wait()
+		t0 := time.Now()
+
+		// 50 view changes in 1s, 20ms apart: opens at the first change
+		// at or after 250ms and then 500ms later.
+		for range 50 {
+			time.Sleep(20 * time.Millisecond)
+			f.touch()
+			synctest.Wait()
+		}
+		// A key held down for 10s, 30ms apart, from 1s: opens 1s, 2s, and
+		// 4s after each failure.
+		for range 333 {
+			time.Sleep(30 * time.Millisecond)
+			send(t, c, "a")
+		}
+		// Past the 5s wait: a resize opens it; a view change at once
+		// doesn't; a reconnect does.
+		settle(t0.Add(20 * time.Second).Sub(time.Now()))
+		winch <- syscall.SIGWINCH
+		synctest.Wait()
+		f.touch()
+		synctest.Wait()
+		f.newest().drop() // up since t0, so reconnected at once
+		settle(time.Minute)
+
+		want := ms(0, 260, 760, 1780, 3790, 7810, 20000, 20000)
+		if got := offsets(f.opened("b2"), t0); !slices.Equal(got, want) {
+			t.Errorf("b2 opened at %v, want %v", got, want)
+		}
+		if n := len(f.opened("b0")); n != 1 {
+			t.Errorf("b0 opened %d times", n)
+		}
+	})
+}
+
+// A stream from an older connection that ends is opened once on the
+// current one, at once.
+func TestOldStreamEndReopens(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t)
+		startLoop(t, c)
+		synctest.Wait()
+		l.drop() // resumed: b0 keeps its first stream
+		settle(time.Second)
+		f.mustStream(t, "b0", 0).end <- errors.New("restarting data stream: connection closed")
+		settle(time.Minute)
+		if _, opens, _ := f.state(); opens["b0"] != 2 {
+			t.Fatalf("opens %v after an old stream ended", opens)
+		}
+		onLoop(t, c, func() {
+			if s := f.stream("b0", 1); s == nil || c.panes["b0"].stream != s {
+				t.Errorf("b0 not on its new stream")
+			}
+		})
+	})
+}
+
+// Chunks reach the pane of the stream that sent them: before a resume,
+// after it on the kept stream, and after a new client reopens the pane on
+// a new stream. A late chunk from the old stream is dropped.
+func TestStreamDataAcrossReconnects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t)
+		addDrawer(t, c)
+		f.setPlan(dialStep{}, dialStep{}, dialStep{forget: true})
+		startLoop(t, c)
+		synctest.Wait()
+		s0 := f.mustStream(t, "b0", 0)
+		s0.data <- snapshot(t, "hello")
+		synctest.Wait()
+		check := func(when string, has, hasnt []string) {
+			t.Helper()
+			onLoop(t, c, func() {
+				rows := frameRows(t, c)
+				for _, s := range has {
+					if !screenHas(rows, s) {
+						t.Errorf("%s: %q not shown: %q", when, s, rows)
+					}
+				}
+				for _, s := range hasnt {
+					if screenHas(rows, s) {
+						t.Errorf("%s: %q shown: %q", when, s, rows)
+					}
+				}
+			})
+		}
+		check("before", []string{"hello"}, nil)
+
+		l.drop()
+		settle(time.Second)
+		s0.data <- []byte("\r\nworld")
+		synctest.Wait()
+		check("resumed", []string{"hello", "world"}, nil)
+
+		f.newest().drop()
+		settle(time.Second)
+		if !s0.isClosed() {
+			t.Fatal("the old stream wasn't closed for the new client")
+		}
+		c.chunkCh <- chunk{block: "b0", stream: s0, data: []byte("STALE")}
+		f.mustStream(t, "b0", 1).data <- snapshot(t, "fresh")
+		synctest.Wait()
+		check("new client", []string{"fresh"}, []string{"hello", "STALE"})
+	})
+}
+
+// historySnapshot is a stream's start whose terminal printed n lines.
+func historySnapshot(t *testing.T, n int) []byte {
+	t.Helper()
+	var lines []string
+	for i := range n {
+		lines = append(lines, fmt.Sprintf("line %03d", i))
+	}
+	return snapshot(t, append(lines, "$ ")...)
+}
+
+// A copy mode survives reconnects: it keeps drawing its clone while the
+// pane is reopened, its keys work while down, and its terminal and render
+// state are freed exactly once, at the end.
+func TestCopyModeAcrossReconnects(t *testing.T) {
+	for _, newClient := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newClient=%v", newClient), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fr := countFrees(t)
+				c, f, l := loopClient(t)
+				addDrawer(t, c)
+				f.setPlan(dialStep{}, dialStep{err: errRefused}, dialStep{forget: newClient})
+				stop, _ := startLoop(t, c)
+				synctest.Wait()
+				f.mustStream(t, "b0", 0).data <- historySnapshot(t, 30)
+				synctest.Wait()
+				send(t, c, "ctrl+b", "[")
+				var m *copyMode
+				var before viewState
+				onLoop(t, c, func() {
+					m, _ = c.paneModes["b0"].(*copyMode)
+					if m != nil {
+						before = m.viewState()
+					}
+				})
+				if m == nil {
+					t.Fatal("not in copy mode")
+				}
+
+				l.drop()
+				synctest.Wait()
+				send(t, c, "k", "k")
+				onLoop(t, c, func() {
+					if c.paneModes["b0"] != m || m.viewState() == before {
+						t.Errorf("copy-mode keys while down: mode kept %v, moved %v", c.paneModes["b0"] == m, m.viewState() != before)
+					}
+				})
+				settle(time.Second)
+				onLoop(t, c, func() {
+					if c.rc.down || c.paneModes["b0"] != m {
+						t.Errorf("down %v, mode kept %v", c.rc.down, c.paneModes["b0"] == m)
+					}
+					if newClient && c.pane("b0") != nil {
+						t.Error("the reopened pane is ready before its snapshot")
+					}
+					if rows := frameRows(t, c); !screenHas(rows, "line 0") {
+						t.Errorf("copy mode not drawn: %q", rows)
+					}
+				})
+				if tf, rf := fr.freed(m); tf != 0 || rf != 0 {
+					t.Errorf("freed %d and %d while open", tf, rf)
+				}
+				stop()
+				if tf, rf := fr.freed(m); tf != 1 || rf != 1 {
+					t.Errorf("freed %d and %d at the end, want 1 and 1", tf, rf)
+				}
+			})
+		})
+	}
+}
+
+// A chunk from a stream that isn't its pane's goes nowhere.
+func TestChunkFromOtherStream(t *testing.T) {
+	c, _ := testClient(t, "ctrl+b")
+	s1, s2 := newFakeStream(), newFakeStream()
+	p := readyPane(t, "b0")
+	c.panes["b0"] = &paneState{p: p, stream: s1, gen: c.gen}
+	c.handleChunk(chunk{block: "b0", stream: s2, err: errors.New("ended")})
+	c.handleChunk(chunk{block: "b0", stream: s2, err: &rex.RestartError{Nonce: 9}})
+	if ps := c.panes["b0"]; ps.stream != s1 || ps.p != p || ps.err != nil || s1.isClosed() {
+		t.Errorf("pane changed by another stream's chunk: %+v", ps)
+	}
+}
+
+// Leaving waits at most leaveTimeout for a wedged server.
+func TestLeaveBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := testClient(t, "ctrl+b")
+		l := newFakeLink()
+		l.closeBlock = make(chan struct{})
+		c.setLink(l, "me")
+		t0 := time.Now()
+		done := make(chan struct{})
+		go func() {
+			c.leave()
+			close(done)
+		}()
+		select {
+		case <-done:
+			if d := time.Since(t0); d != leaveTimeout {
+				t.Errorf("leave took %v, want %v", d, leaveTimeout)
+			}
+		case <-time.After(time.Minute):
+			t.Error("leave still waiting after a minute")
+		}
+		close(l.closeBlock)
+		<-done
+		synctest.Wait()
+		if closes, _ := l.closed(); closes != 1 {
+			t.Errorf("%d close frames", closes)
+		}
+	})
+}
+
+// Attach leaves the connection on a return after session.attach, even
+// one that fails setting up the terminal. (A normal return needs a real
+// terminal for raw mode, so it isn't reachable here.)
+func TestAttachLeavesOnReturn(t *testing.T) {
+	devnull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devnull.Close()
+	l := newFakeLink()
+	v, _ := json.Marshal(testView())
+	l.replies["session.attach"] = fmt.Sprintf(`{"client_id":"me","view":%s}`, v)
+	err = attach(l, "", "sess", devnull, devnull, Options{})
+	if err == nil || !strings.HasPrefix(err.Error(), "raw mode: ") {
+		t.Errorf("attach = %v, want a raw mode error", err)
+	}
+	if closes, _ := l.closed(); closes != 1 {
+		t.Errorf("connection closed %d times, want 1", closes)
+	}
+
+	// session.attach fails: the connection is the caller's.
+	l = newFakeLink()
+	if err := attach(l, "", "sess", devnull, devnull, Options{}); err == nil {
+		t.Error("attach without a session.attach reply succeeded")
+	}
+	if closes, _ := l.closed(); closes != 0 {
+		t.Errorf("connection closed %d times before Attach owned it", closes)
+	}
+}
+
+// After a resume, switching to a window trex never showed, whose block
+// another client owns, takes and sizes it, as it would have without the
+// reconnect.
+func TestResumeThenNewWindow(t *testing.T) {
+	for _, reconnect := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reconnect=%v", reconnect), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, f, l := loopClient(t, func(f *fakeRex) {
+					f.layout.Windows[1].Layers[0].Blocks[0].Owner = "rex-app"
+				})
+				startLoop(t, c)
+				synctest.Wait()
+				if reconnect {
+					l.drop()
+					settle(time.Second)
+				}
+				nl := f.newest()
+				nl.sent()
+				f.setActive("w1")
+				settle(time.Second)
+				if calls := nl.sent(); len(calls) != 2 || calls[0] != take("b1") || !isResize(calls[1], "b1") {
+					t.Errorf("switching to w1 sent %v, want b1 taken and sized", calls)
+				}
+			})
+		})
+	}
+}
+
+// Leaving waits for an attempt that is out to close its connection: until
+// it has, or for leaveTimeout at most.
+func TestLeaveWaitsForAttempt(t *testing.T) {
+	for _, release := range []time.Duration{300 * time.Millisecond, 0} {
+		t.Run(fmt.Sprintf("release=%v", release), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, f, l := loopClient(t)
+				hold := make(chan struct{})
+				f.closeBlock = hold
+				f.setPlan(dialStep{hangAttach: true})
+				_, finished := startLoop(t, c)
+				synctest.Wait()
+				l.drop()
+				settle(time.Second) // the attempt waits on session.attach
+				send(t, c, "ctrl+b", "d")
+				if release > 0 {
+					time.AfterFunc(release, func() { close(hold) })
+				}
+				t0 := time.Now()
+				if _, ended := finished(); !ended {
+					t.Fatal("not ended")
+				}
+				want := release
+				if release == 0 {
+					want = leaveTimeout
+					close(hold)
+				}
+				if d := time.Since(t0); d != want {
+					t.Errorf("leave returned after %v, want %v", d, want)
+				}
+				settle(time.Second) // past the release, whatever leave did
+				if closes, _ := f.newest().closed(); closes != 1 {
+					t.Errorf("the attempt's connection closed %d times", closes)
+				}
+			})
+		})
+	}
+}

@@ -1,12 +1,9 @@
 package client
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strconv"
-	"sync"
 	"testing"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -20,41 +17,6 @@ import (
 type call struct {
 	Method  string
 	Payload string // JSON, as Rex receives it
-}
-
-// recorder stands in for *rex.Conn: it records Go calls and answers Call
-// from canned replies.
-type recorder struct {
-	mu       sync.Mutex
-	calls    []call
-	requests []call
-	replies  map[string]string // method -> JSON result
-	errs     map[string]error
-}
-
-func (r *recorder) Go(method string, payload any) {
-	b, err := json.Marshal(payload)
-	if err != nil {
-		panic(err)
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls = append(r.calls, call{method, string(b)})
-}
-
-func (r *recorder) Call(_ context.Context, method string, payload, out any) error {
-	b, _ := json.Marshal(payload)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.requests = append(r.requests, call{method, string(b)})
-	if err := r.errs[method]; err != nil {
-		return err
-	}
-	reply, ok := r.replies[method]
-	if !ok {
-		return errors.New("no reply for " + method)
-	}
-	return json.Unmarshal([]byte(reply), out)
 }
 
 // fakeScreen records frames and invalidations.
@@ -89,17 +51,17 @@ func testView() *rex.View {
 	}
 }
 
-// testClient returns a client attached to testView with no connection or
-// terminal. Every block has a paneState already, so applyView never opens
+// testClient returns a client attached to testView over a fake link with
+// no server behind it, and no terminal. Every block has a paneState already, so applyView never opens
 // a stream, and the initial applyView's claims and resizes are cleared.
-func testClient(t *testing.T, prefix string) (*Client, *recorder) {
+func testClient(t *testing.T, prefix string) (*Client, *fakeLink) {
 	t.Helper()
 	c, err := newClient(Options{Prefix: prefix})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := &recorder{replies: map[string]string{}, errs: map[string]error{}}
-	c.setCaller(nil, rec, "me")
+	rec := newFakeLink()
+	c.setLink(rec, "me")
 	c.setSession(newSessionState("sess", testView()))
 	for _, b := range []string{"b0", "b1", "b2"} {
 		c.panes[b] = &paneState{}

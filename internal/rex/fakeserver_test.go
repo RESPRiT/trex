@@ -50,6 +50,14 @@ type fakeServer struct {
 	connectConflicts atomic.Int32  // fail this many data.connects with conflict
 	closeAfterHello  atomic.Int32  // if set, close every new stream with this status right after its snapshot
 
+	// Control connections ("Reconnecting"). Each welcome carries a new
+	// reconnect token and retires the one the hello sent.
+	controlDials      atomic.Int32 // control connection attempts
+	noClient          atomic.Bool  // welcome without a client, like a server that can't resume clients
+	badWelcome        atomic.Bool  // answer the hello with a welcome for the wrong protocol
+	dropBeforeWelcome atomic.Int32 // drop this many control connections after their hello
+	silentMethod      atomic.Value // a method (string) the server never answers
+
 	// plan, if set, picks how to treat each data connection once its
 	// handshake arrives: dial is the 0-based count of data dials, typ the
 	// handshake's message type. See step.
@@ -80,8 +88,13 @@ type fakeServer struct {
 	resumes        []uint64 // the byte count of every accepted RESUME
 	rejects        []byte   // every REJECT reason sent
 	normal         int      // data connections the client closed with status 1000
+	controlNormal  int      // control connections the client closed with status 1000
 	conns          []*websocket.Conn
 	controls       []*websocket.Conn
+	clients        map[string]string // live reconnect token -> client ID
+	helloTokens    []string          // the reconnect_token of every hello, "" if none
+	issued         []string          // every reconnect token a welcome carried
+	nextClient     int
 }
 
 type fakeStream struct {
@@ -126,11 +139,12 @@ func newFakeServer(t *testing.T, pipe bool) *fakeServer {
 		byToken:   map[[16]byte]*fakeStream{},
 		dialTypes: map[int]byte{},
 		dialSteps: map[int]step{},
+		clients:   map[string]string{},
 	}
 	f.grace.Store(60000)
 	t.Cleanup(func() {
 		if f.over.Load() {
-			t.Errorf("the client made %d data dials and data.connect calls: it isn't pacing them", dialBudget)
+			t.Errorf("the client made %d dials and data.connect calls: it isn't pacing them", dialBudget)
 		}
 	})
 	var ln net.Listener
@@ -189,12 +203,12 @@ func (f *fakeServer) killControl() {
 	}
 }
 
-// dialBudget is more data dials and data.connect calls than any test needs
+// dialBudget is more dials and data.connect calls than any test needs
 // from a pacing client, and few enough that one that isn't pacing fails in
 // a moment, without running away with memory or the fake clock.
 const dialBudget = 1000
 
-// budget counts a data dial or data.connect call and reports whether it is
+// budget counts a dial or data.connect call and reports whether it is
 // within the budget. The call that spends it records the failure, stops
 // the server taking connections, and closes the stream, so that the test
 // ends even on the fake clock, which an unpaced client stops.
@@ -229,13 +243,27 @@ func (f *fakeServer) control(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	defer c.CloseNow()
 	ctx := context.Background()
-	if _, _, err := c.Read(ctx); err != nil { // hello
+	f.controlDials.Add(1)
+	if !f.budget() {
 		return
 	}
-	c.Write(ctx, websocket.MessageText, []byte(`{"type":"welcome","protocol":"rex.control.v1","api_revision":24,"client":{"id":"client:test"}}`))
+	_, data, err := c.Read(ctx)
+	if err != nil {
+		return
+	}
+	welcome, ok := f.hello(data)
+	if !ok {
+		return
+	}
+	c.Write(ctx, websocket.MessageText, welcome)
 	for {
 		_, data, err := c.Read(ctx)
 		if err != nil {
+			if websocket.CloseStatus(err) == websocket.StatusNormalClosure {
+				f.mu.Lock()
+				f.controlNormal++
+				f.mu.Unlock()
+			}
 			return
 		}
 		var req struct {
@@ -257,6 +285,9 @@ func (f *fakeServer) control(w http.ResponseWriter, r *http.Request) {
 			return b
 		}
 		var resp []byte
+		if m, _ := f.silentMethod.Load().(string); m != "" && req.Method == m {
+			continue
+		}
 		switch {
 		case req.Method != "data.connect":
 			resp = fail("method_not_found", 404)
@@ -285,6 +316,71 @@ func (f *fakeServer) control(w http.ResponseWriter, r *http.Request) {
 		}
 		c.Write(ctx, websocket.MessageText, resp)
 	}
+}
+
+// hello reads a control hello and returns the welcome, or false to drop
+// the connection without one.
+func (f *fakeServer) hello(data []byte) ([]byte, bool) {
+	var h struct {
+		Type           string  `json:"type"`
+		ReconnectToken *string `json:"reconnect_token"`
+	}
+	if err := json.Unmarshal(data, &h); err != nil || h.Type != "hello" {
+		f.t.Errorf("first control message %s", data)
+		return nil, false
+	}
+	if len(data) >= 512 {
+		f.t.Errorf("hello is %d bytes; keep it under 512", len(data))
+	}
+	if h.ReconnectToken != nil && *h.ReconnectToken == "" {
+		f.t.Errorf("hello with an empty reconnect_token: leave it out to start a new client")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	token := ""
+	if h.ReconnectToken != nil {
+		token = *h.ReconnectToken
+	}
+	f.helloTokens = append(f.helloTokens, token)
+	if f.dropBeforeWelcome.Add(-1) >= 0 {
+		return nil, false // the token stays valid
+	}
+	f.dropBeforeWelcome.Store(0)
+	w := map[string]any{"type": "welcome", "protocol": "rex.control.v1", "api_revision": 24}
+	if f.noClient.Load() {
+		b, _ := json.Marshal(w)
+		return b, true
+	}
+	id, resumed := f.clients[token]
+	if resumed {
+		delete(f.clients, token) // "the old token stops working"
+	} else {
+		f.nextClient++
+		id = fmt.Sprintf("client:%d", f.nextClient)
+	}
+	var tk [16]byte
+	rand.Read(tk[:])
+	next := base64.RawURLEncoding.EncodeToString(tk[:])
+	f.clients[next] = id
+	f.issued = append(f.issued, next)
+	cl := map[string]any{"id": id, "reconnect_token": next}
+	if resumed {
+		cl["resumed"] = true // like the real server, which leaves it out for a new client
+	}
+	w["client"] = cl
+	if f.badWelcome.Load() {
+		w["protocol"] = "rex.control.v0"
+	}
+	b, _ := json.Marshal(w)
+	return b, true
+}
+
+// forgetClients makes the server forget every client, as a restarted one
+// would, so that no reconnect token is accepted.
+func (f *fakeServer) forgetClients() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	clear(f.clients)
 }
 
 func (f *fakeServer) data(w http.ResponseWriter, r *http.Request) {

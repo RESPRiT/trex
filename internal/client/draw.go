@@ -124,8 +124,11 @@ func (c *Client) statusModel() status.Model {
 	if c.message != "" && time.Now().Before(c.msgUntil) {
 		m.Message = c.message
 	}
+	if c.rc.down {
+		m.Indicators = append(m.Indicators, "reconnecting…")
+	}
 	if c.table != "root" {
-		m.Indicators = []string{c.opts.Prefix}
+		m.Indicators = append(m.Indicators, c.opts.Prefix)
 	}
 	return m
 }

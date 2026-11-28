@@ -59,7 +59,7 @@ func (c *Client) handleInput(ev uv.Event) {
 		c.handleKey(uv.Key(e))
 	case uv.PasteEvent:
 		if block := c.focused(); block != "" && c.paneModes[block] == nil {
-			c.call.Go("block.event", map[string]any{
+			c.link.Go("block.event", map[string]any{
 				"session_id": c.session,
 				"block_id":   block,
 				"event":      map[string]any{"type": "paste", "payload": map[string]string{"text": e.Content}},
@@ -123,5 +123,5 @@ func (c *Client) sendKey(k uv.Key) {
 		log.Printf("untranslatable key %q", k.String())
 		return
 	}
-	c.call.Go("client.key", map[string]any{"session_id": c.session, "key": ev})
+	c.link.Go("client.key", map[string]any{"session_id": c.session, "key": ev})
 }

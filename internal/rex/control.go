@@ -50,7 +50,9 @@ type message struct {
 	Protocol    string `json:"protocol,omitempty"`
 	APIRevision int    `json:"api_revision,omitempty"`
 	Client      *struct {
-		ID string `json:"id"`
+		ID             string `json:"id"`
+		ReconnectToken string `json:"reconnect_token"`
+		Resumed        bool   `json:"resumed"`
 	} `json:"client,omitempty"`
 }
 
@@ -59,16 +61,64 @@ type result struct {
 	err     error
 }
 
+// pendingCall is a request waiting for its response: a Call's, which
+// waits on ch, or a Go's (ch nil), whose failure readLoop reports on
+// AsyncErrs itself.
+type pendingCall struct {
+	ch     chan result
+	method string
+}
+
+// ErrConnLost is the error a call gets when the connection ended, or
+// failed to send it, before its response arrived. The server may have run
+// the call anyway: "Check the state before you send one again."
+var ErrConnLost = errors.New("connection closed")
+
+// CallError is how a call made with Go reports its failure on AsyncErrs:
+// the method, and why it failed (the server's *APIError).
+type CallError struct {
+	Method string
+	Err    error
+}
+
+func (e *CallError) Error() string { return e.Method + ": " + e.Err.Error() }
+func (e *CallError) Unwrap() error { return e.Err }
+
 // Conn is a control connection.
 type Conn struct {
 	Socket   string // unix socket path
 	ClientID string
+	// Resumed reports whether this connection continued the client of the
+	// connection it was reconnected from (see Reconnect): the same
+	// ClientID, still attached to its sessions, and still owning its
+	// blocks and data streams. It is false for a new client, including
+	// when the server didn't accept the reconnect token.
+	Resumed bool
+
+	version string
+	// token is the reconnect_token from this connection's welcome, "" if
+	// the server sent none. It is a secret: never log it or put it in an
+	// error.
+	token string
+	// reconnecting is a one-slot lock that Reconnect holds while it dials.
+	// superseded, guarded by it, is set once a Reconnect from this
+	// connection has succeeded: the server has then retired token.
+	reconnecting chan struct{}
+	superseded   bool
+	// abandoned is closed by Abandon. It ends the connection, and stops
+	// readLoop waiting for room in Events that nobody will make.
+	abandoned   chan struct{}
+	abandonOnce sync.Once
 
 	ws      *websocket.Conn
 	wmu     sync.Mutex
 	nextID  atomic.Uint64
 	pmu     sync.Mutex
-	pending map[string]chan result
+	pending map[string]pendingCall
+	// ended is set, and lost filled, when the connection ends: lost holds
+	// the method of every Go call the connection lost. Both under pmu.
+	ended bool
+	lost  []string
 
 	// Events receives every event in order. It is closed when the
 	// connection ends; Err then reports why.
@@ -108,10 +158,62 @@ func httpClient(dial dialFunc) *http.Client {
 
 // Dial opens a control connection over the server's unix socket.
 func Dial(ctx context.Context, socket, version string) (*Conn, error) {
-	return dial(ctx, socket, version, unixDialer(socket))
+	return dial(ctx, socket, version, unixDialer(socket), "")
 }
 
-func dial(ctx context.Context, socket, version string, d dialFunc) (*Conn, error) {
+var (
+	errConnAlive  = errors.New("rex: Reconnect on a connection that hasn't ended or been abandoned")
+	errSuperseded = errors.New("rex: Reconnect on a connection already reconnected from: reconnect from the newest one")
+	errNotDialed  = errors.New("rex: Reconnect on a Conn that Dial didn't open")
+)
+
+// Reconnect opens a new control connection to the same server, after c has
+// ended, and continues c's client if the server still keeps it (llms.txt,
+// "Reconnecting"): it sends the reconnect token from c's welcome, and the
+// new Conn's Resumed reports whether the server accepted it. The new Conn
+// carries the token from its own welcome, so reconnect from the newest
+// Conn each time.
+//
+// If Reconnect fails, c is unchanged and can Reconnect again with the same
+// token, as the spec asks when a connection drops before its welcome. If it
+// succeeds, c is superseded: the server has retired c's token, so a later
+// Reconnect on c fails without dialing.
+//
+// Reconnect on a connection that hasn't ended (Err is nil) and wasn't
+// abandoned fails without dialing: a client has one connection at a time.
+// Abandon a live connection first to replace it; Close would end the
+// client.
+// Concurrent calls on one Conn run one at a time, so at most one of them
+// can succeed; the others then fail as superseded. A Conn whose server
+// sent no reconnect token (a server that can't resume clients) reconnects
+// as a new client, with Resumed false.
+func (c *Conn) Reconnect(ctx context.Context) (*Conn, error) {
+	if c.reconnecting == nil {
+		return nil, errNotDialed
+	}
+	select {
+	case c.reconnecting <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-c.reconnecting }()
+	if c.superseded {
+		return nil, errSuperseded
+	}
+	if c.Err() == nil && !c.isAbandoned() {
+		return nil, errConnAlive
+	}
+	n, err := dial(ctx, c.Socket, c.version, c.dial, c.token)
+	if err != nil {
+		return nil, err
+	}
+	c.superseded = true
+	return n, nil
+}
+
+// dial opens a control connection, continuing the client that token names
+// if it isn't "".
+func dial(ctx context.Context, socket, version string, d dialFunc, token string) (*Conn, error) {
 	ws, _, err := websocket.Dial(ctx, "ws://localhost/api/control", &websocket.DialOptions{
 		HTTPClient:      httpClient(d),
 		Subprotocols:    []string{"rex.control.v1"},
@@ -122,32 +224,46 @@ func dial(ctx context.Context, socket, version string, d dialFunc) (*Conn, error
 	}
 	ws.SetReadLimit(64 << 20)
 
-	hello, _ := json.Marshal(map[string]any{
+	h := map[string]any{
 		"type":         "hello",
 		"api_revision": APIRevision,
 		"client":       map[string]string{"kind": "app", "name": "trex", "version": version},
-	})
+	}
+	if token != "" {
+		h["reconnect_token"] = token
+	}
+	hello, _ := json.Marshal(h)
 	if err := ws.Write(ctx, websocket.MessageText, hello); err != nil {
-		return nil, err
+		ws.CloseNow()
+		return nil, fmt.Errorf("sending hello: %w", err)
 	}
 	_, data, err := ws.Read(ctx)
 	if err != nil {
+		ws.CloseNow()
 		return nil, fmt.Errorf("reading welcome: %w", err)
 	}
 	var w message
-	if err := json.Unmarshal(data, &w); err != nil || w.Type != "welcome" || w.Protocol != "rex.control.v1" {
-		return nil, fmt.Errorf("unexpected first message: %.200s", data)
+	if err := json.Unmarshal(data, &w); err != nil {
+		ws.CloseNow()
+		return nil, fmt.Errorf("unexpected first message: not JSON (%d bytes)", len(data))
+	} else if w.Type != "welcome" || w.Protocol != "rex.control.v1" {
+		// Never echo the message: a welcome carries a reconnect token.
+		ws.CloseNow()
+		return nil, fmt.Errorf("unexpected first message: type %.40q, protocol %.40q", w.Type, w.Protocol)
 	}
 	c := &Conn{
-		Socket:    socket,
-		dial:      d,
-		ws:        ws,
-		pending:   map[string]chan result{},
-		Events:    make(chan Event, 1024),
-		AsyncErrs: make(chan error, 64),
+		Socket:       socket,
+		dial:         d,
+		ws:           ws,
+		version:      version,
+		reconnecting: make(chan struct{}, 1),
+		abandoned:    make(chan struct{}),
+		pending:      map[string]pendingCall{},
+		Events:       make(chan Event, 1024),
+		AsyncErrs:    make(chan error, 64),
 	}
 	if w.Client != nil {
-		c.ClientID = w.Client.ID
+		c.ClientID, c.token, c.Resumed = w.Client.ID, w.Client.ReconnectToken, w.Client.Resumed
 	}
 	go c.readLoop()
 	return c, nil
@@ -170,13 +286,24 @@ func (c *Conn) Err() error {
 
 func (c *Conn) readLoop() {
 	defer func() {
-		close(c.Events)
+		// Release the socket. CloseNow sends nothing, so a client whose
+		// connection dropped stays resumable; the library doesn't close
+		// the socket by itself when a read fails.
+		c.ws.CloseNow()
 		c.pmu.Lock()
-		for id, ch := range c.pending {
-			ch <- result{err: errors.New("connection closed")}
+		c.ended = true
+		for id, p := range c.pending {
+			if p.ch != nil {
+				p.ch <- result{err: ErrConnLost}
+			} else {
+				c.lost = append(c.lost, p.method)
+			}
 			delete(c.pending, id)
 		}
 		c.pmu.Unlock()
+		// Last, so that once Events is closed, Err is set, Reconnect
+		// works, and LostCalls is complete.
+		c.closeEvents()
 	}()
 	for {
 		_, data, err := c.ws.Read(context.Background())
@@ -191,18 +318,23 @@ func (c *Conn) readLoop() {
 		switch m.Type {
 		case "response":
 			c.pmu.Lock()
-			ch := c.pending[m.ID]
+			p, ok := c.pending[m.ID]
 			delete(c.pending, m.ID)
 			c.pmu.Unlock()
-			if ch != nil {
+			if ok {
 				if m.Error != nil {
-					ch <- result{err: m.Error}
+					c.answer(p, result{err: m.Error})
 				} else {
-					ch <- result{payload: m.Payload}
+					c.answer(p, result{payload: m.Payload})
 				}
 			}
 		case "event":
-			c.Events <- unwrapEvent(m.Seq, m.Payload)
+			select {
+			case c.Events <- unwrapEvent(m.Seq, m.Payload):
+			case <-c.abandoned:
+				c.setErr(errAbandoned)
+				return
+			}
 		}
 	}
 }
@@ -229,7 +361,38 @@ func unwrapEvent(seq uint64, raw json.RawMessage) Event {
 	return ev
 }
 
-func (c *Conn) send(method string, payload any) (chan result, error) {
+// closeEvents closes Events. eventsClosed lets a test stop there.
+func (c *Conn) closeEvents() {
+	close(c.Events)
+	eventsClosed(c)
+}
+
+var eventsClosed = func(*Conn) {}
+
+// LostCalls returns the method of every call made with Go that the
+// connection lost: unanswered when it ended, or made after. Once Events is
+// closed it holds each such call exactly once, in no particular order; a
+// Go after that adds its call. The server may have run them anyway.
+func (c *Conn) LostCalls() []string {
+	c.pmu.Lock()
+	defer c.pmu.Unlock()
+	return append([]string(nil), c.lost...)
+}
+
+// answer delivers a response: to the Call waiting on it, or for a Go
+// call, its failure to AsyncErrs.
+func (c *Conn) answer(p pendingCall, r result) {
+	switch {
+	case p.ch != nil:
+		p.ch <- r
+	case r.err != nil:
+		c.asyncErr(&CallError{Method: p.method, Err: r.err})
+	}
+}
+
+// send writes a request. A Call passes wait, and gets the channel its
+// response comes on.
+func (c *Conn) send(method string, payload any, wait bool) (chan result, error) {
 	id := strconv.FormatUint(c.nextID.Add(1), 10)
 	req := map[string]any{"type": "request", "id": id, "method": method}
 	if payload != nil {
@@ -239,9 +402,19 @@ func (c *Conn) send(method string, payload any) (chan result, error) {
 	if err != nil {
 		return nil, err
 	}
-	ch := make(chan result, 1)
+	var ch chan result
+	if wait {
+		ch = make(chan result, 1)
+	}
 	c.pmu.Lock()
-	c.pending[id] = ch
+	if c.ended {
+		if !wait {
+			c.lost = append(c.lost, method)
+		}
+		c.pmu.Unlock()
+		return nil, ErrConnLost
+	}
+	c.pending[id] = pendingCall{ch: ch, method: method}
 	c.pmu.Unlock()
 	// Writes are serialized so ordered methods (keys, focus, layout) reach
 	// the server in the order they were issued.
@@ -249,10 +422,17 @@ func (c *Conn) send(method string, payload any) (chan result, error) {
 	err = c.ws.Write(context.Background(), websocket.MessageText, data)
 	c.wmu.Unlock()
 	if err != nil {
+		// Unless readLoop has already taken the call as lost, it is
+		// lost now: once, either way.
 		c.pmu.Lock()
-		delete(c.pending, id)
+		if _, ok := c.pending[id]; ok {
+			delete(c.pending, id)
+			if !wait {
+				c.lost = append(c.lost, method)
+			}
+		}
 		c.pmu.Unlock()
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrConnLost, err)
 	}
 	return ch, nil
 }
@@ -260,9 +440,9 @@ func (c *Conn) send(method string, payload any) (chan result, error) {
 // Call invokes a method and waits for its result. If out is non-nil the
 // result is decoded into it.
 func (c *Conn) Call(ctx context.Context, method string, payload, out any) error {
-	ch, err := c.send(method, payload)
+	ch, err := c.send(method, payload, true)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: %w", method, err)
 	}
 	select {
 	case r := <-ch:
@@ -279,19 +459,15 @@ func (c *Conn) Call(ctx context.Context, method string, payload, out any) error 
 }
 
 // Go invokes a method without waiting. The request is written before Go
-// returns, so ordering relative to other calls is preserved. Failures are
-// reported on AsyncErrs.
+// returns, so ordering relative to other calls is preserved. If the server
+// refuses it, the *APIError arrives on AsyncErrs as a *CallError, unless
+// AsyncErrs is full. A call the connection loses, unanswered when the
+// connection ends or made after, isn't reported there: LostCalls lists it,
+// exactly once, by the time Events is closed.
 func (c *Conn) Go(method string, payload any) {
-	ch, err := c.send(method, payload)
-	if err != nil {
-		c.asyncErr(fmt.Errorf("%s: %w", method, err))
-		return
+	if _, err := c.send(method, payload, false); err != nil && !errors.Is(err, ErrConnLost) {
+		c.asyncErr(&CallError{Method: method, Err: err})
 	}
-	go func() {
-		if r := <-ch; r.err != nil {
-			c.asyncErr(fmt.Errorf("%s: %w", method, r.err))
-		}
-	}()
 }
 
 func (c *Conn) asyncErr(err error) {
@@ -299,6 +475,36 @@ func (c *Conn) asyncErr(err error) {
 	case c.AsyncErrs <- err:
 	default:
 	}
+}
+
+var errAbandoned = errors.New("connection abandoned")
+
+func (c *Conn) isAbandoned() bool {
+	if c.abandoned == nil {
+		return false
+	}
+	select {
+	case <-c.abandoned:
+		return true
+	default:
+		return false
+	}
+}
+
+// Abandon drops the connection without a close frame, so the server keeps
+// the client for its grace period (60 seconds), attached and owning its
+// blocks and data streams, and a Reconnect from this Conn can continue it.
+// Use it to give up on a connection while keeping the client, such as one
+// whose session.attach failed after a resumed Reconnect. Use Close to
+// leave. It doesn't wait for the server, but if a Close is in progress it
+// waits for that to finish (up to the WebSocket library's close timeout).
+// It is safe more than once and after Close.
+func (c *Conn) Abandon() {
+	if c.abandoned == nil {
+		return // not opened by Dial
+	}
+	c.abandonOnce.Do(func() { close(c.abandoned) })
+	c.ws.CloseNow()
 }
 
 // Close closes the connection with a normal close frame, which ends the

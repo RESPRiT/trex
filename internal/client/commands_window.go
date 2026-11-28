@@ -23,17 +23,17 @@ func init() {
 }
 
 func cmdNewWindow(x *Ctx, _ *command.Args) error {
-	x.c.call.Go("session.new_window", map[string]any{"session_id": x.c.session, "layout": shellLayout()})
+	x.c.link.Go("session.new_window", map[string]any{"session_id": x.c.session, "layout": shellLayout()})
 	return nil
 }
 
 func cmdNextWindow(x *Ctx, _ *command.Args) error {
-	x.c.call.Go("session.focus_next_window", map[string]any{"session_id": x.c.session})
+	x.c.link.Go("session.focus_next_window", map[string]any{"session_id": x.c.session})
 	return nil
 }
 
 func cmdPreviousWindow(x *Ctx, _ *command.Args) error {
-	x.c.call.Go("session.focus_previous_window", map[string]any{"session_id": x.c.session})
+	x.c.link.Go("session.focus_previous_window", map[string]any{"session_id": x.c.session})
 	return nil
 }
 
@@ -49,6 +49,6 @@ func cmdSelectWindow(x *Ctx, a *command.Args) error {
 	if err != nil {
 		return err
 	}
-	x.c.call.Go("session.focus_window", map[string]any{"session_id": x.c.session, "window_id": w.WindowID})
+	x.c.link.Go("session.focus_window", map[string]any{"session_id": x.c.session, "window_id": w.WindowID})
 	return nil
 }

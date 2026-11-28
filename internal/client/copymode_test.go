@@ -50,7 +50,7 @@ func historyPane(t *testing.T, block, prefix string, n int) *pane.Pane {
 
 // copyClient is a test client with b0 (focused) showing a pane with 30
 // lines of history.
-func copyClient(t *testing.T) (*Client, *recorder) {
+func copyClient(t *testing.T) (*Client, *fakeLink) {
 	t.Helper()
 	c, rec := testClient(t, "ctrl+b")
 	addDrawer(t, c)

@@ -4,49 +4,29 @@ import (
 	"context"
 	"errors"
 	"time"
-
-	"github.com/RESPRiT/trex/internal/rex"
 )
 
-// caller is the part of *rex.Conn the loop uses, so tests can record and
-// answer calls.
-type caller interface {
-	Go(method string, payload any)
-	Call(ctx context.Context, method string, payload, out any) error
+// errConnReplaced is what request's done gets when the connection was
+// replaced while the call was out.
+var errConnReplaced = errors.New("connection replaced")
+
+// setLink installs l with the client ID the server gave it, or with nil,
+// no connection (noLink). It is the only place link, clientID, gen, and
+// the event channels run selects on are set. Every call bumps gen, so
+// anything started on the old connection can tell it is stale.
+func (c *Client) setLink(l link, clientID string) {
+	if l == nil {
+		l, clientID = noLink{}, ""
+	}
+	c.link, c.clientID = l, clientID
+	c.gen++
+	c.events, c.asyncErrs = l.Events(), l.AsyncErrs()
 }
 
-var (
-	// errNoConn is what calls return while no connection is installed.
-	errNoConn = errors.New("not connected to the Rex server")
-	// errConnReplaced is what request's done gets when the connection was
-	// replaced while the call was out.
-	errConnReplaced = errors.New("connection replaced")
-)
-
-// noConn is the caller while there is no connection, so call is never nil.
-type noConn struct{}
-
-func (noConn) Go(string, any)                               {}
-func (noConn) Call(context.Context, string, any, any) error { return errNoConn }
-
-// setConn installs conn, or with nil, no connection: Go then does nothing
-// and Call fails with errNoConn. run needs a real one for its event arms.
-func (c *Client) setConn(conn *rex.Conn) {
-	if conn == nil {
-		c.setCaller(nil, nil, "")
-		return
-	}
-	c.setCaller(conn, conn, conn.ClientID)
-}
-
-// setCaller is setConn with the caller and client ID given apart, so tests
-// can install a fake. It is the only place conn, call, and clientID are
-// set; a nil call means no connection.
-func (c *Client) setCaller(conn *rex.Conn, call caller, clientID string) {
-	if call == nil {
-		call = noConn{}
-	}
-	c.conn, c.call, c.clientID = conn, call, clientID
+// online reports whether a connection is installed.
+func (c *Client) online() bool {
+	_, none := c.link.(noLink)
+	return !none
 }
 
 // post runs fn on the loop. It is safe from any goroutine and never
@@ -115,7 +95,7 @@ func (t *timer) Stop() {
 // state up again by ID rather than use a *paneState or *rex.Window
 // captured before the call: those may be gone.
 func request[T any](c *Client, method string, payload any, done func(T, error)) {
-	call, sess := c.call, c.sessionState
+	call, gen, sess := c.link, c.gen, c.sessionState
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -126,7 +106,7 @@ func request[T any](c *Client, method string, payload any, done func(T, error)) 
 				return
 			}
 			c.dirty = true // whatever done changes shows
-			if c.call != call {
+			if c.gen != gen {
 				var zero T
 				done(zero, errConnReplaced)
 				return

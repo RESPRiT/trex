@@ -61,7 +61,7 @@ func open(t *testing.T, pipe bool, opts ...func()) *env {
 	f := newFakeServer(t, pipe)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn, err := dial(ctx, f.socket, "test", f.dialer())
+	conn, err := dial(ctx, f.socket, "test", f.dialer(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

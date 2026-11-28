@@ -38,7 +38,7 @@ func cmdSplitWindow(x *Ctx, a *command.Args) error {
 	if a.Has('h') {
 		dir = "horizontal"
 	}
-	x.c.call.Go("session.new_split", map[string]any{
+	x.c.link.Go("session.new_split", map[string]any{
 		"session_id": x.c.session, "anchor_id": block, "direction": dir, "side": "after", "layout": shellLayout(), "focus": true,
 	})
 	return nil
@@ -68,9 +68,9 @@ func cmdSelectPane(x *Ctx, a *command.Args) error {
 	case n > 1:
 		return errors.New("select-pane: only one of -U, -D, -L, -R, or -t")
 	case dir != "":
-		x.c.call.Go("session.focus_direction", map[string]any{"session_id": x.c.session, "direction": dir, "wrap": true})
+		x.c.link.Go("session.focus_direction", map[string]any{"session_id": x.c.session, "direction": dir, "wrap": true})
 	case t == ":.+":
-		x.c.call.Go("session.focus_next_pane", map[string]any{"session_id": x.c.session})
+		x.c.link.Go("session.focus_next_pane", map[string]any{"session_id": x.c.session})
 	case hasT:
 		// No other target resolves yet; when one does, focus it here.
 		_, err := x.Pane(a)
@@ -89,7 +89,7 @@ func cmdResizePane(x *Ctx, a *command.Args) error {
 	if err != nil || block == "" || win == nil {
 		return err
 	}
-	x.c.call.Go("session.zoom_block", map[string]any{"session_id": x.c.session, "block_id": block, "zoom": win.TiledZoomedBlockID == ""})
+	x.c.link.Go("session.zoom_block", map[string]any{"session_id": x.c.session, "block_id": block, "zoom": win.TiledZoomedBlockID == ""})
 	return nil
 }
 
@@ -98,7 +98,7 @@ func cmdKillPane(x *Ctx, a *command.Args) error {
 	if err != nil || block == "" {
 		return err
 	}
-	x.c.call.Go("block.close", map[string]any{"session_id": x.c.session, "block_id": block, "undoable": true})
+	x.c.link.Go("block.close", map[string]any{"session_id": x.c.session, "block_id": block, "undoable": true})
 	return nil
 }
 
