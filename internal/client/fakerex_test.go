@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/RESPRiT/trex/internal/rex"
 )
@@ -668,6 +671,9 @@ type fakeRex struct {
 	procs     map[string]string
 	procCalls []string
 	procGen   uint64
+	// labeled is the windows set_window_label gave a label, which the
+	// first window's revision label doesn't replace (view).
+	labeled map[string]bool
 }
 
 func newFakeRex(t *testing.T, c *Client) *fakeRex {
@@ -736,7 +742,7 @@ func (f *fakeRex) view() rex.View {
 	b, _ := json.Marshal(f.layout)
 	json.Unmarshal(b, &v)
 	v.Revision = f.rev
-	if len(v.Windows) > 0 {
+	if len(v.Windows) > 0 && !f.labeled[v.Windows[0].WindowID] {
 		v.Windows[0].Label = fmt.Sprintf("one-%d", f.rev)
 	}
 	for wi := range v.Windows {
@@ -870,6 +876,7 @@ func (f *fakeRex) handleGo(l *fakeLink, method string, b []byte) {
 		Direction string   `json:"direction"`
 		WindowID  string   `json:"window_id"`
 		Wrap      bool     `json:"wrap"`
+		Label     string   `json:"label"`
 		Args      struct {
 			Columns int `json:"columns"`
 			Rows    int `json:"rows"`
@@ -909,6 +916,8 @@ func (f *fakeRex) handleGo(l *fakeLink, method string, b []byte) {
 		if to != "" {
 			f.setActive(to)
 		}
+	case "session.set_window_label", "session.set_label":
+		f.setLabel(p.WindowID, p.Label)
 	case "session.new_window":
 		f.mu.Lock()
 		f.newBlocks++
@@ -941,6 +950,9 @@ func (f *fakeRex) refusal(method string, b []byte) error {
 		AnchorID string `json:"anchor_id"`
 	}
 	json.Unmarshal(b, &p)
+	if method == "session.set_window_label" || method == "session.set_label" {
+		return f.labelRefusal(b)
+	}
 	block := p.BlockID
 	if method == "session.new_split" {
 		block = p.AnchorID
@@ -957,6 +969,78 @@ func (f *fakeRex) refusal(method string, b []byte) error {
 		return &rex.APIError{Code: "not_found", Message: "block not found: " + block, Status: 404}
 	}
 	return &rex.APIError{Code: "not_found", Message: "block " + block + " not found in any window", Status: 404}
+}
+
+// fakeSessionLabel is the label the fake server gives back to a session
+// whose label is set to "", as the one it chose when it made it.
+const fakeSessionLabel = "quiet-meadow"
+
+// setLabel sets window's label, or the session's if window is "", as
+// set_window_label and set_label do: trimmed, and "" restores the
+// default ("Window " and the last 8 of the window's ID, or
+// fakeSessionLabel). A change bumps the revision; the label it has
+// already, or a window not in the layout, changes nothing.
+func (f *fakeRex) setLabel(window, label string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	label = strings.TrimSpace(label)
+	if window == "" {
+		if label == "" {
+			label = fakeSessionLabel
+		}
+		if f.layout.Label != label {
+			f.layout.Label = label
+			f.changed()
+		}
+		return
+	}
+	i := slices.IndexFunc(f.layout.Windows, func(w rex.Window) bool { return w.WindowID == window })
+	if i < 0 {
+		return
+	}
+	if label == "" {
+		label = "Window " + window[max(len(window)-8, 0):]
+	}
+	if old := f.view().Windows[i].Label; old == label {
+		return
+	}
+	if f.labeled == nil {
+		f.labeled = map[string]bool{}
+	}
+	f.labeled[window] = true
+	f.layout.Windows[i].Label = label
+	f.changed()
+}
+
+// labelRefusal is the server's refusal of a set_window_label or
+// set_label call, as a Rex server words it (checked on rex
+// 0.1.0-preview.25), or nil: a label more than 128 characters long once
+// trimmed, or holding a control character, is a bad_request, and a
+// window not in the session not_found.
+func (f *fakeRex) labelRefusal(b []byte) error {
+	var p struct {
+		WindowID *string `json:"window_id"`
+		Label    string  `json:"label"`
+	}
+	json.Unmarshal(b, &p)
+	label := strings.TrimSpace(p.Label)
+	if utf8.RuneCountInString(label) > 128 {
+		return &rex.APIError{Code: "bad_request", Message: "input: validating: label must be at most 128 characters", Status: 400}
+	}
+	for _, r := range label {
+		if unicode.IsControl(r) {
+			return &rex.APIError{Code: "bad_request", Message: fmt.Sprintf("input: validating: label contains control character U+%04X", r), Status: 400}
+		}
+	}
+	if p.WindowID == nil {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !slices.ContainsFunc(f.layout.Windows, func(w rex.Window) bool { return w.WindowID == *p.WindowID }) {
+		return &rex.APIError{Code: "not_found", Message: "window " + *p.WindowID + " not found", Status: 404}
+	}
+	return nil
 }
 
 // findBlock returns the window and layer indexes of block, -1 if it is

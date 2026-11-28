@@ -170,7 +170,7 @@ feature request.
 
 ### #16 Rename windows and sessions
 
-**Status Quo:** Windows show Rex's default "Window b8d4230e" labels; no rename.
+**Status Quo:** `prefix ,` and `prefix $` prompt on the status line with the current name (`command-prompt -I "#W"`/`"#S"`, tmux's notes) and run `rename-window [-t target-window] new-name` or `rename-session [-t target-session] new-name` (attached session only), through `session.set_window_label` / `session.set_label` (internal/client/commands_window.go, commands_session.go). Rex trims names, allows 128 characters, refuses control characters (the reason shows); an empty window name restores Rex's default label and so the automatic name, an empty session name is refused, and `:` `.` in session names become `_`, as in tmux. Prompt fields expand `#S #W #I #P ##` (`expandFormats`). Not built: `#{…}` formats in prompt fields, renaming another session, prefix or `=` session matching.
 
 **Proposed Change:** `prefix ,` renames the window and `prefix $` the session, via `set_window_label` / `set_label`, prompting on the status line.
 

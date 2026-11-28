@@ -694,7 +694,8 @@ func (c *Client) flashErr(err error) {
 // not_found for a block or a window that has gone shows as tmux puts
 // it, "can't find pane" or "can't find window" (notFoundText), as when
 // kill-pane closes a pane already closing; the raw error, with its ID,
-// is logged. Every other
+// is logged. A refused label shows as the command that sent it and the
+// server's reason, for a name (labelRefusalText). Every other
 // refusal shows as the server put it, including a conflict for
 // session.new_window, which means a limit was reached.
 //
@@ -734,7 +735,42 @@ func (c *Client) handleAsyncErr(err error) {
 		c.flash(msg)
 		return
 	}
+	if msg := labelRefusalText(err); msg != "" {
+		log.Printf("async: %v", err)
+		c.flash(msg)
+		return
+	}
 	c.flash(err.Error())
+}
+
+// labelRefusalText is the server's reason for refusing a label
+// (bad_request for set_window_label or set_label: a label past 128
+// characters, or one holding a control character) as the command that
+// sent it, for a name: the server's "input: validating: label must be
+// at most 128 characters" is "rename-window: name must be at most 128
+// characters". A reason that doesn't start with "label " follows the
+// command's name as the server put it. It is "" for any other error.
+func labelRefusalText(err error) string {
+	var ce *rex.CallError
+	var apiErr *rex.APIError
+	if !errors.As(err, &ce) || !errors.As(err, &apiErr) || apiErr.Code != "bad_request" || apiErr.Message == "" {
+		return ""
+	}
+	cmd, ok := labelCommands[ce.Method]
+	if !ok {
+		return ""
+	}
+	msg := strings.TrimPrefix(apiErr.Message, "input: validating: ")
+	if rest, ok := strings.CutPrefix(msg, "label "); ok {
+		msg = "name " + rest
+	}
+	return cmd + ": " + msg
+}
+
+// labelCommands are the commands that send the label methods, by method.
+var labelCommands = map[string]string{
+	"session.set_window_label": "rename-window",
+	"session.set_label":        "rename-session",
 }
 
 // notFoundText is tmux's text for the server's not_found for a block or

@@ -57,8 +57,8 @@ type PromptField struct {
 type PromptOptions struct {
 	// Fields are asked in turn, each accepted with Enter; at least one.
 	Fields []PromptField
-	// Type names the history the prompt keeps (tmux's -T: "command" or
-	// "search"); "" keeps none.
+	// Type names the history the prompt keeps (tmux's -T: "command",
+	// "search", "target" or "window-target"); "" keeps none.
 	Type string
 	// Pane, if set, is the block whose last row the prompt is drawn on
 	// (tmux's -P), cleared first but not filled with the prompt's style;

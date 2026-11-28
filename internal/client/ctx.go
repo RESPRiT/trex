@@ -317,9 +317,11 @@ func mayChangeView(l command.List) bool {
 // takes its turn when accepted (runListFollowed), and the prompt opens
 // at once (Spec.TakesInput). confirm-before, and any later command that
 // opens an overlay or enters a mode, must be marked TakesInput likewise.
-// A binding that reaches a prompt or a mode through if-shell, such as
-// bind [ if -F … copy-mode, takes its turn like any list that may
-// change the view, so the keys typed meanwhile go to the pane.
+// TODO(#26): a known limit: a binding that reaches a prompt or a mode
+// through if-shell, such as bind [ if -F … copy-mode, takes its turn
+// like any list that may change the view, so the keys typed meanwhile
+// go to the pane. With user bindings, decide whether if-shell should
+// look at its branches' first commands.
 var runsLists = map[string]bool{
 	"if-shell": true,
 }

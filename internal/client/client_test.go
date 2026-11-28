@@ -396,6 +396,8 @@ func TestDefaultBindings(t *testing.T) {
 		"z": "resize-pane -Z", "x": "kill-pane", "r": "refresh-client", "C-b": "send-prefix",
 		"[": "copy-mode", "PPage": "copy-mode -u",
 		":": "command-prompt", "?": "list-keys -N",
+		",": `command-prompt -I '#W' "rename-window -- '%%'"`,
+		"$": `command-prompt -I '#S' "rename-session -- '%%'"`,
 	}
 	for i := range 10 {
 		want[strconv.Itoa(i)] = "select-window -t :=" + strconv.Itoa(i)

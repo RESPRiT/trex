@@ -75,6 +75,7 @@ apply). trex's own commands follow tmux's defaults, after the prefix
 | `o`, arrows | next pane / pane in that direction |
 | `z` | zoom the focused pane |
 | `x` | close the focused pane |
+| `,` / `$` | rename the window / the session |
 | `r` | redraw |
 | `[` / `PgUp` | copy mode / copy mode, scrolled up a page |
 | `:` | command prompt |
@@ -94,6 +95,43 @@ act as a key binding's do, on the view the command before them made (see
 below). Enter on an empty line does nothing; Escape or `C-c` cancels; Up
 and Down walk the prompt's history, kept while trex runs. The line edits
 with tmux's emacs keys, without Tab completion.
+
+`prefix ,` renames the current window and `prefix $` the session: the
+prompt starts with the current name (for a window without a name of its
+own, its automatic name), and Enter sets what it holds, as tmux's
+`command-prompt -I "#W" { rename-window "%%" }`; Escape leaves the name
+alone. The commands are `rename-window [-t target-window] new-name`
+(`renamew`) and `rename-session [-t target-session] new-name`
+(`rename`), whose `-t` can only name the attached session: by its
+label, alone or before a `:` (`-t work:0`), or by its full ID
+(`session:…`) alone. As in
+tmux, each `:` and `.` in a session name becomes `_`, and an empty
+session name is refused (`rename-session: name is empty`), a name of
+only spaces too. The status line and the title follow. Where they
+differ from tmux, as Rex's labels do: spaces at either end are dropped;
+a name may be at most 128 characters and hold no control character
+(`rename-window: name must be at most 128 characters`), so Enter on a
+long automatic name, which can be longer, is refused too; an empty
+window name, typed or accepted from an emptied prompt, gives the window
+back Rex's default label and so its automatic name, where tmux names it
+nothing; two sessions may share a name; and a session renamed outside
+trex may hold a `:`, which then can't be named in a target's session
+part. A name accepted at `prefix ,` or `prefix $` goes into the command
+history, as in tmux, so `prefix :` and Up offer it.
+
+In `command-prompt`'s `-p` and `-I` fields, `#S` (the session's
+name), `#W` (the window's name as the status line shows it), `#I` (its
+index), `#P` (the pane's index) and `##` (a `#`) are expanded for the
+prompt's pane when it opens; no other format is, and neither the
+template nor what you type ever is. A name with a `,` stays one input,
+as in tmux. The prompt opens at once even while commands wait for the
+server, so `prefix ,` pressed while `new-window ; split-window` waits
+shows the old window's name, and Enter on it unchanged gives that name
+to the new window; and `prefix c`, `prefix ,` and Enter typed in one
+burst, before the new window's reply, give the old window its shown
+name as its own (so its automatic name stops; an empty name, `prefix ,`
+with the prompt emptied or `rename-window ''`, gives it back), where
+tmux renames the new window.
 
 `prefix ?` (`list-keys -N`) lists the key bindings with their
 descriptions over the screen, the status line left showing: the prefix
@@ -229,9 +267,9 @@ re-centres it. Control
 characters in names and messages are shown as `^X`, and invalid bytes as
 `�`.
 
-Commands take tmux's `-t` targets (`select-window`, `select-pane`,
-`kill-pane`, `split-window`, `resize-pane`, `copy-mode`, `send-keys -X`,
-`if-shell -F`), in the forms Rex's windows and panes can express. A window
+Commands take tmux's `-t` targets (`select-window`, `rename-window`,
+`select-pane`, `kill-pane`, `split-window`, `resize-pane`, `copy-mode`,
+`send-keys -X`, `if-shell -F`), in the forms Rex's windows and panes can express. A window
 target is `[session:]window`, split at the first `:`; a pane target is
 `[session:]window.pane`, `.pane`, or a bare word, split at the last `.`
 after the `:` (tmux splits at the first). `session` can be empty, or the
@@ -401,8 +439,7 @@ pane's width, so `$` matches only at the pane's right edge and `^$` never
 matches. Where trex differs: an apostrophe in a search works (tmux's
 default binding can't find one), a paste into the prompt stops at its
 first line break or other control character, and Perl classes such as
-`\b` and `\d` are available. `command-prompt` doesn't expand formats such
-as `#W` in its `-p`, `-I` or template: they are taken literally.
+`\b` and `\d` are available.
 
 A match made only of the blanks at the end of a line isn't highlighted,
 and in a pane too narrow for both, the match count is dropped before the
@@ -487,8 +524,9 @@ reports the command a wrapper runs, so `git log` shows `pager` and
 likewise `sudo`; and a pane in copy mode shows its program, not
 `[tmux]`. As in tmux, a program that starts another without printing
 anything may keep the old name until Rex next reports a change. Naming a
-window (`rex window rename`, or in Rex.app) turns this off for that
-window; naming it `''` gives it back Rex's default name, and its
+window (`prefix ,`, `rename-window`, `rex window rename`, or in Rex.app)
+turns this off for that window, even with the name it already shows, as
+in tmux; naming it `''` gives it back Rex's default name, and its
 automatic name. Which windows are unnamed is a guess: Rex gives every
 window a label, a default made from its ID (`Window d4de2287`), and
 doesn't say which labels are defaults, so trex treats exactly that label

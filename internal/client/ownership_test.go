@@ -851,9 +851,11 @@ func TestViewCommandsUseGoView(t *testing.T) {
 	// Arguments that make a command send its call; a command not listed
 	// runs bare.
 	variants := map[string][]string{
-		"select-window": {"select-window -t 1"},
-		"select-pane":   {"select-pane -D", "select-pane -t :.+"},
-		"resize-pane":   {"resize-pane -Z"},
+		"select-window":  {"select-window -t 1"},
+		"select-pane":    {"select-pane -D", "select-pane -t :.+"},
+		"resize-pane":    {"resize-pane -Z"},
+		"rename-window":  {"rename-window x"},
+		"rename-session": {"rename-session x"},
 	}
 	marked := 0
 	for _, spec := range commands.Specs() {
