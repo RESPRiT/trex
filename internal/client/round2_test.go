@@ -226,7 +226,7 @@ func TestResizePaneZoomWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	sent := l.sent()
-	if len(sent) != 1 || !strings.Contains(sent[0].Payload, `"block_id":"b1"`) || !strings.Contains(sent[0].Payload, `"zoom":false`) {
+	if len(sent) != 1 || !strings.Contains(sent[0].Payload, `"window_id":"w1"`) || strings.Contains(sent[0].Payload, `"zoom"`) {
 		t.Errorf("sent %+v", sent)
 	}
 }

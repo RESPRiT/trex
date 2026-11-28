@@ -18,7 +18,7 @@ func init() {
 	bindDefault("prefix", "p", "previous-window", "Select the previous window")
 	for i := range 10 {
 		n := strconv.Itoa(i)
-		bindDefault("prefix", n, "select-window -t "+n, "Select window "+n)
+		bindDefault("prefix", n, "select-window -t :="+n, "Select window "+n)
 	}
 	bindDefault("root", "MouseDown1Status", "select-window -t =", "Select the window clicked")
 	bindDefault("root", "WheelUpStatus", "previous-window", "Select the previous window")
@@ -49,10 +49,6 @@ func cmdSelectWindow(x *Ctx, a *command.Args) error {
 	w, err := x.Window(a)
 	if errors.Is(err, errNoMouseTarget) {
 		return errors.New("select-window: " + err.Error())
-	}
-	// tmux reports a missing window; the number keys never have.
-	if nf := (*notFoundError)(nil); errors.As(err, &nf) {
-		return nil
 	}
 	if err != nil {
 		return err

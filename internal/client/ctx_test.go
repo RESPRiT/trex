@@ -9,6 +9,7 @@ import (
 
 	"github.com/RESPRiT/trex/internal/command"
 	"github.com/RESPRiT/trex/internal/keys"
+	"github.com/RESPRiT/trex/internal/rex"
 )
 
 // Test-only commands.
@@ -48,54 +49,19 @@ func init() {
 
 var spareResume func()
 
-func TestFindWindow(t *testing.T) {
-	v := testView()
-	tests := []struct {
-		target, want, err string
-		notFound          bool
-	}{
-		{"0", "w0", "", false},
-		{"1", "w1", "", false},
-		{":1", "w1", "", false},
-		{"01", "w1", "", false},
-		{"2", "", "can't find window: 2", true},
-		{":99999999999999999999", "", "can't find window: :99999999999999999999", true},
-		{"", "", "can't find window: ", false},
-		{":", "", "can't find window: :", false},
-		{"-1", "", "can't find window: -1", false},
-		{"+1", "", "can't find window: +1", false},
-		{"x", "", "can't find window: x", false},
-		{"1.0", "", "can't find window: 1.0", false},
-		{"::1", "", "can't find window: ::1", false},
-	}
-	for _, tt := range tests {
-		w, err := findWindow(v, tt.target)
-		var nf *notFoundError
-		switch {
-		case tt.err != "":
-			if err == nil || err.Error() != tt.err || errors.As(err, &nf) != tt.notFound {
-				t.Errorf("findWindow(%q) = %v, %v; want %q (not found: %v)", tt.target, w, err, tt.err, tt.notFound)
-			}
-		case err != nil || w.WindowID != tt.want:
-			t.Errorf("findWindow(%q) = %v, %v; want %s", tt.target, w, err, tt.want)
-		}
-	}
-	if _, err := findPane(v, "b0"); err == nil || err.Error() != "can't find pane: b0" {
-		t.Errorf("findPane = %v", err)
-	}
-}
-
 func TestCtxTargets(t *testing.T) {
 	c, _ := testClient(t, "ctrl+b")
 	x := c.newCtx(SrcPrompt)
-	spec := &command.Spec{Name: "t", Flags: "t:"}
+	spec := &command.Spec{Name: "t", Flags: "t:s:"}
 	none, _ := spec.Parse(nil)
 	one, _ := spec.Parse([]string{"-t", "1"})
+	src, _ := spec.Parse([]string{"-s", ":1", "-t", "0"})
 
 	if b, err := x.Pane(none); err != nil || b != "b0" {
 		t.Errorf("Pane() = %q, %v", b, err)
 	}
-	if b, err := x.Pane(one); err == nil || b != "" {
+	// Bare 1 is pane 1 of the current window, w0: b0 | b2.
+	if b, err := x.Pane(one); err != nil || b != "b2" {
 		t.Errorf("Pane(-t 1) = %q, %v", b, err)
 	}
 	if w, err := x.Window(none); err != nil || w.WindowID != "w0" {
@@ -104,6 +70,19 @@ func TestCtxTargets(t *testing.T) {
 	if w, err := x.Window(one); err != nil || w.WindowID != "w1" {
 		t.Errorf("Window(-t 1) = %v, %v", w, err)
 	}
+	// Another flag, and its absence.
+	if b, err := x.PaneArg(src, 's'); err != nil || b != "b1" {
+		t.Errorf("PaneArg(-s :1) = %q, %v", b, err)
+	}
+	if w, err := x.WindowArg(src, 's'); err != nil || w.WindowID != "w1" {
+		t.Errorf("WindowArg(-s :1) = %v, %v", w, err)
+	}
+	if b, err := x.PaneArg(one, 's'); err != nil || b != "b0" {
+		t.Errorf("PaneArg(no -s) = %q, %v", b, err)
+	}
+	if w, err := x.WindowArg(one, 's'); err != nil || w.WindowID != "w0" {
+		t.Errorf("WindowArg(no -s) = %v, %v", w, err)
+	}
 	c.view.ActiveWindowID = ""
 	if b, err := x.Pane(nil); err != nil || b != "" {
 		t.Errorf("Pane() with no window = %q, %v", b, err)
@@ -111,6 +90,76 @@ func TestCtxTargets(t *testing.T) {
 	if w, err := x.Window(nil); err != nil || w != nil {
 		t.Errorf("Window() with no window = %v, %v", w, err)
 	}
+	if b, err := x.Pane(one); err != nil || b != "b1" {
+		t.Errorf("Pane(-t 1) with no window = %q, %v", b, err)
+	}
+}
+
+// With a pane (withPane), the Ctx's window is the pane's, not the active
+// one, and relative targets count from it; once the pane has left the
+// view, Window and relative targets fail, absolute ones still work.
+func TestCtxPaneTargets(t *testing.T) {
+	c, _ := testClient(t, "ctrl+b")
+	x := c.newCtx(SrcPrompt, withPane("b2")) // in w0, which is active; b0 is focused
+	spec := &command.Spec{Name: "t", Flags: "t:"}
+	arg := func(target string) *command.Args {
+		a, err := spec.Parse([]string{"-t", target})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	check := func(what string, target string, wantWin, wantPane string) {
+		t.Helper()
+		a := arg(target)
+		if target == "-" {
+			a = nil
+		}
+		w, err := x.Window(a)
+		if got := winOrErr(w, err); got != wantWin {
+			t.Errorf("%s: Window(%q) = %q, want %q", what, target, got, wantWin)
+		}
+		b, err := x.Pane(a)
+		got := b
+		if err != nil {
+			got = err.Error()
+		}
+		if got != wantPane {
+			t.Errorf("%s: Pane(%q) = %q, want %q", what, target, got, wantPane)
+		}
+	}
+	check("pane in the active window", "-", "w0", "b2")
+	check("pane in the active window", "", "w0", "b2")
+	check("pane in the active window", ".+", "can't find window: .+", "b0")
+
+	c.view.ActiveWindowID = "w1" // another client switched windows
+	check("after a switch", "-", "w0", "b2")
+	check("after a switch", "+", "w1", "b0")
+	check("after a switch", ":", "w0", "b2")
+	check("after a switch", "1", "w1", "b2")
+
+	c.view.Windows[0].Layers[0].Layout = &rex.Node{BlockID: "b0"}
+	c.view.Windows[0].Layers[0].Blocks = c.view.Windows[0].Layers[0].Blocks[:1]
+	check("pane gone", "-", "the pane this was for has closed", "the pane this was for has closed")
+	check("pane gone", "+", "the pane this was for has closed", "the pane this was for has closed")
+	check("pane gone", "", "the pane this was for has closed", "the pane this was for has closed")
+	check("pane gone", ":", "the pane this was for has closed", "the pane this was for has closed")
+	check("pane gone", ":.+", "can't find window: .+", "the pane this was for has closed")
+	check("pane gone", ".", "can't find window: .", "the pane this was for has closed")
+	check("pane gone", "-1", "the pane this was for has closed", "the pane this was for has closed")
+	check("pane gone", "logs", "can't find window: logs", "can't find pane: logs")
+	check("pane gone", "zsh", "w1", "b1")
+	check("pane gone", ":1.0", "can't find window: 1.0", "b1")
+	check("pane gone", "1", "w1", "the pane this was for has closed") // pane 1 of the closed pane's window, not window 1
+	check("pane gone", "0", "w0", "the pane this was for has closed")
+	check("pane gone", "12", "can't find window: 12", "the pane this was for has closed")
+	check("pane gone", ":1", "w1", "b1")
+	check("pane gone", "1.0", "can't find window: 1.0", "b1")
+	check("pane gone", "^", "w0", "b0")
+	check("pane gone", "!", "can't find window: !", "the pane this was for has closed")
+	check("pane gone", "{last}", "can't find window: !", "the pane this was for has closed")
+	check("pane gone", "{next}", "the pane this was for has closed", "the pane this was for has closed")
+	check("pane gone", "0.0", "can't find window: 0.0", "b0")
 }
 
 func TestBindingCtx(t *testing.T) {

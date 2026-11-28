@@ -372,7 +372,7 @@ func TestCommandPromptTarget(t *testing.T) {
 	w.Layers[0].Blocks = w.Layers[0].Blocks[1:] // b0 leaves
 	w.FocusedBlockID = "b2"
 	press(c, "Enter")
-	if len(promptPanes) != 1 || c.message != "can't find pane: b0" {
+	if len(promptPanes) != 1 || c.message != "the pane this was for has closed" {
 		t.Errorf("ran against %q, message %q", promptPanes, c.message)
 	}
 }

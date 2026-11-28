@@ -127,6 +127,54 @@ prefix, "reconnecting…") are kept and the window list is cut. Control
 characters in names and messages are shown as `^X`, and invalid bytes as
 `�`.
 
+Commands take tmux's `-t` targets (`select-window`, `select-pane`,
+`kill-pane`, `split-window`, `resize-pane`, `copy-mode`, `send-keys -X`,
+`if-shell -F`), in the forms Rex's windows and panes can express. A window
+target is `[session:]window`, split at the first `:`; a pane target is
+`[session:]window.pane`, `.pane`, or a bare word, split at the last `.`
+after the `:` (tmux splits at the first). `session` can be empty, or the
+attached session's label or ID; the session's name alone isn't a window
+target (`-t work` looks for a window called work: use `-t work:`).
+
+| Form | Means | Examples |
+| --- | --- | --- |
+| empty | the current window or pane | `-t :`, `-t .` |
+| digits | a window's index, as the status line shows it (or failing that its exact name); a pane's, in layout order then floating layers back to front | `-t 2`, `-t :1.0`, `-t .1` |
+| name | the window whose shown name is that, or begins with it if only one does | `-t logs`, `-t work:lo` |
+| `=name` | that name exactly | `-t =logs` |
+| `^` / `$` | the first / last window | `-t ^`, `-t :$` |
+| `+` / `-`, `+N` / `-N` | the next / previous window or pane, or N on, wrapping | `-t +`, `-t .-2` |
+
+The long forms `{start}`, `{end}`, `{next}` and `{previous}` work too. As
+in tmux, a lone `$` is a session ID (`can't find session: $`): the last
+window is `:$`. A bare word is a pane of the current window if it can be
+(`-t 1` is pane 1), else a window (its focused pane), except `{start}`,
+`{end}`, other `{…}` words and `=name`, which never fall back to a window
+(`{next}`, `{previous}` and `{last}` do, as `+`, `-` and `!`). Windows are numbered 0, 1, 2… by position, with no gaps,
+as in tmux with `base-index 0` and `renumber-windows on`: closing a window
+renumbers the ones after it, so a number can name a different window
+than it would in tmux. Unlike tmux, digits never match the beginning of
+a window's name, so a mistyped index can't pick another window: `-t 12`
+with windows `a`, `b` and `123` is not found (tmux picks `123`), though a
+window named `5` is still `-t 5` when there is no window 5. Offsets larger than the number of windows or
+panes wrap around; numbers too large to read are not found (tmux takes
+them as 0). A command from a prompt counts from the window and pane the
+prompt was opened in, even if another client has switched windows since,
+and fails if that pane has closed. Errors are tmux's: `prefix 9` with no
+window 9 says `can't find window: 9`. Not yet: `!` and `{last}` (the
+last window or pane, which nothing tracks yet: they say not found). Not
+supported: `@`, `%` and `$` IDs, patterns such as `ed*`, `{marked}` and
+`~`, `{left-of}` and the other position words, other sessions, and
+window names with a `:`; a name with a `.` works only before a pane
+(`-t a.b.0` is pane 0 of window `a.b`, but a bare or `:a.b` pane target
+isn't that window). Unlike tmux, a target in another window often
+switches to it, as Rex focuses the pane there: `select-pane -t`,
+`split-window -t`, and `resize-pane -Z -t` on a pane that isn't its
+window's focused one (zooming a window's focused pane leaves you where
+you are). `resize-pane -Z -t` on a pane of a zoomed window that isn't
+the focused one unzooms the window and focuses that pane, where tmux
+unzooms and keeps the active pane.
+
 A paste (the terminal's bracketed paste) goes to the focused pane as
 pasted text, never as keys, so a newline or the prefix key in it is just
 text, and a pending prefix stays pending through it. A paste shows nothing

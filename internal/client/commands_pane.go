@@ -2,17 +2,19 @@ package client
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/RESPRiT/trex/internal/command"
+	"github.com/RESPRiT/trex/internal/rex"
 )
 
 func init() {
-	commands.Register(command.Spec{Name: "split-window", Alias: "splitw", Flags: "hv", Usage: "[-hv]", ViewChanging: true}, cmdSplitWindow)
+	commands.Register(command.Spec{Name: "split-window", Alias: "splitw", Flags: "hvt:", Usage: "[-hv] [-t target-pane]", ViewChanging: true}, cmdSplitWindow)
 	commands.Register(command.Spec{Name: "select-pane", Alias: "selectp", Flags: "DLRUt:", Usage: "[-DLRU] [-t target-pane]", ViewChanging: true}, cmdSelectPane)
-	commands.Register(command.Spec{Name: "resize-pane", Alias: "resizep", Flags: "Z", Usage: "[-Z]", ViewChanging: true}, cmdResizePane)
-	commands.Register(command.Spec{Name: "kill-pane", Alias: "killp", ViewChanging: true}, cmdKillPane)
+	commands.Register(command.Spec{Name: "resize-pane", Alias: "resizep", Flags: "Zt:", Usage: "[-Z] [-t target-pane]", ViewChanging: true}, cmdResizePane)
+	commands.Register(command.Spec{Name: "kill-pane", Alias: "killp", Flags: "t:", Usage: "[-t target-pane]", ViewChanging: true}, cmdKillPane)
 	commands.Register(command.Spec{Name: "send-keys", Alias: "send", Flags: "MXN:t:", MaxArgs: -1,
 		Usage: "-M | -X [-N repeat-count] [-t target-pane] command [argument ...]"}, cmdSendKeys)
 
@@ -34,8 +36,8 @@ func init() {
 	bindDefault("root", "MouseDown1Border", "select-pane -t =", "Select the pane beside the border clicked")
 }
 
-// cmdSplitWindow splits the focused pane. As in tmux, -h puts the new pane
-// to the right (Rex's "horizontal") and the default is below.
+// cmdSplitWindow splits the focused pane, or -t's. As in tmux, -h puts
+// the new pane to the right (Rex's "horizontal") and the default is below.
 func cmdSplitWindow(x *Ctx, a *command.Args) error {
 	block, err := x.Pane(a)
 	if err != nil || block == "" {
@@ -57,7 +59,8 @@ var paneDirections = []struct {
 }{{'U', "up"}, {'D', "down"}, {'L', "left"}, {'R', "right"}}
 
 // cmdSelectPane moves focus in a direction, or to the next pane with
-// -t :.+, a relative move Rex does itself, or else focuses a pane: -t's,
+// -t :.+ (when the Ctx has no pane), a relative move Rex does itself, or
+// else focuses a pane: -t's,
 // or without flags the Ctx's (a mouse binding's pane), if it isn't
 // focused already.
 func cmdSelectPane(x *Ctx, a *command.Args) error {
@@ -78,7 +81,9 @@ func cmdSelectPane(x *Ctx, a *command.Args) error {
 		return errors.New("select-pane: only one of -U, -D, -L, -R, or -t")
 	case dir != "":
 		x.goView("session.focus_direction", map[string]any{"session_id": x.c.session, "direction": dir, "wrap": true})
-	case t == ":.+":
+	case t == ":.+" && x.pane == "":
+		// From the active window's focused pane, as the resolver would
+		// count; a Ctx pane (a prompt's, a mouse binding's) is resolved.
 		x.goView("session.focus_next_pane", map[string]any{"session_id": x.c.session, "wrap": true})
 	default:
 		block, err := x.Pane(a)
@@ -156,17 +161,34 @@ func (c *Client) focusShown() {
 	}
 }
 
-// cmdResizePane only zooms so far; without -Z it does nothing.
+// cmdResizePane only zooms so far; without -Z it does nothing. It
+// toggles the zoom of the block's layer, the layout's or the floating
+// layers', in the block's window. For the window's focused block it names
+// the window, which leaves the focus and the active window alone, and
+// lets the server toggle, so presses quicker than the view still toggle
+// each time. Any other block the server focuses first, switching to its
+// window; that focus can end a zoom, so the zoom wanted is sent as the
+// view shows it: off if the block's layer is zoomed, as tmux unzooms a
+// zoomed window whichever pane -t names.
 func cmdResizePane(x *Ctx, a *command.Args) error {
 	if !a.Has('Z') {
 		return nil
 	}
 	block, err := x.Pane(a)
-	win := x.c.windowOf(block) // the zoom of the window the block is in
+	win := x.c.windowOf(block)
 	if err != nil || block == "" || win == nil {
 		return err
 	}
-	x.goView("session.zoom_block", map[string]any{"session_id": x.c.session, "block_id": block, "zoom": win.TiledZoomedBlockID == ""})
+	if block == win.FocusedBlockID {
+		x.goView("session.zoom_block", map[string]any{"session_id": x.c.session, "window_id": win.WindowID})
+		return nil
+	}
+	zoomed := win.TiledZoomedBlockID != ""
+	if t := win.Tiled(); t == nil || !slices.ContainsFunc(t.Blocks, func(b rex.Block) bool { return b.BlockID == block }) {
+		// A floating layer's zoom: the focused block, zoomed, not the layout's.
+		zoomed = win.ZoomedBlockID != "" && win.ZoomedBlockID != win.TiledZoomedBlockID
+	}
+	x.goView("session.zoom_block", map[string]any{"session_id": x.c.session, "block_id": block, "zoom": !zoomed})
 	return nil
 }
 

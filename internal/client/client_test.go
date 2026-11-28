@@ -154,14 +154,14 @@ func TestPrefixCommands(t *testing.T) {
 		{"down", "w0", []call{{"session.focus_direction", `{"direction":"down","session_id":"sess","wrap":true}`}}},
 		{"left", "w0", []call{{"session.focus_direction", `{"direction":"left","session_id":"sess","wrap":true}`}}},
 		{"right", "", []call{{"session.focus_direction", `{"direction":"right","session_id":"sess","wrap":true}`}}},
-		{"z", "w0", []call{{"session.zoom_block", `{"block_id":"b0","session_id":"sess","zoom":true}`}}},
-		{"z", "w1", []call{{"session.zoom_block", `{"block_id":"b1","session_id":"sess","zoom":false}`}}},
+		{"z", "w0", []call{{"session.zoom_block", `{"session_id":"sess","window_id":"w0"}`}}},
+		{"z", "w1", []call{{"session.zoom_block", `{"session_id":"sess","window_id":"w1"}`}}},
 		{"z", "", nil},
 		{"x", "w1", []call{{"block.close", `{"block_id":"b1","session_id":"sess","undoable":true}`}}},
 		{"x", "", nil},
 		{"0", "w1", []call{{"session.focus_window", `{"session_id":"sess","window_id":"w0"}`}}},
 		{"1", "w0", []call{{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`}}},
-		{"2", "w0", nil},
+		{"2", "w0", nil}, // shows "can't find window: 2" (messages below)
 		{"9", "w0", nil},
 		{"r", "w0", nil},
 	}
@@ -175,7 +175,8 @@ func TestPrefixCommands(t *testing.T) {
 		c.dirty = false
 		press(c, tt.key)
 		checkCalls(t, "prefix "+tt.key+" in "+tt.active, rec.calls, tt.want...)
-		if c.table != "root" || !c.dirty || c.message != "" || c.quit != nil {
+		msg := map[string]string{"2": "can't find window: 2", "9": "can't find window: 9"}[tt.key]
+		if c.table != "root" || !c.dirty || c.message != msg || c.quit != nil {
 			t.Errorf("prefix %s: table %q, dirty %v, message %q, quit %v", tt.key, c.table, c.dirty, c.message, c.quit)
 		}
 	}
@@ -323,10 +324,10 @@ func TestCommandArgs(t *testing.T) {
 		{"select-window -t :1", []call{{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`}}, ""},
 		{"selectw -t1", []call{{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`}}, ""},
 		{"select-window", nil, ""},
-		{"select-window -t 5", nil, ""},
+		{"select-window -t 5", nil, "can't find window: 5"},
 		{"select-window -t x", nil, "can't find window: x"},
-		{"select-window -t -1", nil, "can't find window: -1"},
-		{"select-window -t +1", nil, "can't find window: +1"},
+		{"select-window -t -1", []call{{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`}}, ""},
+		{"select-window -t +1", []call{{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`}}, ""},
 		{"split-window", []call{{"session.new_split", `{"anchor_id":"b0","direction":"vertical","focus":true,"layout":` + shellJSON + `,"session_id":"sess","side":"after"}`}}, ""},
 		{"splitw -hv", []call{{"session.new_split", `{"anchor_id":"b0","direction":"horizontal","focus":true,"layout":` + shellJSON + `,"session_id":"sess","side":"after"}`}}, ""},
 		{"select-pane", nil, ""},
@@ -345,7 +346,7 @@ func TestCommandArgs(t *testing.T) {
 			t.Errorf("%s: error %v, want %q", tt.cmd, err, tt.err)
 		}
 	}
-	for _, cmd := range []string{"split-window -t 1", "resize-pane -U", "kill-pane -a", "new-window x", "detach-client -a", "select-window 1"} {
+	for _, cmd := range []string{"split-window -l 1", "resize-pane -U", "kill-pane -a", "new-window x", "detach-client -a", "select-window 1"} {
 		if _, err := commands.Parse(cmd); err == nil {
 			t.Errorf("Parse(%q) accepted an unsupported flag or argument", cmd)
 		}
@@ -388,7 +389,7 @@ func TestDefaultBindings(t *testing.T) {
 		"[": "copy-mode", "PPage": "copy-mode -u",
 	}
 	for i := range 10 {
-		want[strconv.Itoa(i)] = "select-window -t " + strconv.Itoa(i)
+		want[strconv.Itoa(i)] = "select-window -t :=" + strconv.Itoa(i)
 	}
 	bs := tables.Find("prefix").List()
 	if len(bs) != len(want) {

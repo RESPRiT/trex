@@ -1,6 +1,8 @@
 package client
 
 import (
+	"errors"
+
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/RESPRiT/trex/internal/command"
@@ -75,37 +77,84 @@ type ctxOption func(*Ctx)
 // withPane makes block the pane the Ctx's commands act on when they have
 // no -t, instead of the focused one, as tmux runs command-prompt's
 // template against the pane the prompt was opened on. Once block has
-// left the view, Pane fails with "can't find pane".
+// left the view, Pane and Window fail (errCtxPaneClosed).
 func withPane(block string) ctxOption { return func(x *Ctx) { x.pane = block } }
 
-// Pane returns the block -t names, or without -t the Ctx's pane
-// (withPane), or the focused block ("" if none).
-func (x *Ctx) Pane(a *command.Args) (string, error) {
-	if t, ok := a.Get('t'); ok {
+// errCtxPaneClosed is the error once the Ctx's pane (withPane) has left
+// the view: the command fails rather than act on another pane.
+var errCtxPaneClosed = errors.New("the pane this was for has closed")
+
+// Pane returns the block -t names (see Targets in target.go), or without
+// -t the Ctx's pane (withPane), or the focused block ("" if none).
+func (x *Ctx) Pane(a *command.Args) (string, error) { return x.PaneArg(a, 't') }
+
+// PaneArg is Pane for another flag (-s for a source pane, say): the block
+// the flag's target names, or without the flag the Ctx's pane or the
+// focused block ("" if none). Pane(a) is PaneArg(a, 't').
+func (x *Ctx) PaneArg(a *command.Args, flag byte) (string, error) {
+	if t, ok := a.Get(flag); ok {
 		if isMouseTarget(t) {
 			return x.mousePane()
 		}
-		return findPane(x.c.view, t)
+		_, b, err := findPane(x.targetEnv(), t)
+		return b, err
 	}
 	if x.pane != "" {
 		if x.c.windowOf(x.pane) == nil {
-			return "", &notFoundError{"pane", x.pane}
+			return "", errCtxPaneClosed
 		}
 		return x.pane, nil
 	}
 	return x.c.focused(), nil
 }
 
-// Window returns the window -t names, or the active window (nil if none)
-// when there is no -t.
-func (x *Ctx) Window(a *command.Args) (*rex.Window, error) {
-	if t, ok := a.Get('t'); ok {
+// Window returns the window -t names (see Targets in target.go), or
+// without -t the window of the Ctx's pane (withPane), failing once that
+// pane has left the view, or else the active window (nil if none).
+func (x *Ctx) Window(a *command.Args) (*rex.Window, error) { return x.WindowArg(a, 't') }
+
+// WindowArg is Window for another flag: the window the flag's target
+// names, or without it the Ctx's window. Window(a) is WindowArg(a, 't').
+func (x *Ctx) WindowArg(a *command.Args, flag byte) (*rex.Window, error) {
+	if t, ok := a.Get(flag); ok {
 		if isMouseTarget(t) {
 			return x.mouseWindow()
 		}
-		return findWindow(x.c.view, t)
+		return findWindow(x.targetEnv(), t)
+	}
+	if x.pane != "" {
+		w := x.c.windowOf(x.pane)
+		if w == nil {
+			return nil, errCtxPaneClosed
+		}
+		return w, nil
 	}
 	return x.c.activeWindow(), nil
+}
+
+// targetEnv is what the Ctx's targets resolve against: the current window
+// is the Ctx's pane's, or the active window, and the current pane the
+// Ctx's pane, or that window's focused one. A Ctx pane that has left the
+// view leaves neither, and relative targets fail (errCtxPaneClosed).
+// Nothing tracks the last window or pane yet.
+func (x *Ctx) targetEnv() *targetEnv {
+	e := &targetEnv{
+		view:       x.c.view,
+		session:    x.c.session,
+		label:      x.c.windowLabel,
+		lastWindow: func() *rex.Window { return nil },
+		lastPane:   func(*rex.Window) string { return "" },
+	}
+	if x.pane != "" {
+		if e.cur = x.c.windowOf(x.pane); e.cur != nil {
+			e.pane = x.pane
+		} else {
+			e.curGone = true
+		}
+	} else if e.cur = x.c.activeWindow(); e.cur != nil {
+		e.pane = e.cur.FocusedBlockID
+	}
+	return e
 }
 
 // Suspend makes the rest of the running list wait, for a command that
