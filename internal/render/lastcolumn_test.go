@@ -6,23 +6,36 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"go.mitchellh.com/libghostty"
 )
 
 // lastColumnKinds are cells of more than one code point, as a pane with
 // grapheme clustering on stores them: one cell each, the flag's two
-// regional indicators included. The last is one the filter changes (its
-// override goes), so it is written by the changed-cell rule.
-var lastColumnKinds = []struct{ name, text string }{
-	{"family", "\U0001F468‍\U0001F469‍\U0001F467‍\U0001F466"},
-	{"flag", "\U0001F1EF\U0001F1F5"},
-	{"skin tone", "\U0001F44D\U0001F3FD"},
-	{"e acute", "é"},
-	{"64 marks", "e" + strings.Repeat("́", 64)},
-	{"keycap", "1️⃣"},
-	{"VS16", "❤️"},
-	{"conjunct", "क्ष"},
-	{"jamo", "각"},
-	{"filtered family", "\U0001F468‍\U0001F469‍\U0001F467‍\U0001F466‮"},
+// regional indicators included. The four "filtered" ones are ones the
+// filter changes (their override goes), so they are written by the
+// changed-cell rule: a keycap and a heart with VS16 are wide with a
+// narrow base. A kind with left has that cell before it: "a" and a
+// joiner, which the pane doesn't join to a heart or a smiley with VS16
+// (a joiner after a letter joins nothing), but extendsLeft, broader on
+// purpose, says may join, so the heart is written by the joining rule.
+var lastColumnKinds = []struct{ name, text, left string }{
+	{"family", "\U0001F468‍\U0001F469‍\U0001F467‍\U0001F466", ""},
+	{"flag", "\U0001F1EF\U0001F1F5", ""},
+	{"skin tone", "\U0001F44D\U0001F3FD", ""},
+	{"e acute", "é", ""},
+	{"64 marks", "e" + strings.Repeat("́", 64), ""},
+	{"keycap", "1️⃣", ""},
+	{"VS16", "❤️", ""},
+	{"conjunct", "क्ष", ""},
+	{"jamo", "각", ""},
+	{"filtered family", "\U0001F468‍\U0001F469‍\U0001F467‍\U0001F466‮", ""},
+	{"filtered keycap", "1️⃣‮", ""},
+	{"filtered VS16", "❤️‮", ""},
+	{"filtered e acute", "é‮", ""},
+	{"VS16 after a ZWJ", "❤️", "a‍"},
+	{"filtered VS16 after a ZWJ", "❤️‮", "a‍"},
+	{"smiley VS16 after a ZWJ", "☺️", "a‍"},
 }
 
 // clusterWidths returns a function giving the width libghostty with
@@ -47,12 +60,14 @@ func clusterWidths(t *testing.T, d *PaneDrawer) func(string) uint8 {
 
 // replay draws frames in turn with one renderer, feeds all it wrote to a
 // libghostty terminal with autowrap off, as Enter leaves it, and grapheme
-// clustering on or off, and returns its screen and what the last Draw
+// clustering on or off, in 24-bit colour, and returns its screen,
+// background-only cells included (see erasedBg), and what the last Draw
 // wrote.
 func replay(t *testing.T, d *PaneDrawer, on bool, frames ...*Frame) (*Frame, []byte) {
 	t.Helper()
 	var out bytes.Buffer
 	r := New(&out)
+	r.Truecolor = true
 	last := 0
 	for _, f := range frames {
 		last = out.Len()
@@ -67,7 +82,47 @@ func replay(t *testing.T, d *PaneDrawer, on bool, frames ...*Frame) (*Frame, []b
 	f := frames[len(frames)-1]
 	term := scanTerm(t, f.W, f.H, "\x1b[?7l"+mode+out.String())
 	defer term.Close()
-	return drawPane(t, d, term, f.W, f.H, "outer"), out.Bytes()[last:]
+	o := drawPane(t, d, term, f.W, f.H, "outer")
+	erasedBg(t, term, o)
+	return o, out.Bytes()[last:]
+}
+
+// erasedBg gives each cell of o, drawn from term, that holds only a
+// background (what CSI K leaves with a background set) that background:
+// a PaneDrawer reads such a cell as a default blank.
+func erasedBg(t *testing.T, term *libghostty.Terminal, o *Frame) {
+	t.Helper()
+	for i := range o.Cells {
+		if o.Cells[i].Width == 0 {
+			continue
+		}
+		ref, err := term.GridRef(libghostty.Point{Tag: libghostty.PointTagActive, X: uint16(i % o.W), Y: uint32(i / o.W)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := ref.Cell()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tag, err := raw.ContentTag()
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch tag {
+		case libghostty.CellContentBgColorPalette:
+			p, err := raw.ColorPalette()
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.Cells[i].Style.Bg = Color{Kind: ColorPalette, V: uint32(p)}
+		case libghostty.CellContentBgColorRGB:
+			c, err := raw.ColorRGB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.Cells[i].Style.Bg = Color{Kind: ColorRGB, V: uint32(c.R)<<16 | uint32(c.G)<<8 | uint32(c.B)}
+		}
+	}
 }
 
 // shownExactly fails unless cell j of o shows cell j of f exactly: its
@@ -180,11 +235,15 @@ func lastColumnCheck(t *testing.T, d *PaneDrawer, prev, f *Frame, y, from int) (
 // or neither (then nothing is written), or over a row of ASCII to the
 // last column (text there that a wide cluster starting next to it with
 // a narrow base, a keycap, would join); on the top and bottom row of
-// three, and the only row of one; 2, 3 and 11 columns.
+// three, and the only row of one; 2, 3 and 11 columns. The cluster has
+// a background (a palette or an RGB colour) and a link of its own, so a last cell left erased under
+// it shows the cluster's background, not its own (default, or its own
+// colour).
 func TestLastColumnCluster(t *testing.T) {
 	d := newDrawer(t)
 	width := clusterWidths(t, d)
 	link := &Link{id: "L", uri: "http://l"}
+	clusterLink := &Link{id: "C", uri: "http://c"}
 	lasts := []Cell{
 		{Text: ">", Width: 1},
 		blank,
@@ -193,9 +252,13 @@ func TestLastColumnCluster(t *testing.T) {
 		{Text: "a‮", Width: 1},
 	}
 	cases, applied := 0, 0
-	for _, k := range lastColumnKinds {
+	for ki, k := range lastColumnKinds {
 		cw := int(width(k.text))
-		cluster := Cell{Text: k.text, Width: uint8(cw), Style: Style{Fg: Color{Kind: ColorPalette, V: 4}}}
+		bg := Color{Kind: ColorPalette, V: 22}
+		if ki%2 == 1 {
+			bg = Color{Kind: ColorRGB, V: 0x0a141e}
+		}
+		cluster := Cell{Text: k.text, Width: uint8(cw), Style: Style{Fg: Color{Kind: ColorPalette, V: 4}, Bg: bg}, Link: clusterLink}
 		for _, w := range []int{2, 3, 11} {
 			// where the cluster ends: next to the last column, or in it
 			for _, end := range []int{w - 2, w - 1} {
@@ -213,6 +276,9 @@ func TestLastColumnCluster(t *testing.T) {
 							cells := make([]Cell, w)
 							for i := range x {
 								cells[i] = Cell{Text: string("[e] 0:abcdefgh"[i]), Width: 1}
+							}
+							if k.left != "" && x > 0 {
+								cells[x-1] = Cell{Text: k.left, Width: 1}
 							}
 							cells[x] = c
 							if x+int(c.Width) < w {
@@ -354,12 +420,16 @@ func TestLastColumnSweep(t *testing.T) {
 // What it costs: in a diff, CSI K before a cell of more than one code
 // point covering the second-to-last column, and the last cell, if that
 // is another, written after it; nothing in a full redraw, or for any
-// other cell.
+// other cell. And CSI K after the blanks of a wide cell the filter
+// changes, in the second-to-last column, if more than one code point is
+// left to write, in a diff or a full redraw; not after a narrow one's,
+// a wide one's left of it, or one with a single code point left; a
+// wide one joining the cell before it is erased too.
 func TestLastColumnBytes(t *testing.T) {
 	family := "\U0001F468‍\U0001F469‍\U0001F467‍\U0001F466"
 	for _, tc := range []struct {
 		name  string
-		cells []Cell // from column 4 of 7
+		cells []Cell // to the end of a row of 7 (from column 4 if 3)
 		full  bool
 		want  string // what the diff writes, or "" for no CSI K
 	}{
@@ -374,6 +444,22 @@ func TestLastColumnBytes(t *testing.T) {
 		{"one code point", []Cell{{Text: "x", Width: 1}, {Text: "é", Width: 1}, {Text: ">", Width: 1}}, false, ""},
 		{"a wide one of one code point", []Cell{{Text: "日", Width: 2}, {}, {Text: ">", Width: 1}}, false, ""},
 		{"a full redraw", []Cell{{Text: family, Width: 2}, {}, {Text: ">", Width: 1}}, true, ""},
+		{"a filtered keycap in the second-to-last column", []Cell{{Text: "x", Width: 1}, {Text: "1️⃣‮", Width: 2}, {}}, false,
+			"\x1b[1;6H\x1b[0m\x1b[K  \x1b[1;6H\x1b[K1️⃣"},
+		{"in a full redraw", []Cell{{Text: "x", Width: 1}, {Text: "1️⃣‮", Width: 2}, {}}, true,
+			linkClose + "\x1b[0m\x1b[H\x1b[2J\x1b[1;1Habcdx  \x1b[1;6H\x1b[K1️⃣"},
+		{"a filtered keycap ending next to the last cell", []Cell{{Text: "1️⃣‮", Width: 2}, {}, {Text: ">", Width: 1}}, false,
+			"\x1b[1;5H\x1b[0m\x1b[K  \x1b[1;5H1️⃣\x1b[1;7H>"},
+		{"a filtered narrow cluster ending next to it", []Cell{{Text: "x", Width: 1}, {Text: "é‮", Width: 1}, {Text: ">", Width: 1}}, false,
+			"\x1b[1;6H\x1b[0m\x1b[K \x1b[1;6Hé\x1b[1;7H>"},
+		{"a filtered keycap left of the last cell", []Cell{{Text: "1️⃣‮", Width: 2}, {}, {Text: ">", Width: 1}}, true,
+			linkClose + "\x1b[0m\x1b[H\x1b[2J\x1b[1;1Habcd  \x1b[1;5H1️⃣\x1b[1;7H>"},
+		{"a filtered wide cell of one code point there", []Cell{{Text: "x", Width: 1}, {Text: "日‮", Width: 2}, {}}, false,
+			"\x1b[1;6H\x1b[0m\x1b[K  \x1b[1;6H日"},
+		{"a wide cell there joining the one before", []Cell{{Text: "\U0001F468‍", Width: 2}, {}, {Text: "\U0001F469‍", Width: 2}, {}}, false,
+			"\x1b[1;4H\x1b[0m\U0001F468‍\x1b[1;6H\x1b[K  \x1b[1;6H\x1b[K\U0001F469‍"},
+		{"in a full redraw", []Cell{{Text: "\U0001F468‍", Width: 2}, {}, {Text: "\U0001F469‍", Width: 2}, {}}, true,
+			linkClose + "\x1b[0m\x1b[H\x1b[2J\x1b[1;1Habc\U0001F468‍\x1b[1;6H  \x1b[1;6H\x1b[K\U0001F469‍"},
 	} {
 		prev := NewFrame(7, 1)
 		prev.Text(0, 0, "abcdxx>", Style{})
@@ -381,7 +467,7 @@ func TestLastColumnBytes(t *testing.T) {
 		f.Text(0, 0, "abcd", Style{})
 		for i, c := range tc.cells {
 			if c.Width != 0 {
-				f.Set(4+i, 0, c)
+				f.Set(7-len(tc.cells)+i, 0, c)
 			}
 		}
 		var out bytes.Buffer

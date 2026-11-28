@@ -237,7 +237,7 @@ func (r *Renderer) writeText(c Cell, f *Frame, i int) {
 	}
 	if t != "" && mayExtend(t[0]) && x > 0 {
 		if left := f.leftOf(i, x); mayJoin(left, t) && extendsLeft(left, t) {
-			r.writeChanged(c, x, y, true)
+			r.writeChanged(c, x, y, f.W, true)
 			return
 		}
 	}
@@ -273,7 +273,8 @@ func (r *Renderer) writeText(c Cell, f *Frame, i int) {
 		// A cell in the last column itself needs nothing if it
 		// starts with its own base: the cursor stays on the base,
 		// and what follows joins that (one that joins leftward
-		// still joins whatever the last column held).
+		// still joins whatever the last column held). A cell the
+		// filter changes writes blanks first: see writeChanged.
 		b.WriteString(t)
 		if runes > 1 {
 			// The terminal may not give a cluster the width we
@@ -285,15 +286,37 @@ func (r *Renderer) writeText(c Cell, f *Frame, i int) {
 	}
 	// The filter changes t, or t is empty, or holds a code point the
 	// terminal may give no width.
-	r.writeChanged(c, x, y, false)
+	r.writeChanged(c, x, y, f.W, false)
 }
 
-// writeChanged writes c at (x, y), where the cursor is, by the rule for
-// a cell the filter changes; if joining, c joins the cell before it
-// (extendsLeft), and what it starts with is written even if joinsLeft
-// says it joins leftwards: that is the join a clustering terminal makes,
-// and one that doesn't draws it in the cell's own columns.
-func (r *Renderer) writeChanged(c Cell, x, y int, joining bool) {
+// writeChanged writes c at (x, y), where the cursor is, in a row w
+// columns wide, by the rule for a cell the filter changes; if joining, c
+// joins the cell before it (extendsLeft), and what it starts with is
+// written even if joinsLeft says it joins leftwards: that is the join a
+// clustering terminal makes, and one that doesn't draws it in the cell's
+// own columns.
+//
+// A wide cell in the second-to-last column puts its second blank in the
+// last column, after any CSI K before it (Draw), and in a full redraw
+// too; a narrow base written there would leave the cursor on that blank,
+// and Ghostty would join what follows the base to it (see writeText). So
+// if more than one code point is left to write, the row is emptied from
+// the cell's start before it is written (CSI K). The cell covers the
+// last column, so nothing else is lost. Any other cell's blanks stay in
+// columns before the last (where a narrow base ending in the
+// second-to-last column moves the cursor onto the last cell, which a
+// diff empties and a full redraw has cleared, and either writes after
+// it). A joining cell is erased too: extendsLeft is broader than real
+// clustering, so a cell may only look like it joins (a heart with VS16
+// after "a" and a joiner, which no terminal joins), and its base then
+// lands in the cell's first column like any other. The erase starts
+// after the cell on the left, so it can't hurt a real join; but then the
+// two columns are erased cells, keeping the background, without the
+// link. The erase carries only the background, so
+// a terminal that draws the base narrow (or has no BCE) shows the
+// column it leaves in that background alone, not as a blank in the
+// cell's full style and link, as Draw's CSI K already does in a diff.
+func (r *Renderer) writeChanged(c Cell, x, y, w int, joining bool) {
 	b := &r.buf
 	r.text, _ = appendCellText(r.text[:0], c.Text)
 	out := r.text
@@ -303,6 +326,9 @@ func (r *Renderer) writeChanged(c Cell, x, y int, joining bool) {
 	b.WriteString("  "[:min(max(c.Width, 1), 2)])
 	if len(out) > 0 {
 		r.writeCUP(x, y)
+		if c.Width == 2 && x == w-2 && len(out) > 1 && utf8.RuneCount(out) > 1 {
+			b.WriteString("\x1b[K")
+		}
 		b.Write(out)
 	}
 	r.curX = -1
