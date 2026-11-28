@@ -167,6 +167,12 @@ func (r *Renderer) Draw(f *Frame) error {
 			r.moveTo(x, y)
 			r.setStyle(c.Style)
 			r.setLink(c.Link)
+			if !full && nextToLast(c, x, f.W) {
+				// Empty the row from here, the last column
+				// with it (see writeText); dirtyRow has the
+				// last cell written after this one.
+				b.WriteString("\x1b[K")
+			}
 			r.writeText(c, f, i)
 		}
 	}
@@ -242,14 +248,32 @@ func (r *Renderer) writeText(c Cell, f *Frame, i int) {
 		}
 	}
 	if clean, runes, unsure := cleanCellText(t); clean && runes > 0 && !unsure {
-		// With autowrap off, Ghostty joins what follows a base
-		// written in the second-to-last column to the last-column
-		// cell, so a mark can show on the wrong cell. Turning
-		// autowrap on around such a cluster was tried and dropped: a
-		// terminal that splits the cluster (xterm, Alacritty) prints
-		// its second wide code point in the last column and wraps,
-		// which at the status row scrolls the whole screen. A
-		// misplaced mark is one cell; a wrap corrupts everything.
+		// With autowrap off, a base ending in the second-to-last
+		// column leaves the cursor on the last, and Ghostty joins
+		// what follows it (joiners, marks, a flag's second letter)
+		// to the cell under the cursor if that holds anything, a
+		// space included, instead of to the base: only an empty
+		// cell sends it back to the base. So in a diff, a cell of
+		// more than one code point covering that column (ending
+		// there, or a wide one starting there, such as a keycap or
+		// a heart with VS16, whose base is narrow) is written
+		// over a row emptied from it to the end (CSI K: an erased
+		// cell is empty, whatever its background), and the last
+		// cell is written after it (Draw, dirtyRow, nextToLast); a
+		// full redraw writes it over a cleared row anyway. Writing
+		// a space there first doesn't help, and neither does
+		// writing the base, moving back and writing the rest (it
+		// joins the cell before the cursor). Turning autowrap on
+		// around such a cluster was tried and dropped: a terminal
+		// that splits the cluster (xterm, Alacritty) prints its
+		// second wide code point in the last column and wraps,
+		// which at the status row scrolls the whole screen. Where
+		// the splitting terminal spills such a cluster onto the
+		// last column, the last cell, written after, repairs it.
+		// A cell in the last column itself needs nothing if it
+		// starts with its own base: the cursor stays on the base,
+		// and what follows joins that (one that joins leftward
+		// still joins whatever the last column held).
 		b.WriteString(t)
 		if runes > 1 {
 			// The terminal may not give a cluster the width we
@@ -294,7 +318,9 @@ func (r *Renderer) writeChanged(c Cell, x, y int, joining bool) {
 // (then it is written after it, by the changed-cell rule). Writing the
 // first kind spreads left through a run of cells each joined to the one
 // before, the second right, and neither goes past the run: a cell
-// joined to nothing stops it.
+// joined to nothing stops it. And the last cell is written if the cell
+// ending next to it is written and has more than one code point (see
+// writeText).
 func (r *Renderer) dirtyRow(f *Frame, y int) bool {
 	row, prev := f.Cells[y*f.W:(y+1)*f.W], r.prev.Cells[y*f.W:(y+1)*f.W]
 	any := false
@@ -330,7 +356,24 @@ func (r *Renderer) dirtyRow(f *Frame, y int) bool {
 			r.dirty[x] = joined(row[l].Text, c.Text) || joined(r.prev.leftOf(y*f.W+x, x), prev[x].Text)
 		}
 	}
+	if l := f.W - 2; l >= 0 {
+		// A cluster ending next to the last cell is written over
+		// an emptied last column (see Draw): the last cell too.
+		if row[l].Width == 0 && l > 0 {
+			l--
+		}
+		if r.dirty[l] && l+int(row[l].Width) == f.W-1 && nextToLast(row[l], l, f.W) {
+			r.dirty[f.W-1] = true
+		}
+	}
 	return true
+}
+
+// nextToLast reports whether c, at column x of a row w columns wide, is
+// a cell of more than one code point covering the row's second-to-last
+// column (see writeText).
+func nextToLast(c Cell, x, w int) bool {
+	return x <= w-2 && x+int(c.Width) >= w-1 && len(c.Text) > 1 && utf8.RuneCountInString(c.Text) > 1
 }
 
 // joined reports whether a clustering terminal may join a cell holding

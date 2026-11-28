@@ -12,10 +12,11 @@ import (
 )
 
 // emu is a small terminal for checking what a Renderer writes: it knows
-// the sequences the Renderer uses (CUP, SGR, ED 2, OSC 8 and the modes it
-// ignores) and fails on anything else. A cell written while a hyperlink
-// is open gets the link; so does each cell ED clears, as the worst a
-// terminal might do, so a link left open across a clear shows.
+// the sequences the Renderer uses (CUP, SGR, ED 2, EL, OSC 8 and the
+// modes it ignores) and fails on anything else. A cell written while a
+// hyperlink is open gets the link; so does each cell ED or EL clears, as
+// the worst a terminal might do, so a link left open across a clear
+// shows.
 type emu struct {
 	w, h  int
 	cells []emuCell
@@ -121,6 +122,17 @@ func (e *emu) csi(params string, final byte) error {
 			return fmt.Errorf("ED %q", params)
 		}
 		e.erase()
+	case 'K':
+		if params != "" {
+			return fmt.Errorf("EL %q", params)
+		}
+		row := e.cells[e.y*e.w : (e.y+1)*e.w]
+		if e.x > 0 && e.x < e.w && row[e.x].width == 0 {
+			row[e.x-1] = emuCell{text: " ", width: 1} // erasing a spacer erases its character
+		}
+		for x := e.x; x < e.w; x++ {
+			row[x] = emuCell{text: " ", width: 1, style: e.style, link: e.link}
+		}
 	case 'm':
 		return e.sgr(params)
 	case 'h', 'l', 'q':

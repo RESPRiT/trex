@@ -406,8 +406,8 @@ func hangul(r rune) int {
 // with clustering on does, and TestUnicodeVersion when Go's tables are
 // another version, with what to re-check. Staleness hurts one way: a
 // class too broad costs bytes, one too narrow lets a row shift again on
-// a clustering terminal. After changing these or upgrading Go, run
-// TREX_SCAN_ALL=1 go test ./internal/render -run TestOuterScan. (mayExtend,
+// a clustering terminal. After changing these or upgrading Go, run the
+// checks TestUnicodeVersion names, with TREX_SCAN_ALL=1. (mayExtend,
 // mayJoin and endsInL test UTF-8 bytes for these and the tables'
 // classes; TestMayExtend and TestHandWrittenClasses check them against
 // the classes for every code point.)

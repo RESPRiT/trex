@@ -326,7 +326,7 @@ func drawnText(b []byte) (string, error) {
 			switch {
 			case j+1 < len(b) && b[j] == ' ' && b[j+1] == 'q':
 				i = j + 2
-			case j < len(b) && strings.IndexByte("HJmhl", b[j]) >= 0:
+			case j < len(b) && strings.IndexByte("HJKmhl", b[j]) >= 0:
 				i = j + 1
 			default:
 				return "", fmt.Errorf("unknown CSI at %d in %q", i, b)
@@ -659,9 +659,6 @@ func outerMatches(f, o *Frame) error {
 				joined(f.Cells[n].Text, f.Cells[n+int(f.Cells[n].Width)].Text)
 			ok = got == want+next || (utf8.RuneCountInString(next) > 1 || more) && strings.HasPrefix(got, want+string(first))
 		}
-		if !ok && x == w-1 && utf8.RuneCountInString(f.leftOf(j, x)) > 1 {
-			ok = strings.HasPrefix(got, want) // Ghostty's join to the last column (see writeText)
-		}
 		if !ok {
 			var row strings.Builder
 			for x := 0; x < w; x++ {
@@ -850,9 +847,14 @@ func gridText(f *Frame) string {
 // with two cells changed, at every pair of positions. What
 // the terminal shows after the first frame and then the second as a diff
 // is what it shows after the second drawn in full; and there, every cell
-// that no join touches shows its text in its own columns.
+// that no join touches shows its text in its own columns. With -short,
+// every seventh case.
 func TestOuterOneEdit(t *testing.T) {
 	d := newDrawer(t)
+	every := 1
+	if testing.Short() {
+		every = 7
+	}
 	kinds := []struct {
 		name      string
 		unit, alt []string
@@ -882,7 +884,7 @@ func TestOuterOneEdit(t *testing.T) {
 		defer term.Close()
 		return drawPane(t, d, term, w, 1, "p")
 	}
-	cases, failed := 0, 0
+	cases, failed, seen := 0, 0, 0
 	for _, k := range kinds {
 		for n := 1; n <= 6; n++ {
 			for _, lead := range []string{"a", "|"} {
@@ -928,6 +930,9 @@ func TestOuterOneEdit(t *testing.T) {
 					for _, ed := range eds {
 						e := ed.Cells[x]
 						for _, seq := range [][2]*Frame{{base, ed}, {ed, base}} {
+							if seen++; seen%every != 0 {
+								continue
+							}
 							cases++
 							full, _ := outerAfter(t, d, seq[1])
 							diff, out := outerAfter(t, d, seq[0], seq[1])
@@ -953,10 +958,10 @@ func TestOuterOneEdit(t *testing.T) {
 	if failed > 0 {
 		t.Errorf("%d of %d cases failed", failed, cases)
 	}
-	if cases < 5000 {
+	if cases < 5000/every {
 		t.Errorf("only %d cases", cases)
 	}
-	t.Logf("%d cases", cases)
+	t.Logf("%d cases of %d", cases, seen)
 }
 
 // afterBlank returns the columns of f's runs of cells joined to a blank
@@ -1032,9 +1037,11 @@ func unjoinedInPlace(f, o *Frame) string {
 // styles, links, emptied cells, size changes, Invalidate), and for each
 // row a diff draws, the cells dirtyRow marks are the cells written by
 // the rule before the two-pass diff: a cell is written if it changed,
-// or if it is wide and its spacer half was something else. (What a
-// written cell writes is writeText's, the same as before for a cell that
-// joins nothing; TestDrawGolden holds the bytes of clean screens.)
+// or if it is wide and its spacer half was something else; with one
+// addition since, the last cell, if the cell ending in the column before
+// it is written and has more than one code point (see writeText). (What
+// a written cell writes is writeText's, the same as before for a cell
+// that joins nothing; TestDrawGolden holds the bytes of clean screens.)
 func TestDiffWritesAsBefore(t *testing.T) {
 	rng := rand.New(rand.NewPCG(9, 10))
 	narrow := []string{"a", "b", "|", " ", "e\u0301", "o\u0323\u0302", "a\u202e", "\u00ad", "\u202e", "x\u200b", ""}
@@ -1100,10 +1107,24 @@ func TestDiffWritesAsBefore(t *testing.T) {
 					rows++
 					any := r.dirtyRow(f, y)
 					anyWant := false
+					wants := make([]bool, f.W)
 					for x := range f.W {
 						i := y*f.W + x
 						c := f.Cells[i]
-						want := c.Width != 0 && (c != p.Cells[i] || c.Width == 2 && x+1 < f.W && p.Cells[i+1].Width != 0)
+						wants[x] = c.Width != 0 && (c != p.Cells[i] || c.Width == 2 && x+1 < f.W && p.Cells[i+1].Width != 0)
+					}
+					// and the last cell after a cell of more than one
+					// code point that ends next to it and is written
+					for x := range f.W - 1 {
+						c := f.Cells[y*f.W+x]
+						if wants[x] && x+int(c.Width) == f.W-1 && utf8.RuneCountInString(c.Text) > 1 {
+							wants[f.W-1] = true
+						}
+					}
+					for x := range f.W {
+						i := y*f.W + x
+						c := f.Cells[i]
+						want := wants[x]
 						anyWant = anyWant || want
 						if c.Width != 0 && any && r.dirty[x] != want {
 							t.Fatalf("sequence %d, step %d, row %d, cell %d: dirtyRow %v, want %v\nfrom %s\nto   %s", seq, step, y, x, r.dirty[x], want, gridText(p), gridText(f))

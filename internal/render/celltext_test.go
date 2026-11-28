@@ -454,12 +454,17 @@ func TestJoinsLeftHangul(t *testing.T) {
 // version: after a Go upgrade moves them on, this fails with what to do.
 func TestUnicodeVersion(t *testing.T) {
 	if unicode.Version != "17.0.0" {
-		t.Errorf(`Go's Unicode tables are %s; the hand-written classes in celltext.go are from 17.0.0. Re-check:
-  - UAX #29's SpacingMark additions and exceptions (spacingMarkAlso, spacingMarkNot);
-  - emoji-data.txt: Emoji_Modifier, and the Extended_Pictographic stand-in;
-  - HangulSyllableType.txt (hangulTypes);
-  - scanMissed in renderer_test.go;
-  - the version named in the comments, and here;
-then run TREX_SCAN_ALL=1 go test ./internal/render -run TestOuterScan.`, unicode.Version)
+		t.Errorf(`Go's Unicode tables are %s; the hand-written classes in celltext.go are from 17.0.0.
+Re-read, in the new version's Unicode Character Database:
+  - UAX #29 (tr29), table 2, and auxiliary/GraphemeBreakProperty.txt: SpacingMark's
+    additions and exceptions (spacingMarkAlso, spacingMarkNot), and Prepend (the list
+    in the comment above extendsLeft, and TestPrependShifts);
+  - emoji/emoji-data.txt: Emoji_Modifier (emojiModifierFirst, emojiModifierLast) and
+    Extended_Pictographic (pictographicFirst, pictographicLast, pictographicFrom);
+  - HangulSyllableType.txt: hangulTypes (and joinsLeft's and endsInL's ranges);
+and update scanMissed in renderer_test.go, and the version named in celltext.go's
+comments and here. Then run every check of the classes, the scan of every code point included:
+  TREX_SCAN_ALL=1 go test ./internal/render -run 'TestOuterScan|TestClassesAgainstOracle|TestHandWrittenClasses|TestMayExtend|TestJoinsLeftHangul|TestExtendsLeft|TestPrependShifts'
+(with PKG_CONFIG and PKG_CONFIG_PATH set for libghostty-vt, as make test sets them).`, unicode.Version)
 	}
 }
