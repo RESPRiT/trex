@@ -12,7 +12,8 @@ var update = flag.Bool("update", false, "rewrite the golden files in testdata")
 
 // TestDrawGolden redraws screens whose text the cell filter keeps whole
 // and compares the bytes with what the renderer wrote before the filter
-// (testdata/*.golden, made by the renderer of main at e907c88): the
+// (testdata/*.golden, made by the renderer of main at e907c88; the
+// devanagari and kana files by main's at a811ab5): the
 // filter costs clean text nothing, not even a cursor move. 120 columns,
 // so cursor moves past column 100 are among them. To rewrite the files,
 // pass the flag to the test binary, after the package:

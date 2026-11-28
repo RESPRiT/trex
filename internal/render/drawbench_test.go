@@ -20,7 +20,9 @@ type screen struct {
 // draw. every-cell-dirty is every cell holding a code point the cell
 // filter drops (libghostty puts the RLO in the cell before it);
 // shy-marks is the worst a pane can make of that, every cell a soft
-// hyphen (which libghostty gives a cell) and 64 marks.
+// hyphen (which libghostty gives a cell) and 64 marks; flags-split is
+// pairs of regional indicators in cells of their own, as libghostty
+// stores them with clustering off.
 var drawScreens = []screen{
 	{"ascii", "abcdefgh", false, true, 0},
 	{"cjk", "日本語漢字", false, true, 0},
@@ -30,8 +32,11 @@ var drawScreens = []screen{
 	{"every-cell-dirty", "a\u202e", false, false, 0},
 	{"shy-marks", "\u00ad" + strings.Repeat("\u0301", 64), false, false, 1},
 	{"korean", "한국어 텍스트 ", false, true, 0},
+	{"kana", "ひらがなとカタカナ。", false, true, 0},
 	{"emoji-ascii", "\U0001F44D ok \U0001F389 hi ", true, true, 0},
 	{"flags", "\U0001F1EB\U0001F1F7\U0001F1E9\U0001F1EA ", true, true, 0},
+	{"devanagari", "नमस्ते दुनिया ", true, true, 0},
+	{"flags-split", "\U0001F1EB\U0001F1F7\U0001F1E9\U0001F1EA ", false, false, 0},
 }
 
 // text returns what to feed a w×h terminal so every row is the unit

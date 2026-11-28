@@ -99,6 +99,19 @@ func (f *Frame) Set(x, y int, c Cell) {
 	}
 }
 
+// leftOf returns the text of the cell left of cell i, which is in
+// column x (the wide character, if that is a spacer), or "" in the first
+// column.
+func (f *Frame) leftOf(i, x int) string {
+	if x == 0 {
+		return ""
+	}
+	if i--; f.Cells[i].Width == 0 && x > 1 {
+		i--
+	}
+	return f.Cells[i].Text
+}
+
 // At returns the cell at (x, y).
 func (f *Frame) At(x, y int) Cell { return f.Cells[y*f.W+x] }
 

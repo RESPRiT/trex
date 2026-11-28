@@ -48,6 +48,20 @@ drew, so a copy can include characters trex didn't show. On a terminal
 that lays out right-to-left text itself, right-to-left text that relies
 on LRM or RLM may show its punctuation on the other side.
 
+Panes and your terminal can disagree about what is one character. On
+a terminal that clusters graphemes itself (Ghostty, kitty, WezTerm), a
+pane with grapheme clustering off (a program reset mode 2027) shows a
+skin tone, a flag's second letter, a Hangul part or a spacing vowel
+sign in the cell on its left, and nothing after it shifts. The one
+exception: a prepended mark such as an Arabic number sign (U+0600 to
+U+0605) before a wide character or another such mark joins it, and the
+rest of the row shifts left by one column. On a terminal that doesn't
+cluster (xterm, Alacritty), the parts of a pane's cluster spill into
+the columns after it (a family of four takes 8 columns, 6 past its own
+2) until those cells are written again, and a cluster the terminal
+draws narrower than the pane did (a keycap, or ❤️) leaves its last
+column showing what was there before.
+
 Keys go straight to the focused pane (through Rex, so `init.lua` bindings
 apply). trex's own commands follow tmux's defaults, after the prefix
 `ctrl+b` (change it with `-prefix`):

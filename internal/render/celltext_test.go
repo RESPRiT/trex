@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -236,4 +237,229 @@ func FuzzCellText(f *testing.F) {
 			t.Fatalf("%+q: kept %+q, without its ignorables %+q, dropped %+q", s, out[1], stripped.String(), out[0])
 		}
 	})
+}
+
+func TestExtendsLeft(t *testing.T) {
+	for _, tc := range []struct {
+		left, right string
+		want        bool
+	}{
+		{"\U0001F44D", "\U0001F3FD", true},
+		{"a", "\U0001F3FD", true}, // whatever the left
+		{"\U0001F1EB", "\U0001F1F7", true},
+		{"\U0001F1EB\U0001F1F7", "\U0001F1E9", false},
+		{"\U0001F1EBᆨ", "\U0001F1F7", true},
+		{"a", "\U0001F1F7", false},
+		{"ᄀ", "가", true}, {"ᄀ", "각", true}, {"ᄀ", "ᄀ", true}, {"ᄀ", "ᅡ", true},
+		{"ꥠ", "가", true}, {"ꥼ", "가", true}, {"\u115f", "가", true},
+		{"가", "각", false}, {"각", "가", false}, // plain Korean
+		{"가", "ᆨ", true}, {"가", "ᅡ", true}, {"각", "ᆨ", true}, {"각", "ᅡ", false},
+		{"ᅡ", "ᆨ", true}, {"ᆨ", "ᆨ", true}, {"ᆨ", "ᅡ", false},
+		{"가", "ퟋ", true}, {"ᄀ", "ힰ", true}, {"ᅠ", "가", false},
+		{"\U0001F468\u200d", "\U0001F469", true}, {"\U0001F468\u200d", "❤", true},
+		{"\U0001F468\u200d", "日", false}, {"\U0001F468\u200d", "가", false},
+		{"日", "日", false}, {"a", "\U0001F600", false}, {"\U0001F600", "\U0001F600", false},
+		{"日", "\u09be", true}, {"日", "\u0cc0", true}, {"a", "\u302e", true}, {"ｶ", "\uff9e", true}, // Other_Grapheme_Extend
+		{"日", "\u102b", false}, {"日", "\uff9d", false}, {"日", "\u302a", false},
+	} {
+		if got := mayExtend(tc.right[0]) && extendsLeft(tc.left, tc.right); got != tc.want {
+			t.Errorf("extendsLeft(%+q, %+q) = %v", tc.left, tc.right, got)
+		}
+	}
+}
+
+// For every code point that extendsLeft can be true for at the start of
+// a cell, after any of the kinds of cell its rules look at, mayExtend is
+// true for its first byte and mayJoin for the two; mayJoin is, after a
+// cell ending in any code point, for the kana and syllables it rules
+// out; extendsLeft is true for every spacing mark; and spacingMark's
+// lookup is spacingMarkSlow.
+func TestMayExtend(t *testing.T) {
+	lefts := []string{
+		"", "a", "\u65e5", "\U0001F468\u200d", "a\u200d", "\U0001F1EB", "\U0001F1EB\U0001F1F7",
+		"\u1100", "\ua960", "\u1161", "\ud7b0", "\u11a8", "\ud7cb", "\uac00", "\uac01",
+		"\ub098", "\ub099", "\ud788", "\ud7a3", "\uac01\u11a8", "\uac00\u1161", // LV and LVT of other lead bytes, an LVT then a T, an LV then a V
+	}
+	n := 0
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if r >= 0xd800 && r <= 0xdfff {
+			continue
+		}
+		s := string(r)
+		acts := false
+		for _, l := range lefts {
+			acts = acts || extendsLeft(l, s)
+		}
+		if !acts {
+			continue
+		}
+		n++
+		if !mayExtend(s[0]) {
+			t.Errorf("mayExtend(%#x) false for %U", s[0], r)
+		}
+		for _, l := range lefts {
+			if extendsLeft(l, s) && !mayJoin(l, s) {
+				t.Errorf("mayJoin(%+q, %U) false", l, r)
+			}
+		}
+	}
+	// mayJoin's tests of left, with every code point ending it.
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if r >= 0xd800 && r <= 0xdfff {
+			continue
+		}
+		for _, l := range []string{string(r), "a" + string(r), string(r) + "\u200d"} {
+			for _, s := range []string{"\u3042", "\u30a2", "\u302e", "\u3000", "\ub098", "\ucc28", "\uac00", "\ud7a3"} {
+				if extendsLeft(l, s) && !mayJoin(l, s) {
+					t.Errorf("mayJoin(%+q, %+q) false", l, s)
+				}
+			}
+		}
+	}
+	if n < 100000 {
+		t.Errorf("only %d code points", n)
+	}
+	count := 0
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if spacingMark(r) != spacingMarkSlow(r) {
+			t.Errorf("spacingMark(%U) disagrees with spacingMarkSlow", r)
+		}
+		if !spacingMark(r) {
+			continue
+		}
+		count++
+		if !extendsLeft("\u65e5", string(r)) {
+			t.Errorf("extendsLeft misses the spacing mark %U", r)
+		}
+	}
+	if count < 430 || count > 460 {
+		t.Errorf("%d spacing marks", count)
+	}
+	t.Logf("%d code points extendsLeft acts on, %d spacing marks in %d blocks", n, count, len(spacingMarkBits))
+}
+
+// The hand-written classes of the joining code, against what Go's
+// tables say of the same code points: each fails loudly if an upgrade
+// of Go's Unicode tables moves a code point out of what its comment
+// claims.
+func TestHandWrittenClasses(t *testing.T) {
+	is := func(r rune, cat string) bool { return unicode.Is(unicode.Categories[cat], r) }
+	assigned := func(r rune) bool {
+		return unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S, unicode.Z, unicode.Cc, unicode.Cf)
+	}
+
+	// Emoji_Modifier: the five skin tones are Sk, and are all the Sk
+	// of their block.
+	for r := rune(0x1f300); r <= 0x1f3ff; r++ {
+		if is(r, "Sk") != emojiModifier(r) {
+			t.Errorf("%U: Sk %v, emoji modifier %v", r, is(r, "Sk"), emojiModifier(r))
+		}
+	}
+
+	// Regional_Indicator: isRI reads its bounds from Go's table, which
+	// must still be one range, of So.
+	ri := unicode.Regional_Indicator
+	if len(ri.R16) != 0 || len(ri.R32) != 1 || ri.R32[0].Stride != 1 {
+		t.Errorf("Regional_Indicator is no longer one range: %v %v", ri.R16, ri.R32)
+	}
+	for r := riFirst; r <= riLast; r++ {
+		if !is(r, "So") {
+			t.Errorf("%U, a regional indicator, is not So", r)
+		}
+	}
+
+	// Hangul_Syllable_Type: every range is Hangul letters (Lo), and
+	// covers every Hangul letter of the jamo and syllable blocks, which
+	// end with code points that aren't assigned. Where in a block L
+	// ends and V starts, or V and T, Go's tables don't say.
+	for _, g := range hangulTypes {
+		if g.lo < hangulTypes[0].lo {
+			t.Errorf("hangulTypes starts at %U, not its lowest, %U", hangulTypes[0].lo, g.lo)
+		}
+		for r := g.lo; r <= g.hi; r++ {
+			if !is(r, "Lo") || !unicode.Is(unicode.Hangul, r) {
+				t.Errorf("%U, Hangul type %d, is not a Hangul letter", r, hangul(r))
+			}
+		}
+	}
+	for _, block := range [][2]rune{{0x1100, 0x11ff}, {0xa960, 0xa97f}, {0xac00, 0xd7af}, {0xd7b0, 0xd7ff}} {
+		for r := block[0]; r <= block[1]; r++ {
+			if lo := is(r, "Lo") && unicode.Is(unicode.Hangul, r); lo != (hangul(r) != 0) {
+				t.Errorf("%U: Hangul letter %v, Hangul type %d", r, lo, hangul(r))
+			}
+			if hangul(r) == 0 && assigned(r) {
+				t.Errorf("%U is assigned but has no Hangul type", r)
+			}
+		}
+	}
+	if n := 0xd7a3 - 0xac00 + 1; n != 19*21*28 {
+		t.Errorf("%d syllables", n)
+	}
+	// endsInL is hangulL in UTF-8, after any code point.
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if r >= 0xd800 && r <= 0xdfff {
+			continue
+		}
+		if endsInL(string(r)) != (hangul(r) == hangulL) || endsInL("\u65e5"+string(r)) != (hangul(r) == hangulL) {
+			t.Errorf("endsInL(%U) = %v", r, endsInL(string(r)))
+		}
+	}
+
+	// SpacingMark, UAX #29's list: what it adds isn't Mc already (Lo),
+	// what it takes out is Mc and not Extend (were it
+	// Other_Grapheme_Extend, it would join as Extend).
+	eachRune(spacingMarkAlso, func(r rune) {
+		if !is(r, "Lo") || unicode.Is(unicode.Other_Grapheme_Extend, r) {
+			t.Errorf("%U, added to SpacingMark, is not Lo or is Extend", r)
+		}
+	})
+	eachRune(spacingMarkNot, func(r rune) {
+		if !is(r, "Mc") || unicode.Is(unicode.Other_Grapheme_Extend, r) {
+			t.Errorf("%U, taken out of SpacingMark, is not Mc or is Extend", r)
+		}
+	})
+
+	// Extended_Pictographic: Go has no table, so only the two left out
+	// can be checked, still symbols below U+2000, which mayExtend
+	// doesn't pass.
+	for _, r := range []rune{0xa9, 0xae} {
+		if !is(r, "So") || mayExtend(string(r)[0]) {
+			t.Errorf("%U", r)
+		}
+	}
+	// SpacingMark's list and the Hangul types against what a
+	// clustering terminal does: TestClassesAgainstOracle.
+}
+
+// joinsLeft's own Hangul ranges hold every V and T of hangulTypes, and
+// besides them only the eight unassigned code points its comment names.
+func TestJoinsLeftHangul(t *testing.T) {
+	var extra []rune
+	for r := rune(0x1100); r <= 0xd7ff; r++ {
+		h := hangul(r)
+		in := r >= 0x1160 && r <= 0x11ff || r >= 0xd7b0 && r <= 0xd7ff
+		if (h == hangulV || h == hangulT) && !joinsLeft(r) {
+			t.Errorf("%U, Hangul type %d, isn't joinsLeft", r, h)
+		}
+		if in && h != hangulV && h != hangulT {
+			extra = append(extra, r)
+		}
+	}
+	if want := []rune{0xd7c7, 0xd7c8, 0xd7c9, 0xd7ca, 0xd7fc, 0xd7fd, 0xd7fe, 0xd7ff}; !slices.Equal(extra, want) {
+		t.Errorf("joinsLeft's Hangul ranges hold %U besides V and T, not %U", extra, want)
+	}
+}
+
+// The hand-written classes were taken from Unicode 17.0, Go's tables'
+// version: after a Go upgrade moves them on, this fails with what to do.
+func TestUnicodeVersion(t *testing.T) {
+	if unicode.Version != "17.0.0" {
+		t.Errorf(`Go's Unicode tables are %s; the hand-written classes in celltext.go are from 17.0.0. Re-check:
+  - UAX #29's SpacingMark additions and exceptions (spacingMarkAlso, spacingMarkNot);
+  - emoji-data.txt: Emoji_Modifier, and the Extended_Pictographic stand-in;
+  - HangulSyllableType.txt (hangulTypes);
+  - scanMissed in renderer_test.go;
+  - the version named in the comments, and here;
+then run TREX_SCAN_ALL=1 go test ./internal/render -run TestOuterScan.`, unicode.Version)
+	}
 }

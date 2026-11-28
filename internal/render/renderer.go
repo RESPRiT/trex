@@ -29,7 +29,8 @@ type Renderer struct {
 	styleKnown bool
 	link       *Link // the hyperlink open in the outer terminal, or nil
 
-	text []byte // scratch for a cell's filtered text
+	text  []byte // scratch for a cell's filtered text
+	dirty []bool // the cells of a row Draw writes (dirtyRow)
 }
 
 // linkClose ends the hyperlink open in the outer terminal, if any.
@@ -143,20 +144,21 @@ func (r *Renderer) Draw(f *Frame) error {
 	r.link = nil // the previous frame closed its link
 	r.curX, r.curY = -1, -1
 
+	if !full && cap(r.dirty) < f.W {
+		r.dirty = make([]bool, f.W)
+	}
 	for y := 0; y < f.H; y++ {
+		if !full && !r.dirtyRow(f, y) {
+			continue
+		}
 		for x := 0; x < f.W; x++ {
-			c := f.Cells[y*f.W+x]
+			i := y*f.W + x
+			c := f.Cells[i]
 			if c.Width == 0 {
 				continue // spacer for a wide character
 			}
 			if !full {
-				p := r.prev.Cells[y*f.W+x]
-				same := p == c
-				if same && c.Width == 2 && x+1 < f.W {
-					// the spacer half may have been overwritten
-					same = r.prev.Cells[y*f.W+x+1].Width == 0
-				}
-				if same {
+				if !r.dirty[x] {
 					continue
 				}
 			} else if c == blank {
@@ -165,7 +167,7 @@ func (r *Renderer) Draw(f *Frame) error {
 			r.moveTo(x, y)
 			r.setStyle(c.Style)
 			r.setLink(c.Link)
-			r.writeText(c)
+			r.writeText(c, f, i)
 		}
 	}
 
@@ -200,11 +202,25 @@ func (r *Renderer) Draw(f *Frame) error {
 // starts with a code point a terminal could join to the character
 // before the cursor (a mark, a format character, anything of no width:
 // see joinsLeft): then its base is gone, and what extended the base goes
-// with it, so the cell is just the blanks. Nothing lands outside the
-// cell's columns. The next cell is placed explicitly. So such a code
+// with it, so the cell is just the blanks. Nothing of such a cell lands
+// outside its columns. The next cell is placed explicitly. So such a code
 // point is not drawn when it starts a cell, and is kept inside a
 // cluster, after a visible base.
-func (r *Renderer) writeText(c Cell) {
+//
+// A cell that a terminal clustering graphemes itself may join into the
+// cluster on its left (see extendsLeft: libghostty with clustering off
+// stores a thumbs-up and a skin tone modifier, or two regional
+// indicators, as cells of their own) is written the same way, but for
+// keeping what it starts with: such a
+// terminal joins it to the cell on the left wherever the cursor was
+// placed, but then nothing after it shifts left, and its own columns
+// show blanks, not what was there before (or the left cell's cluster,
+// drawn wider). That is by design something landing outside the cell:
+// in a pane's first column, the cell on the left is the border or
+// another pane's last cell, which it joins. A clean cell starting with a
+// code point that joins leftwards is written as it is and joins the
+// same way, as it did before joining was handled at all.
+func (r *Renderer) writeText(c Cell, f *Frame, i int) {
 	b := &r.buf
 	t := c.Text
 	x, y := r.curX, r.curY
@@ -213,6 +229,12 @@ func (r *Renderer) writeText(c Cell) {
 		b.WriteByte(t[0])
 		return
 	}
+	if t != "" && mayExtend(t[0]) && x > 0 {
+		if left := f.leftOf(i, x); mayJoin(left, t) && extendsLeft(left, t) {
+			r.writeChanged(c, x, y, true)
+			return
+		}
+	}
 	if len(t) > 1 && t[0] >= utf8.RuneSelf {
 		if p, n := utf8.DecodeRuneInString(t); n == len(t) && plainRune(p) {
 			b.WriteString(t)
@@ -220,6 +242,14 @@ func (r *Renderer) writeText(c Cell) {
 		}
 	}
 	if clean, runes, unsure := cleanCellText(t); clean && runes > 0 && !unsure {
+		// With autowrap off, Ghostty joins what follows a base
+		// written in the second-to-last column to the last-column
+		// cell, so a mark can show on the wrong cell. Turning
+		// autowrap on around such a cluster was tried and dropped: a
+		// terminal that splits the cluster (xterm, Alacritty) prints
+		// its second wide code point in the last column and wraps,
+		// which at the status row scrolls the whole screen. A
+		// misplaced mark is one cell; a wrap corrupts everything.
 		b.WriteString(t)
 		if runes > 1 {
 			// The terminal may not give a cluster the width we
@@ -231,9 +261,19 @@ func (r *Renderer) writeText(c Cell) {
 	}
 	// The filter changes t, or t is empty, or holds a code point the
 	// terminal may give no width.
-	r.text, _ = appendCellText(r.text[:0], t)
+	r.writeChanged(c, x, y, false)
+}
+
+// writeChanged writes c at (x, y), where the cursor is, by the rule for
+// a cell the filter changes; if joining, c joins the cell before it
+// (extendsLeft), and what it starts with is written even if joinsLeft
+// says it joins leftwards: that is the join a clustering terminal makes,
+// and one that doesn't draws it in the cell's own columns.
+func (r *Renderer) writeChanged(c Cell, x, y int, joining bool) {
+	b := &r.buf
+	r.text, _ = appendCellText(r.text[:0], c.Text)
 	out := r.text
-	if p, _ := utf8.DecodeRune(out); len(out) > 0 && joinsLeft(p) {
+	if p, _ := utf8.DecodeRune(out); len(out) > 0 && !joining && joinsLeft(p) {
 		out = out[:0] // the base is gone: what extended it goes too
 	}
 	b.WriteString("  "[:min(max(c.Width, 1), 2)])
@@ -242,6 +282,61 @@ func (r *Renderer) writeText(c Cell) {
 		b.Write(out)
 	}
 	r.curX = -1
+}
+
+// dirtyRow sets r.dirty[x] for each cell of row y of f that Draw must
+// write over the previous frame, and reports whether there is any. A
+// cell is written if it changed, and also, so a terminal that clusters
+// graphemes itself shows no join that is gone (see extendsLeft), if
+// the cell after it is written and joins it, in this frame or the last
+// (then it is written first, fresh, and the cell after joins it again
+// or not), or if the cell before it is written and it joins that cell
+// (then it is written after it, by the changed-cell rule). Writing the
+// first kind spreads left through a run of cells each joined to the one
+// before, the second right, and neither goes past the run: a cell
+// joined to nothing stops it.
+func (r *Renderer) dirtyRow(f *Frame, y int) bool {
+	row, prev := f.Cells[y*f.W:(y+1)*f.W], r.prev.Cells[y*f.W:(y+1)*f.W]
+	any := false
+	for x, c := range row {
+		d := c.Width != 0 && c != prev[x]
+		if !d && c.Width == 2 && x+1 < f.W {
+			// the spacer half may have been overwritten
+			d = prev[x+1].Width != 0
+		}
+		r.dirty[x] = d
+		any = any || d
+	}
+	if !any {
+		return false
+	}
+	for x := f.W - 1; x >= 0; x-- {
+		c := row[x]
+		n := x + int(c.Width)
+		if c.Width == 0 || r.dirty[x] || n >= f.W || !r.dirty[n] {
+			continue
+		}
+		r.dirty[x] = joined(c.Text, row[n].Text) || joined(prev[x].Text, prev[n].Text)
+	}
+	for x, c := range row {
+		if c.Width == 0 || r.dirty[x] || x == 0 {
+			continue
+		}
+		l := x - 1
+		if row[l].Width == 0 && l > 0 {
+			l--
+		}
+		if r.dirty[l] {
+			r.dirty[x] = joined(row[l].Text, c.Text) || joined(r.prev.leftOf(y*f.W+x, x), prev[x].Text)
+		}
+	}
+	return true
+}
+
+// joined reports whether a clustering terminal may join a cell holding
+// right to the cell before it, holding left: extendsLeft, prefiltered.
+func joined(left, right string) bool {
+	return right != "" && mayExtend(right[0]) && mayJoin(left, right) && extendsLeft(left, right)
 }
 
 func (r *Renderer) moveTo(x, y int) {
