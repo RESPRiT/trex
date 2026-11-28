@@ -8,7 +8,8 @@ import (
 )
 
 func init() {
-	commands.Register(command.Spec{Name: "new-window", Alias: "neww", Flags: "c:", Usage: "[-c start-directory]", ViewChanging: true}, cmdNewWindow)
+	commands.Register(command.Spec{Name: "new-window", Alias: "neww", Flags: "c:", MaxArgs: -1, Usage: "[-c start-directory]",
+		ViewChanging: true, Check: checkNoShellCommand("new-window")}, cmdNewWindow)
 	commands.Register(command.Spec{Name: "next-window", Alias: "next", ViewChanging: true}, cmdNextWindow)
 	commands.Register(command.Spec{Name: "previous-window", Alias: "prev", ViewChanging: true}, cmdPreviousWindow)
 	commands.Register(command.Spec{Name: "select-window", Alias: "selectw", Flags: "t:", Usage: "[-t target-window]", ViewChanging: true}, cmdSelectWindow)

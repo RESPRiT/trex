@@ -18,7 +18,7 @@ import (
 
 // errIfShellNoF is the refusal of if-shell without -F, which would run a
 // shell command.
-var errIfShellNoF = errors.New("if-shell without -F runs a shell command: not supported in trex")
+var errIfShellNoF = fmt.Errorf("if-shell without -F runs a shell command: %w", command.ErrUnsupported)
 
 // checkIfShell: -F, a condition condFormat can judge, and commands that
 // resolve (and pass their own checks), in both branches.
@@ -49,7 +49,7 @@ func checkSendKeys(a *command.Args) error {
 		return nil
 	}
 	if !a.Has('X') {
-		return errors.New("send-keys: only -X and -M are supported")
+		return unsupportedf("send-keys: only -X and -M are supported")
 	}
 	if s, ok := a.Get('N'); ok {
 		if _, err := repeatCount(s); err != nil {
@@ -60,6 +60,9 @@ func checkSendKeys(a *command.Args) error {
 		return errors.New("send-keys: no command given")
 	}
 	if cmd := a.Positional[0]; !isCopyModeCommand(cmd) {
+		if command.TmuxCopyModeCommand(cmd) {
+			return unsupportedf("send-keys -X %s: not supported in trex", cmd)
+		}
 		return fmt.Errorf("send-keys: unknown copy-mode command: %s", cmd)
 	}
 	return nil
@@ -83,6 +86,53 @@ func repeatCount(s string) (int, error) {
 // isCopyModeCommand reports whether copy mode runs cmd (copyMode.Command).
 func isCopyModeCommand(cmd string) bool {
 	return cmd == "refresh-now" || copymode.IsSearchCommand(cmd) || slices.Contains(copymode.Commands(), cmd)
+}
+
+// expandTemplate puts a prompt's answers into its template, each reaching
+// the command that takes it as one argument, byte for byte, whatever
+// quotes and blocks it is nested in, through the commands that parse
+// arguments again (command.ExpandTemplateSafe, with Spec.Reparses); a
+// template where that can't be held is refused.
+func expandTemplate(template string, answers []string) (string, error) {
+	return command.ExpandTemplateSafe(template, answers, commands.Nesting)
+}
+
+// The commands that parse arguments again (Spec.Reparses).
+func reparseIfShell(a *command.Args) command.Reparse {
+	r := command.Reparse{Words: -1}
+	for i := 1; i < len(a.Positional) && i <= 2; i++ {
+		r.Lines = append(r.Lines, i)
+	}
+	return r
+}
+
+func reparseBindKey(a *command.Args) command.Reparse {
+	switch {
+	case len(a.Positional) == 2:
+		return command.Reparse{Lines: []int{1}, Words: -1}
+	case len(a.Positional) > 2:
+		return command.Reparse{Words: 1}
+	}
+	return command.Reparse{Words: -1}
+}
+
+func reparseCommandPrompt(a *command.Args) command.Reparse {
+	r := command.Reparse{Words: -1}
+	if len(a.Positional) > 0 {
+		r.Templates = []int{0}
+	}
+	return r
+}
+
+// checkNoShellCommand: new-window's and split-window's shell command,
+// which tmux runs in the new pane, trex refuses (Rex starts the pane).
+func checkNoShellCommand(name string) func(*command.Args) error {
+	return func(a *command.Args) error {
+		if len(a.Positional) > 0 {
+			return unsupportedf("%s: trex runs no command given to it", name)
+		}
+		return nil
+	}
 }
 
 // checkCommandPrompt: a prompt type trex has, and a template that can
@@ -110,11 +160,26 @@ func checkCommandPrompt(a *command.Args) error {
 		}
 		return ws
 	}
-	one, err := command.Split(command.ExpandTemplate(a.Positional[0], fill("trexanswerone")))
+	split := func(w string) ([][]string, error) {
+		filled, err := expandTemplate(a.Positional[0], fill(w))
+		if err != nil {
+			return nil, err
+		}
+		cmds, err := command.ParseConfig(filled, command.ConfOptions{Expand: &command.Expand{Var: lookupVar, Home: homeDir}})
+		if err != nil {
+			return nil, err
+		}
+		var argvs [][]string
+		for _, cc := range cmds {
+			argvs = append(argvs, cc.Argv)
+		}
+		return argvs, nil
+	}
+	one, err := split("trexanswerone")
 	if err != nil {
 		return err
 	}
-	two, err := command.Split(command.ExpandTemplate(a.Positional[0], fill("trexanswertwo")))
+	two, err := split("trexanswertwo")
 	if err != nil {
 		return err
 	}

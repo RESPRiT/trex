@@ -145,6 +145,7 @@ type Values struct {
 	vals   map[string]string // set scalar options and user options
 	arrays map[string]*array // set array options
 	byUser map[string]bool   // options set since Baseline
+	start  map[string]string // startup values (SetStartup), over the defaults
 }
 
 // array is a set array option's elements, by index: sparse, so an
@@ -157,13 +158,45 @@ type array struct {
 
 // New returns every option at its default.
 func New() *Values {
-	return &Values{vals: map[string]string{}, arrays: map[string]*array{}, byUser: map[string]bool{}}
+	return &Values{vals: map[string]string{}, arrays: map[string]*array{}, byUser: map[string]bool{}, start: map[string]string{}}
 }
 
 // Baseline makes every value set so far count as not set by the user:
 // the values trex sets itself at startup (from flags or its defaults),
 // which -o mustn't take for the user's.
 func (v *Values) Baseline() { clear(v.byUser) }
+
+// SetStartup sets a scalar option's startup value, as a command-line
+// flag gives one (-prefix, -mouse): it replaces whatever was set, isn't
+// the user's for -o, and is what -u goes back to, rather than the
+// default.
+func (v *Values) SetStartup(name, value string) error {
+	d, err := Lookup(name)
+	if err != nil {
+		return err
+	}
+	if d.Array || d.Class == User {
+		return fmt.Errorf("no startup value for %s", name)
+	}
+	nv, err := check(d, value)
+	if err != nil {
+		return err
+	}
+	v.start[d.Name] = nv
+	delete(v.vals, d.Name)
+	delete(v.byUser, d.Name)
+	return nil
+}
+
+// dflt is d's value when nothing is set: its startup value, or default.
+func (v *Values) dflt(d *Def) string {
+	if v != nil {
+		if s, ok := v.start[d.Name]; ok {
+			return s
+		}
+	}
+	return d.Default
+}
 
 // Flags are set-option's flags that change how a value is set.
 type Flags struct {
@@ -225,12 +258,19 @@ func resolve(name string, quiet bool) (t target, ignored bool, err error) {
 
 // CheckSet is what set-option with these arguments can be judged on
 // without any values: the option's name, and a value given for its type
-// (check). It is nil for -q's unknown option, -u, and no value (a
-// toggle), which depend on nothing more.
+// (check), or no value for an option that doesn't toggle ("empty
+// value"). It is nil for -q's unknown option, -u, and a toggle, which
+// depend on nothing more.
 func CheckSet(name, value string, hasValue bool, f Flags) error {
 	t, ignored, err := resolve(name, f.Quiet)
-	if err != nil || ignored || f.Unset || !hasValue {
+	if err != nil || ignored || f.Unset {
 		return err
+	}
+	if !hasValue {
+		if t.d.Type == Flag || t.d.Type == Choice && len(t.d.Choices) >= 2 {
+			return nil // a toggle
+		}
+		return fmt.Errorf("empty value")
 	}
 	if f.Append && (t.d.Type == String || t.d.Type == Style) {
 		return nil // appended to a value not known here
@@ -271,13 +311,13 @@ func (v *Values) Set(name, value string, hasValue bool, f Flags) (Result, error)
 	}
 	cur, set := v.vals[d.Name]
 	if !set {
-		cur = d.Default
+		cur = v.dflt(d)
 	}
 	if f.Unset {
 		if set {
 			delete(v.vals, d.Name)
 			delete(v.byUser, d.Name)
-			r.Changed = cur != d.Default || d.Class == User
+			r.Changed = cur != v.dflt(d) || d.Class == User
 		}
 		return r, nil
 	}
@@ -367,18 +407,25 @@ func (v *Values) setArray(t target, r Result, value string, hasValue bool, f Fla
 		a.elems[t.index] = nv
 		r.Changed = !ok || old != nv
 	case f.Append:
-		for {
-			if a.free > maxIndex {
-				return Result{}, fmt.Errorf("ambiguous option: %s[%d]", d.Name, a.free)
+		// tmux 3.8 (measured) appends each comma-separated part, the
+		// empty ones dropped: set -ga terminal-overrides ",x:Tc" adds x:Tc.
+		for _, part := range strings.Split(value, ",") {
+			if part == "" {
+				continue
 			}
-			if _, used := a.elems[a.free]; !used {
-				break
+			for {
+				if a.free > maxIndex {
+					return Result{}, fmt.Errorf("ambiguous option: %s[%d]", d.Name, a.free)
+				}
+				if _, used := a.elems[a.free]; !used {
+					break
+				}
+				a.free++
 			}
+			a.elems[a.free] = part
 			a.free++
+			r.Changed = true
 		}
-		a.elems[a.free] = value
-		a.free++
-		r.Changed = true
 	default:
 		r.Changed = len(a.elems) != 1 || a.elems[0] != value
 		clear(a.elems)
@@ -461,10 +508,7 @@ func check(d *Def, value string) (string, error) {
 		}
 		return "", fmt.Errorf("%s: %s", d.ColourMsg, value)
 	}
-	if d.Class == User && value == "" {
-		return "", fmt.Errorf("empty value")
-	}
-	return value, nil
+	return value, nil // "" too: a user option and a string take it (tmux 3.8, measured)
 }
 
 // KeyName returns the canonical name (keys.Name) of the key named s, in
@@ -521,7 +565,7 @@ func (v *Values) String(name string) string {
 	if d.Class == User {
 		return ""
 	}
-	return d.Default
+	return v.dflt(d)
 }
 
 // Flag reports whether a flag option is on.
@@ -572,4 +616,34 @@ var colourName = regexp.MustCompile(`^[A-Za-z0-9 ]+$`)
 // refused. Punctuation (bright-red, #fff) is refused, as tmux does.
 func IsColour(s string) bool {
 	return colourForm.MatchString(s) || colourName.MatchString(s)
+}
+
+// Elem is an array option's element.
+type Elem struct {
+	Index uint64
+	Value string
+}
+
+// Elems returns an array option's elements in index order.
+func (v *Values) Elems(name string) []Elem {
+	e := v.elems(mustDef(name))
+	out := make([]Elem, 0, len(e))
+	for _, i := range slices.Sorted(maps.Keys(e)) {
+		out = append(out, Elem{i, e[i]})
+	}
+	return out
+}
+
+// UserNames returns the user options set, sorted.
+func (v *Values) UserNames() []string {
+	var names []string
+	if v != nil {
+		for n := range v.vals {
+			if strings.HasPrefix(n, "@") {
+				names = append(names, n)
+			}
+		}
+	}
+	slices.Sort(names)
+	return names
 }

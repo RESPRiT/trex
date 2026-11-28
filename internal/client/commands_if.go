@@ -8,7 +8,7 @@ import (
 
 func init() {
 	commands.Register(command.Spec{Name: "if-shell", Alias: "if", Flags: "Ft:", MinArgs: 2, MaxArgs: 3,
-		Usage: "-F [-t target-pane] condition command [command]", Check: checkIfShell}, cmdIfShell)
+		Usage: "-F [-t target-pane] condition command [command]", Check: checkIfShell, Config: true, Reparses: reparseIfShell}, cmdIfShell)
 }
 
 // cmdIfShell is tmux's if-shell -F: the first command if condition, a

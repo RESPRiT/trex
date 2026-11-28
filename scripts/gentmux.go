@@ -3,14 +3,16 @@
 // Command gentmux writes the tables of tmux's command names and options
 // that trex's config support checks names against:
 //
-//	internal/command/tmux_commands.go  tmux's commands and their aliases
+//	internal/command/tmux_commands.go  tmux's commands, their aliases and
+//	                                   usage lines, and the copy-mode
+//	                                   commands its manual lists
 //	internal/options/tmux_options.go   tmux's options: name, scope, type,
 //	                                   default, number bounds, choices,
 //	                                   a colour's error and whether it
 //	                                   takes ""
 //
 // Everything is measured from outside a running tmux, never taken from
-// its source: list-commands for the commands; show-options for the
+// its source: list-commands for the commands and their usage; show-options for the
 // options, their defaults and whether they are arrays; the error each
 // option gives a nonsense value for its type; whether it takes an element
 // index (name[0]), for an array; set-option probes for a
@@ -98,27 +100,27 @@ func main() {
 
 	cmds := commands()
 	opts := options()
-	man := manSynopses()
+	page := manPage()
+	man := manSynopses(page)
 	for _, o := range opts {
 		probe(o, man)
 	}
-	writeGo("internal/command/tmux_commands.go", commandsFile(version, cmds))
+	writeGo("internal/command/tmux_commands.go", commandsFile(version, cmds, copyModeCommands(page)))
 	writeGo("internal/options/tmux_options.go", optionsFile(version, opts))
 }
 
-func commands() [][2]string {
-	out, err := tmux("list-commands", "-F", "#{command_list_name} #{command_list_alias}")
+func commands() [][3]string {
+	out, err := tmux("list-commands", "-F", "#{command_list_name}|#{command_list_alias}|#{command_list_usage}")
 	if err != nil {
 		log.Fatal(err)
 	}
-	var cmds [][2]string
+	var cmds [][3]string
 	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
-		f := strings.Fields(l)
-		c := [2]string{f[0], ""}
-		if len(f) > 1 {
-			c[1] = f[1]
+		f := strings.SplitN(l, "|", 3)
+		if len(f) != 3 {
+			log.Fatalf("list-commands: %q", l)
 		}
-		cmds = append(cmds, c)
+		cmds = append(cmds, [3]string{f[0], f[1], f[2]})
 	}
 	return cmds
 }
@@ -304,16 +306,48 @@ func bound(o *option, limit int64) int64 {
 
 var synopsis = regexp.MustCompile(`^\s+([a-z0-9-]+) \[([^\]]+)\]\s*$`)
 
-func manSynopses() map[string][]string {
+// manPage is tmux's manual as text.
+func manPage() string {
 	cmd := exec.Command("man", "tmux")
 	cmd.Env = append(env, "MANWIDTH=200", "MANPAGER=cat", "PAGER=cat")
 	out, err := cmd.Output()
 	if err != nil {
 		log.Fatalf("man tmux: %v", err)
 	}
-	clean := regexp.MustCompile(".\b").ReplaceAll(out, nil)
+	return string(regexp.MustCompile(".\b").ReplaceAll(out, nil))
+}
+
+var copyModeEntry = regexp.MustCompile(`^     ([a-z][a-z0-9-]+)( |$)`)
+
+// copyModeCommands are the copy-mode commands the manual lists, from "The
+// following commands are supported in copy mode:" to the next paragraph.
+// tmux's send-keys -X says nothing for a name it doesn't know, so they
+// can't be checked against it.
+func copyModeCommands(man string) []string {
+	var names []string
+	in := false
+	for _, l := range strings.Split(man, "\n") {
+		switch {
+		case strings.Contains(l, "The following commands are supported in copy mode:"):
+			in = true
+		case in && strings.HasPrefix(l, "     ") && len(l) > 5 && l[5] >= 'A' && l[5] <= 'Z':
+			in = false
+		case in:
+			if m := copyModeEntry.FindStringSubmatch(l); m != nil && !slices.Contains(names, m[1]) {
+				names = append(names, m[1])
+			}
+		}
+	}
+	if len(names) < 50 {
+		log.Fatalf("only %d copy-mode commands in the manual", len(names))
+	}
+	slices.Sort(names)
+	return names
+}
+
+func manSynopses(clean string) map[string][]string {
 	m := map[string][]string{}
-	for _, l := range strings.Split(string(clean), "\n") {
+	for _, l := range strings.Split(clean, "\n") {
 		if s := synopsis.FindStringSubmatch(l); s != nil {
 			for _, w := range strings.Split(s[2], "|") {
 				m[s[1]] = append(m[s[1]], strings.TrimSpace(w))
@@ -338,16 +372,23 @@ func header(version string) string {
 		"//\n// Data measured from a running tmux (see scripts/gentmux.go), not\n// taken from tmux's source.\n\n"
 }
 
-func commandsFile(version string, cmds [][2]string) []byte {
+func commandsFile(version string, cmds [][3]string, copyMode []string) []byte {
 	var b strings.Builder
 	b.WriteString(header(version))
 	b.WriteString("package command\n\n")
 	b.WriteString("// TmuxVersion is the tmux whose command names tmuxCommands lists.\n")
 	fmt.Fprintf(&b, "const TmuxVersion = %q\n\n", version)
-	b.WriteString("// tmuxCommands are tmux's commands, each with its alias or \"\".\n")
-	b.WriteString("var tmuxCommands = [][2]string{\n")
+	b.WriteString("// tmuxCommands are tmux's commands, each with its alias or \"\" and its\n")
+	b.WriteString("// usage as list-commands prints it.\n")
+	b.WriteString("var tmuxCommands = [][3]string{\n")
 	for _, c := range cmds {
-		fmt.Fprintf(&b, "\t{%q, %q},\n", c[0], c[1])
+		fmt.Fprintf(&b, "\t{%q, %q, %q},\n", c[0], c[1], c[2])
+	}
+	b.WriteString("}\n")
+	b.WriteString("\n// tmuxCopyModeCommands are the copy-mode commands tmux's manual lists.\n")
+	b.WriteString("var tmuxCopyModeCommands = map[string]bool{\n")
+	for _, c := range copyMode {
+		fmt.Fprintf(&b, "\t%q: true,\n", c)
 	}
 	b.WriteString("}\n")
 	return []byte(b.String())

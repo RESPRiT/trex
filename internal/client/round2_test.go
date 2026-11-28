@@ -87,7 +87,7 @@ func TestCommandPromptNumericKeyCases(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The template opens another prompt: j is not passed on.
-	openPrompt(t, c, `command-prompt -N "command-prompt -p next 'test-prompt-record %%'"`)
+	openPrompt(t, c, `command-prompt -N 'command-prompt -p next "test-prompt-record \%%"'`)
 	typeText(c, "5")
 	press(c, "j")
 	if _, ok := c.overlay.(*Prompt); !ok || len(promptRecord) != 0 {

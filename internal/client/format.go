@@ -2,6 +2,7 @@ package client
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"go.mitchellh.com/libghostty"
 
+	"github.com/RESPRiT/trex/internal/command"
 	"github.com/RESPRiT/trex/internal/keys"
 	"github.com/RESPRiT/trex/internal/rex"
 )
@@ -135,7 +137,7 @@ func (p *condParser) text(depth int, stops string) (string, error) {
 			if p.i+1 >= len(p.s) {
 				next = ""
 			}
-			return "", fmt.Errorf("unsupported format: #%s", next)
+			return "", unsupportedf("unsupported format: #%s", next)
 		}
 		p.i += 2
 		v, err := p.item(depth + 1)
@@ -182,6 +184,24 @@ func (p *condParser) item(depth int) (string, error) {
 			}
 			p.i++ // the comma
 		}
+	case strings.HasPrefix(rest, "==:"), strings.HasPrefix(rest, "!=:"):
+		// String comparison, as tmux's #{==:a,b} and #{!=:a,b}.
+		eq := rest[0] == '='
+		p.i += 3
+		a, err := p.text(depth, ",}")
+		if err != nil || p.i >= len(p.s) {
+			return "", err // or unterminated: as #{...}
+		}
+		if p.s[p.i] != ',' {
+			return "", fmt.Errorf("#{%s...} takes two arguments", rest[:3])
+		}
+		p.i++
+		b, err := p.text(depth, "}")
+		if err != nil || p.i >= len(p.s) {
+			return "", err
+		}
+		p.i++
+		return boolString((a == b) == eq), nil
 	case strings.HasPrefix(rest, "!:"):
 		p.i += 2
 		v, err := p.text(depth, "}")
@@ -198,7 +218,7 @@ func (p *condParser) item(depth int) (string, error) {
 	}
 	name := rest[:j] // the whole item, a nested one included
 	switch name {
-	case "pane_in_mode", "alternate_on", "mouse_any_flag":
+	case "pane_in_mode", "alternate_on", "mouse_any_flag", "host", "host_short":
 	default:
 		if len(name) > maxShownFormat {
 			cut := maxShownFormat
@@ -207,7 +227,7 @@ func (p *condParser) item(depth int) (string, error) {
 			}
 			name = name[:cut] + "..."
 		}
-		return "", fmt.Errorf("unsupported format: #{%s}", strings.ToValidUTF8(name, "\uFFFD"))
+		return "", unsupportedf("unsupported format: #{%s}", strings.ToValidUTF8(name, "\uFFFD"))
 	}
 	p.i += j + 1
 	return p.c.condVar(name, p.block), nil
@@ -245,7 +265,7 @@ func checkCondFormat(s string) error {
 		return err
 	}
 	if p.unterminated {
-		return fmt.Errorf("unterminated format: %s", s)
+		return unsupportedf("unterminated format: %s", s)
 	}
 	return nil
 }
@@ -253,6 +273,14 @@ func checkCondFormat(s string) error {
 // condVar is a variable's value for block, from its mode and its mirror:
 // "" without a pane (or a mirror), as tmux gives nothing without one.
 func (c *Client) condVar(name, block string) string {
+	switch name {
+	case "host", "host_short":
+		h, _ := os.Hostname()
+		if name == "host_short" {
+			h, _, _ = strings.Cut(h, ".")
+		}
+		return h
+	}
 	if block == "" {
 		return ""
 	}
@@ -281,4 +309,15 @@ func (c *Client) condVar(name, block string) string {
 		return boolString(c.wouldReport(block, &mouseEvent{Kind: keys.MouseDown, Button: uv.MouseLeft}))
 	}
 	return ""
+}
+
+// unsupported is an error for usage tmux takes and trex refuses, which a
+// config skips rather than counts as an error (command.ErrUnsupported).
+type unsupported struct{ msg string }
+
+func (e *unsupported) Error() string        { return e.msg }
+func (e *unsupported) Is(target error) bool { return target == command.ErrUnsupported }
+
+func unsupportedf(format string, args ...any) error {
+	return &unsupported{fmt.Sprintf(format, args...)}
 }

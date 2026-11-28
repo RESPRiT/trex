@@ -89,8 +89,13 @@ func writeArg(b *strings.Builder, s string, quote byte) {
 	for j := 0; j < len(s); j++ {
 		c := s[j]
 		switch {
-		case quote == '\'' && c == '\'':
+		case (quote == '\'' || quote == 'p') && c == '\'':
 			b.WriteString(`'\''`)
+			continue
+		case quote == '\'' && c == '\\':
+			// Outside the quotes: in them, a backslash before a newline
+			// in the template would join the lines.
+			b.WriteString(`'\\'`)
 			continue
 		case quote == '"' && strings.IndexByte("\"\\$;~", c) >= 0:
 			b.WriteByte('\\')
@@ -160,7 +165,7 @@ func ExpandTemplate(template string, args []string) string {
 		case dq:
 			quote = '"'
 		case percents:
-			quote = '\''
+			quote = 'p' // as for single quotes, but bare: a backslash goes in as it is
 		}
 		if arg > len(args) {
 			b.WriteString(template[start:i])

@@ -43,6 +43,12 @@ import (
 type Help struct {
 	table string // the table list-keys -T named, "" for all
 	notes bool   // list-keys -N: notes rather than commands
+	// fixed, if set, makes help a viewer of other lines (openViewer),
+	// under the heading title, rather than of the key bindings.
+	fixed func(*Client) []helpLine
+	title string
+	raw   []helpLine // fixed's lines, before wrapping
+	wrapW int        // the width lines were wrapped to (0: not yet)
 	lines []helpLine
 	top   int // the first line shown
 }
@@ -76,6 +82,15 @@ func (c *Client) openHelp(table string, notes bool) *Help {
 	return h
 }
 
+// openViewer opens help's viewer on lines, under title, replacing any
+// overlay: show-messages and show-options.
+func (c *Client) openViewer(title string, lines func(*Client) []helpLine) *Help {
+	h := &Help{fixed: lines, title: title}
+	h.build(c)
+	c.setOverlay(h)
+	return h
+}
+
 // build makes the lines from the key tables and the keymap.
 func (h *Help) build(c *Client) {
 	h.lines = nil
@@ -90,6 +105,18 @@ func (h *Help) build(c *Client) {
 		h.lines = append(h.lines, helpLine{heading: true, text: lineedit.Printable(s)})
 	}
 	defer h.sectionWidths()
+	if h.fixed != nil {
+		heading(h.title)
+		for _, l := range h.fixed(c) {
+			if l.heading {
+				heading(l.text)
+				continue
+			}
+			add(l.key, l.text)
+		}
+		h.raw, h.wrapW = h.lines, 0
+		return
+	}
 	keyText := func(table string, b *command.Binding) string {
 		if table == "prefix" {
 			return c.prefixHelpName() + " " + b.Key
@@ -297,6 +324,9 @@ func (h *Help) Draw(c *Client, f *render.Frame) error {
 	if rows <= 0 || w <= 0 {
 		return nil
 	}
+	if h.fixed != nil && h.wrapW != w {
+		h.lines, h.wrapW = wrapHelp(h.raw, w), w
+	}
 	h.top = min(max(h.top, 0), h.maxTop(c))
 	f.Fill(0, 0, w, rows, render.Cell{Text: " ", Width: 1})
 	ind := fmt.Sprintf("[%d/%d]", h.maxTop(c)-h.top, h.maxTop(c))
@@ -319,9 +349,13 @@ func (h *Help) Draw(c *Client, f *render.Frame) error {
 		}
 		kw := min(l.keyW, max(w/3, 1), end)
 		drawCut(f, 0, y, kw, l.key, render.Style{})
-		if x := kw + 1; x < end {
+		gap := 1
+		if h.fixed != nil && kw == 0 {
+			gap = 0 // a viewer's lines with no key start at the edge
+		}
+		if x := kw + gap; x < end {
 			st := render.Style{}
-			if l.key == "" {
+			if l.key == "" && h.fixed == nil {
 				st = styleHelpDim
 			}
 			drawCut(f, x, y, end, l.text, st)
@@ -459,4 +493,56 @@ func helpKeyOrder(name string) helpKey {
 		}
 	}
 	return helpKey{[5]int{mods, 3}}
+}
+
+// wrapHelp wraps a viewer's lines to width w, so nothing is cut: a line
+// too long goes on in the text's column on the rows after it, with no
+// key; a heading too long goes on as headings.
+func wrapHelp(lines []helpLine, w int) []helpLine {
+	var out []helpLine
+	for _, l := range lines {
+		col := 0
+		if !l.heading {
+			kw := min(l.keyW, max(w/3, 1))
+			col = kw + 1
+			if kw == 0 {
+				col = 0
+			}
+		}
+		tw := max(w-col-1, 8)
+		chunks := wrapText(l.text, tw)
+		for i, ch := range chunks {
+			nl := l
+			nl.text = ch
+			if i > 0 {
+				nl.key = ""
+			}
+			out = append(out, nl)
+		}
+	}
+	return out
+}
+
+// wrapText cuts s into pieces at most w columns wide, at characters.
+func wrapText(s string, w int) []string {
+	if lineedit.Width(s) <= w {
+		return []string{s}
+	}
+	var out []string
+	var cur strings.Builder
+	cw := 0
+	for _, r := range s {
+		rw := lineedit.Width(string(r))
+		if cw+rw > w && cur.Len() > 0 {
+			out = append(out, cur.String())
+			cur.Reset()
+			cw = 0
+		}
+		cur.WriteRune(r)
+		cw += rw
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
 }

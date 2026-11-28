@@ -108,7 +108,6 @@ func TestSetErrors(t *testing.T) {
 		{"escape-time", "", false, Flags{}, "empty value"},
 		{"status-left", "", false, Flags{}, "empty value"},
 		{"@q", "", false, Flags{}, "empty value"},
-		{"@q", "", true, Flags{}, "empty value"},
 		{"base-index", "1", true, Flags{OnlyIfUnset: true}, "already set: base-index"}, // set first below
 		{"nosuch", "", true, Flags{Unset: true}, "invalid option: nosuch"},
 		{"mouse", "maybe", true, Flags{Quiet: true}, "bad value: maybe"}, // -q hides only unknown options
@@ -432,5 +431,25 @@ func TestCheckSet(t *testing.T) {
 		if got := fmt.Sprint(err); tc.err == "" && err != nil || tc.err != "" && got != tc.err {
 			t.Errorf("CheckSet(%s %q): %v, want %q", tc.name, tc.value, err, tc.err)
 		}
+	}
+}
+
+// tmux 3.8 (measured): "" is a value for a user option and a string; -a
+// on an array adds each comma-separated part.
+func TestEmptyAndCommaAppend(t *testing.T) {
+	v := New()
+	mustSet(t, v, "@e", "", Flags{})
+	mustSet(t, v, "status-left", "", Flags{})
+	if !v.IsSet("@e") || v.String("@e") != "" || v.String("status-left") != "" {
+		t.Errorf("@e %v %q, status-left %q", v.IsSet("@e"), v.String("@e"), v.String("status-left"))
+	}
+	mustSet(t, v, "terminal-overrides", ",x:Tc", Flags{Append: true})
+	mustSet(t, v, "terminal-overrides", ",a:b,c:d", Flags{Append: true})
+	if got := v.Array("terminal-overrides"); !slices.Equal(got, []string{"linux*:AX@", "x:Tc", "a:b", "c:d"}) {
+		t.Errorf("terminal-overrides %q", got)
+	}
+	mustSet(t, v, "status-left", ",z", Flags{Append: true}) // a string: as it is
+	if got := v.String("status-left"); got != ",z" {
+		t.Errorf("status-left %q", got)
 	}
 }

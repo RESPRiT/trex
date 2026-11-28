@@ -149,3 +149,33 @@ func TestSpecCheck(t *testing.T) {
 		t.Errorf("exec good: %v, ran %d", err, ran)
 	}
 }
+
+// bind-key's words as tmux 3.8 takes them (measured).
+func TestParseWordsSemicolons(t *testing.T) {
+	r := tmuxRegistry()
+	for _, tc := range []struct {
+		words []string
+		want  string
+	}{
+		{[]string{"display", "a;", "display", "b"}, "display a ; display b"},
+		{[]string{"display", "a;"}, "display a"},
+		{[]string{"display", "a;;", "display", "b"}, "display 'a;' ; display b"},
+		{[]string{"display", "a ;", "display", "b"}, "display 'a ' ; display b"},
+		{[]string{"display", "a;b"}, "display 'a;b'"},
+		{[]string{"display", "a;", ";", "display", "b"}, "display a ; display b"},
+		{[]string{"# a ; b"}, ""},
+		{[]string{"#;"}, ""},
+		{[]string{"display a ; ; display b"}, "display a ; display b"},
+		{[]string{"display a ;;"}, "display a"},
+	} {
+		l, err := r.ParseWords(tc.words)
+		if err != nil || l.String() != tc.want {
+			t.Errorf("ParseWords(%q) = %q, %v; want %q", tc.words, l.String(), err, tc.want)
+		}
+	}
+	for _, words := range [][]string{{";"}, {" ; "}, {"; display a"}, {";;"}} {
+		if _, err := r.ParseWords(words); err == nil || err.Error() != "syntax error" {
+			t.Errorf("ParseWords(%q): %v", words, err)
+		}
+	}
+}

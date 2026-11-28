@@ -21,6 +21,10 @@ const (
 	SrcPrompt                // a prompt's accepted template
 	SrcConfig                // the config
 	SrcModeKey               // a pane mode's key table, a prompt one opened, or mouse motion or a release
+	// SrcFile is a config file's command (config.go), run at startup or
+	// by source-file: only commands marked Spec.Config run, the rest are
+	// skipped (runRest), and none waits its turn (mustQueue).
+	SrcFile
 )
 
 // isUse reports whether a command from s is the user using this client
@@ -55,6 +59,8 @@ type Ctx struct {
 
 	// untilView ends pane once a ViewChanging command has run (withPromptPane).
 	untilView bool
+	// conf is the config file running, for commands from one (SrcConfig).
+	conf *confRun
 }
 
 // listRun is one running command list. Each runList has its own, so a
@@ -293,10 +299,11 @@ func (c *Client) startList(r *listRun, l command.List) error {
 }
 
 // mustQueue reports whether l, to run on x, must wait its turn behind
-// the lists waiting (waitView): some wait, no mouse event ran it, and it
-// may change the view (mayChangeView).
+// the lists waiting (waitView): some wait, no mouse event ran it, it
+// isn't a config file's (which changes no view: see runRest), and it may
+// change the view (mayChangeView).
 func (c *Client) mustQueue(x *Ctx, l command.List) bool {
-	return len(c.lists) > 0 && x.Mouse == nil && mayChangeView(l)
+	return len(c.lists) > 0 && x.Mouse == nil && x.Src != SrcFile && mayChangeView(l)
 }
 
 // mayChangeView reports whether a command of l may change the view: its
@@ -339,6 +346,23 @@ func (c *Client) runRest(r *listRun, l command.List) error {
 		}
 		cmd := l[0]
 		l = l[1:]
+		if x.Src == SrcFile && x.conf != nil {
+			// Every command a load runs counts, at any depth.
+			if err := x.conf.r.load.count(); err != nil {
+				return err
+			}
+		}
+		if x.Src == SrcFile && cmd.Spec != nil && !cmd.Spec.Config {
+			// A config file runs only the commands marked for it
+			// (Spec.Config): any other is skipped, and the list goes on
+			// (if-shell's commands included).
+			x.reportSkip(cmd.Spec.Name + ": not run from a config file")
+			if ins := r.inserted; len(ins) > 0 {
+				r.inserted = nil
+				l = append(ins[:len(ins):len(ins)], l...)
+			}
+			continue
+		}
 		// Something runs after it: the rest, or lists waiting their turn
 		// behind this one (waitView).
 		r.more = len(l) > 0 || r.followed || r.queued && len(c.lists) > 1

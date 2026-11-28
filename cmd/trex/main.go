@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -43,14 +44,23 @@ func main() {
 	truecolor := flag.Bool("truecolor", detectTruecolor(), "use 24-bit color")
 	mouse := flag.Bool("mouse", true, "use the mouse, like tmux's mouse option (-mouse=false leaves it to the terminal)")
 	title := flag.Bool("title", true, "set the terminal's title, like tmux's set-titles on (-title=false leaves it alone)")
+	var files fileList
+	flag.Var(&files, "f", "read this config file instead of the default ones (repeatable)")
+	tmuxConf := flag.Bool("tmux-conf", true, "read tmux's config file before trex's (-tmux-conf=false: trex's only)")
 	flag.Usage = usage
 	flag.Parse()
 	// -prefix given, even as its default, is applied as set -g prefix
 	// (client.Options.Prefix); without it the prefix is the option's.
 	prefixFlag := ""
+	var mouseGiven, titleGiven bool
 	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "prefix" {
+		switch f.Name {
+		case "prefix":
 			prefixFlag = *prefix
+		case "mouse":
+			mouseGiven = true
+		case "title":
+			titleGiven = true
 		}
 	})
 	// Before any server call, so a bad prefix creates no session.
@@ -74,6 +84,21 @@ func main() {
 	if len(args) > 0 {
 		cmd, args = args[0], args[1:]
 	}
+	// The config files, read and parsed before connecting: a -f file that
+	// doesn't exist ends trex here.
+	var cfg *client.Config
+	if cmd == "attach" || cmd == "a" || cmd == "new" {
+		paths := []client.ConfigPath(files)
+		if len(files) == 0 {
+			paths = defaultConfigFiles(os.Getenv("HOME"), os.Getenv("XDG_CONFIG_HOME"), *tmuxConf, exists)
+		}
+		var err error
+		if cfg, err = client.LoadConfig(paths); err != nil {
+			fatal(fmt.Errorf("config: %w", err))
+		}
+	}
+	opts := client.Options{Prefix: prefixFlag, Truecolor: *truecolor, Mouse: *mouse, Titles: *title,
+		MouseGiven: mouseGiven, TitleGiven: titleGiven, Config: cfg}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	conn, err := rex.Dial(ctx, *socket, version)
@@ -99,7 +124,7 @@ func main() {
 		if err != nil {
 			fatal(err)
 		}
-		attach(conn, id, client.Options{Prefix: prefixFlag, Truecolor: *truecolor, Mouse: *mouse, Titles: *title})
+		attach(conn, id, opts)
 	case "new":
 		payload := map[string]any{
 			"initial_windows": []any{map[string]any{"layout": map[string]any{"block": map[string]any{"flavor": "com.superlogical.terminal.shell"}}}},
@@ -113,7 +138,7 @@ func main() {
 		if err := conn.Call(context.Background(), "session.create", payload, &res); err != nil {
 			fatal(err)
 		}
-		attach(conn, res.SessionID, client.Options{Prefix: prefixFlag, Truecolor: *truecolor, Mouse: *mouse, Titles: *title})
+		attach(conn, res.SessionID, opts)
 	default:
 		usage()
 		os.Exit(2)
@@ -258,6 +283,70 @@ func resolve(conn *rex.Conn, target string) (string, error) {
 		return matches[0].SessionID, nil
 	}
 	return "", fmt.Errorf("%q matches %d sessions", target, len(matches))
+}
+
+// fileList is -f: config files, in order, each required.
+type fileList []client.ConfigPath
+
+func (l *fileList) String() string {
+	var ps []string
+	for _, p := range *l {
+		ps = append(ps, p.Path)
+	}
+	return strings.Join(ps, ",")
+}
+
+func (l *fileList) Set(path string) error {
+	*l = append(*l, client.ConfigPath{Path: path, Required: true})
+	return nil
+}
+
+// defaultConfigFiles are the config files read without -f, in order:
+// tmux's (tmuxConfigFile; unless -tmux-conf=false), then trex's own,
+// $XDG_CONFIG_HOME/trex/trex.conf or ~/.config/trex/trex.conf. Never the
+// system's tmux file. A default file that doesn't exist is passed over.
+func defaultConfigFiles(home, xdg string, tmuxConf bool, exists func(string) bool) []client.ConfigPath {
+	var paths []client.ConfigPath
+	if tmuxConf {
+		for _, p := range tmuxConfigFiles(home, xdg, exists) {
+			paths = append(paths, client.ConfigPath{Path: p})
+		}
+	}
+	if xdg == "" && home != "" {
+		xdg = filepath.Join(home, ".config")
+	}
+	if xdg != "" {
+		paths = append(paths, client.ConfigPath{Path: filepath.Join(xdg, "trex", "trex.conf")})
+	}
+	return paths
+}
+
+// tmuxConfigFiles is which of tmux's config files trex reads: the first
+// that exists of ~/.tmux.conf, $XDG_CONFIG_HOME/tmux/tmux.conf and
+// ~/.config/tmux/tmux.conf (docs/PLAN.md: "or"). tmux reads every one
+// that exists, in that order (measured): to do so, return them all.
+func tmuxConfigFiles(home, xdg string, exists func(string) bool) []string {
+	var cands []string
+	if home != "" {
+		cands = append(cands, filepath.Join(home, ".tmux.conf"))
+	}
+	if xdg != "" {
+		cands = append(cands, filepath.Join(xdg, "tmux", "tmux.conf"))
+	}
+	if home != "" {
+		cands = append(cands, filepath.Join(home, ".config", "tmux", "tmux.conf"))
+	}
+	for _, p := range cands {
+		if exists(p) {
+			return []string{p}
+		}
+	}
+	return nil
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 func detectTruecolor() bool {

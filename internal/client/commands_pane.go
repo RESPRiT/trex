@@ -10,7 +10,8 @@ import (
 )
 
 func init() {
-	commands.Register(command.Spec{Name: "split-window", Alias: "splitw", Flags: "c:hvt:", Usage: "[-hv] [-c start-directory] [-t target-pane]", ViewChanging: true}, cmdSplitWindow)
+	commands.Register(command.Spec{Name: "split-window", Alias: "splitw", Flags: "c:hvt:", MaxArgs: -1,
+		Usage: "[-hv] [-c start-directory] [-t target-pane]", ViewChanging: true, Check: checkNoShellCommand("split-window")}, cmdSplitWindow)
 	commands.Register(command.Spec{Name: "select-pane", Alias: "selectp", Flags: "DLRUt:", Usage: "[-DLRU] [-t target-pane]", ViewChanging: true}, cmdSelectPane)
 	commands.Register(command.Spec{Name: "resize-pane", Alias: "resizep", Flags: "Zt:", Usage: "[-Z] [-t target-pane]", ViewChanging: true}, cmdResizePane)
 	commands.Register(command.Spec{Name: "kill-pane", Alias: "killp", Flags: "t:", Usage: "[-t target-pane]", ViewChanging: true}, cmdKillPane)

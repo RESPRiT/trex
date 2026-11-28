@@ -12,7 +12,7 @@ import (
 
 func init() {
 	commands.Register(command.Spec{Name: "display-message", Alias: "display", Flags: "aCIjlNpvc:d:F:t:", MaxArgs: 1,
-		Usage: "[-aCIjlNpv] [-c target-client] [-d delay] [-F format] [-t target-pane] [message]"}, cmdDisplayMessage)
+		Usage: "[-aCIjlNpv] [-c target-client] [-d delay] [-F format] [-t target-pane] [message]", Config: true}, cmdDisplayMessage)
 }
 
 // displayDefault is tmux's default display-message line, reduced to the

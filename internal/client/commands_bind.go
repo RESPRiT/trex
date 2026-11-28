@@ -3,7 +3,6 @@ package client
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/RESPRiT/trex/internal/command"
 	"github.com/RESPRiT/trex/internal/keys"
@@ -12,9 +11,9 @@ import (
 
 func init() {
 	commands.Register(command.Spec{Name: "bind-key", Alias: "bind", Flags: "nrN:T:", MinArgs: 1, MaxArgs: -1,
-		Usage: "[-nr] [-T key-table] [-N note] key [command [argument ...]]"}, cmdBindKey)
+		Usage: "[-nr] [-T key-table] [-N note] key [command [argument ...]]", Config: true, Reparses: reparseBindKey}, cmdBindKey)
 	commands.Register(command.Spec{Name: "unbind-key", Alias: "unbind", Flags: "anqT:", MaxArgs: 1,
-		Usage: "[-anq] [-T key-table] key"}, cmdUnbindKey)
+		Usage: "[-anq] [-T key-table] key", Config: true}, cmdUnbindKey)
 }
 
 // bindTable is the table bind-key and unbind-key act on: -T's, else root
@@ -51,9 +50,10 @@ func bindKeyName(s string) (string, error) {
 // (measured): with nothing after the key, the key's binding, if any,
 // keeps its commands and takes -N's note and -r (changed in place, so it
 // stays whose it was: a default, or the send-prefix -prefix bound); one
-// word that holds only ; (bind x \;, bind x ';') is "syntax error" and
-// changes nothing; one empty or blank word (”), or several words that
-// are all ; (bind x \; \;), bind the key to nothing, which swallows it.
+// word starting with ; (bind x \;, bind x '; display a') is "syntax
+// error" and changes nothing (ParseWords); an empty word, a blank one or
+// a comment ('#;'), or several words that are all ;, bind the key to
+// nothing, which swallows it.
 //
 // The list must resolve entirely now, or the bind fails and the key
 // keeps the binding it had, as tmux does for an unknown command: every
@@ -84,9 +84,6 @@ func cmdBindKey(x *Ctx, a *command.Args) error {
 	l, err := commands.ParseWords(words)
 	if err != nil {
 		return err
-	}
-	if len(l) == 0 && len(words) == 1 && strings.Contains(words[0], ";") {
-		return errors.New("syntax error")
 	}
 	x.c.tables.Table(table).Bind(command.Binding{Key: name, Cmds: l, Note: note, Repeat: a.Has('r')})
 	x.c.bindingsChanged(table)

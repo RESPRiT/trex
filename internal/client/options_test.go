@@ -231,7 +231,7 @@ func TestTmuxAliases(t *testing.T) {
 		"lastp":      "not supported in trex: last-pane",
 		"displayp":   "not supported in trex: display-panes",
 		"run 'ls'":   "not supported in trex: run-shell",
-		"source x":   "not supported in trex: source-file",
+		"run 'x'":    "not supported in trex: run-shell",
 		"set-hook x": "not supported in trex: set-hook",
 		"sel":        "ambiguous command: sel, could be: select-layout, select-pane, select-window",
 	} {

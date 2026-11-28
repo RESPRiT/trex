@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -34,6 +35,21 @@ func TestBadPrefixBeforeServer(t *testing.T) {
 		t.Fatalf("succeeded: %s", out)
 	}
 	if got := strings.TrimSpace(string(out)); got != "trex: prefix: unknown key: junk" {
+		t.Errorf("output %q", got)
+	}
+}
+
+// A -f file that doesn't exist ends trex before it dials the server.
+func TestMissingConfigBeforeServer(t *testing.T) {
+	dir := t.TempDir()
+	sock, conf := filepath.Join(dir, "none.sock"), filepath.Join(dir, "nope.conf")
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), "HOME="+dir, "XDG_CONFIG_HOME=", "TREX_TEST_MAIN=1", "TREX_TEST_ARGS=-S "+sock+" -f "+conf+" new")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("succeeded: %s", out)
+	}
+	if got := strings.TrimSpace(string(out)); got != "trex: config: "+conf+": no such file or directory" {
 		t.Errorf("output %q", got)
 	}
 }
@@ -109,5 +125,42 @@ func TestPrintSessions(t *testing.T) {
 	want := "LABEL              ID\nwork               s1\nevilgpj.exe        s2\ntwo lines and tab  s3\n"
 	if got := b.String(); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Without -f: tmux's first existing file (unless -tmux-conf=false), then
+// trex's own.
+func TestDefaultConfigFiles(t *testing.T) {
+	have := map[string]bool{}
+	exists := func(p string) bool { return have[p] }
+	paths := func(home, xdg string, tmuxConf bool) []string {
+		var out []string
+		for _, p := range defaultConfigFiles(home, xdg, tmuxConf, exists) {
+			if p.Required {
+				t.Errorf("%s is required", p.Path)
+			}
+			out = append(out, p.Path)
+		}
+		return out
+	}
+	check := func(what string, got []string, want ...string) {
+		t.Helper()
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", what, got, want)
+		}
+	}
+	check("none exist", paths("/h", "", true), "/h/.config/trex/trex.conf")
+	have["/h/.config/tmux/tmux.conf"] = true
+	check("~/.config/tmux", paths("/h", "", true), "/h/.config/tmux/tmux.conf", "/h/.config/trex/trex.conf")
+	have["/x/tmux/tmux.conf"] = true
+	check("XDG first", paths("/h", "/x", true), "/x/tmux/tmux.conf", "/x/trex/trex.conf")
+	have["/h/.tmux.conf"] = true
+	check("~/.tmux.conf first", paths("/h", "/x", true), "/h/.tmux.conf", "/x/trex/trex.conf")
+	check("-tmux-conf=false", paths("/h", "/x", false), "/x/trex/trex.conf")
+	var l fileList
+	l.Set("a.conf")
+	l.Set("b.conf")
+	if len(l) != 2 || !l[0].Required || l.String() != "a.conf,b.conf" {
+		t.Errorf("-f list %+v", l)
 	}
 }

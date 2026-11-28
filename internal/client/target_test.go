@@ -744,7 +744,7 @@ func TestTargetCommands(t *testing.T) {
 		{"select-pane -t :.+", []call{{"session.focus_next_pane", `{"session_id":"sess","wrap":true}`}}, ""},
 		{"select-pane -t :0.7", nil, "can't find pane: 7"},
 		{"select-pane -t %1", nil, "can't find pane: %1"},
-		{"select-pane -t ~", nil, "no marked target"},
+		{"select-pane -t '~'", nil, "no marked target"}, // quoted: ~ alone is $HOME, as in tmux
 		{"kill-pane -t .1", []call{{"block.close", `{"block_id":"b2","session_id":"sess","undoable":true}`}}, ""},
 		{"killp -t zsh", []call{{"block.close", `{"block_id":"b1","session_id":"sess","undoable":true}`}}, ""},
 		{"kill-pane -t 7", nil, "can't find pane: 7"},

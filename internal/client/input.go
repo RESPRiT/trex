@@ -312,9 +312,11 @@ func (c *Client) isPrefix(k uv.Key) bool { return c.prefixOf(k) != "" }
 // mode table if it has a mode, then the root table. Only the root table
 // forwards unbound keys to the pane. During a repeat (repeat.go) only a
 // repeatable key comes here with the table pending: handleInput ends the
-// repeat for any other key first. A prefix key with no binding in the
-// pending table keeps the prefix pending, as in tmux 3.8 (measured:
-// unbind C-b, then C-b C-b c makes a window).
+// repeat for any other key first. A key the pending table doesn't bind
+// keeps the prefix pending if it is a prefix key (tmux 3.8, measured:
+// unbind C-b, then C-b C-b c makes a window), else runs the root table's
+// binding if there is one (bind -n F7 ..., then C-b F7), else is
+// swallowed.
 func (c *Client) handleKey(k uv.Key) {
 	if c.table == "root" && c.isPrefix(k) {
 		c.enterPrefix(k)
@@ -332,7 +334,13 @@ func (c *Client) handleKey(k uv.Key) {
 		c.table = "root"
 		c.dirty = true
 		if b == nil {
-			return // as tmux: back to the root table, the key swallowed, no message
+			// tmux 3.8: a key the pending table doesn't bind runs the
+			// root table's binding, in a pane mode or not; one neither
+			// binds is swallowed, with no message.
+			if rb := c.binding("root", c.keyName(k, func(n string) bool { return c.binding("root", n) != nil })); rb != nil {
+				c.runBinding(SrcKey, rb, k)
+			}
+			return
 		}
 		c.runTableBinding(table, b, k, again)
 		return

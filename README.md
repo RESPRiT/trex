@@ -99,7 +99,7 @@ apply). trex's own commands follow tmux's defaults, after the prefix
 command line in tmux's syntax, such as `split-window -h` or
 `select-window -t 2`; several commands can be joined with ` ; `. The
 commands are trex's (those its key bindings run, plus `list-keys` and
-the binding and option commands below), by their tmux names, aliases,
+the binding, option and config commands below), by their tmux names, aliases,
 or any prefix unambiguous among tmux's commands; an unknown one shows
 `unknown command: …`, one of tmux's that trex lacks `not supported in
 trex: …`, and nothing on the line runs. The first
@@ -148,8 +148,8 @@ name as its own (so its automatic name stops; an empty name, `prefix ,`
 with the prompt emptied or `rename-window ''`, gives it back), where
 tmux renames the new window.
 
-Bindings and options are set with tmux's commands, at the prompt for
-now (a config file comes next). `bind-key` (`bind`) binds a key in the
+Bindings and options are set with tmux's commands, in a config file
+(below) or at the prompt. `bind-key` (`bind`) binds a key in the
 prefix table, `-n` the root table or `-T` any table, to a command list:
 the words after the key, with `\;` between commands, or one quoted
 command line; `-N` gives it a note for `prefix ?` and `-r` makes it
@@ -209,8 +209,11 @@ trex's default: programs' copies and copy mode's reach your terminal;
 `mouse` is kept but the mouse goes on or off only when trex attaches
 (`-mouse`). A value trex refuses says why on the status line
 (`mode-keys: trex has vi keys only`); the rest of tmux's options are
-kept with no effect, silently. Nothing reads them back yet:
-`show-options` comes with the config file.
+kept with no effect, silently. `show-options` (`show`) shows them as
+tmux prints them, over the screen in `prefix ?`'s viewer: with `-g`
+every option of the scope (`-s` server, `-w` window, else session and
+the user options), without it only those set; `-v` the values alone; a
+name for one option.
 
 As in tmux, `set -g prefix` changes no binding: after `set -g prefix
 C-a`, the default `C-b send-prefix` stays, so `C-a C-b` sends `C-a`, and
@@ -224,15 +227,137 @@ keeps it pending, as in tmux: after `unbind C-b`, `C-b C-b c` makes a
 window. The pending prefix shows the key pressed, the prefix or
 `prefix2`.
 
-Nothing keeps bindings or options between runs yet. `unbind -a`, or
+Bindings and options set at the prompt last until trex ends; a config
+file sets them at each start. `unbind -a`, or
 `set -g prefix None` with no `prefix2`, leaves no key that reaches the
 prompt, and so does a prefix a terminal without the kitty keyboard
 protocol can't send as such: Ctrl+Shift+letter (`C-A`), `C-i` (it sends
 Tab), `C-m` (Enter) or `C-[` (Escape), about which trex warns when the
 prefix is set to one. Detach goes with the prompt: end trex from a
 shell in another pane or terminal (`kill` its process; a `SIGTERM` or `SIGHUP` restores the
-terminal) or close the terminal, then attach again, with the default
-bindings.
+terminal) or close the terminal, then attach again (with `-f
+/dev/null`, which reads nothing, if the config file did it).
+
+### Config files
+
+trex reads tmux's config syntax at startup, before it connects: the
+first of `~/.tmux.conf`, `$XDG_CONFIG_HOME/tmux/tmux.conf` and
+`~/.config/tmux/tmux.conf` that exists (tmux reads every one of them
+that exists; trex, so far, one), then its own,
+`$XDG_CONFIG_HOME/trex/trex.conf` or `~/.config/trex/trex.conf`, so
+trex's file can change what tmux's did. Never the system's tmux file.
+`-tmux-conf=false` skips tmux's file; `-f FILE` (repeatable) reads the
+files named instead of all of these, and one that doesn't exist stops
+trex; `-f /dev/null` reads nothing. Only a regular file is read (a FIFO,
+a device or a socket is refused, never opened); a default file that
+doesn't exist is passed over silently; one that is a directory,
+unreadable or larger than 1 MiB is reported, and startup goes on. The
+files run over the default bindings, and then `-prefix`, `-mouse` and
+`-title`, if given, are applied over them.
+
+The syntax is tmux's: one command per line or several joined with `;`,
+`\` at a line's end to continue it (in single quotes and comments too),
+`#` comments, single and double quotes (with `\ooo` octal escapes), `{
+}` blocks (`bind x { split-window -h ; select-pane -L }`, over several
+lines too, with `%if` and assignments inside), `~` and `$VAR` or
+`${VAR}` (bare or in double quotes, never in single quotes),
+`NAME=value` and `%hidden NAME=value`, which set trex's own variables
+when they run (the environment it started with, overlaid; never passed
+to panes, which trex can't do; never by a line only checked, bound or
+`source-file -n`), and `%if`, `%elif`, `%else`, `%endif`, on their
+own lines or on one, judged as the file is read with the formats
+`if-shell -F` knows plus `#{==:a,b}`, `#{!=:a,b}`, `#{host}` and
+`#{host_short}`; a `%if` with any other format (`#{version}`: trex is not
+tmux) runs none of its branches, its `%else` included, and the status
+line says so (`1 condition not understood`). The prompt expands `~` and
+`$VAR` too, as tmux's does. `source-file` (`source`) reads more files: a
+relative path is relative to trex's working directory, from a file too,
+as tmux resolves it; a glob reads every match; `-q` passes over a
+missing file, and with several paths a missing one is reported and the
+others are read; `-n` only checks the file; files nest at most 50 deep,
+as in tmux; a file already being read isn't read again inside itself;
+and one load (the files read at startup, or one `source-file` from the
+prompt or a key, with all they source) reads at most 200 files and runs
+at most 20,000 commands, then stops, saying so.
+
+What runs from a config file, at startup or through `source-file`
+(from the prompt or a key too), and at any depth of `if-shell`, is only
+`set-option`, `set-window-option`, `bind-key`, `unbind-key`,
+`source-file`, `if-shell -F` and `display-message`: everything else is
+skipped (`new-window: not run from a config file`). trex runs no shell
+command, ever: plugins (tpm), `run-shell`, `if-shell "uname ..."` and
+`#(...)` do nothing.
+
+Errors work differently from tmux, on purpose. A file with an error in
+its structure (an unterminated quote or `{`, an unbalanced `%if`, an
+unknown `%directive`, an unreadable escape or `${`, `~user` for no such
+user) runs none of its commands, as in tmux; but where tmux also runs
+nothing of a file with an unknown command, a bad flag or too many
+arguments, trex reports that line and carries on with the rest. Each
+problem is reported as `file:line: message`: as an error if tmux would
+refuse it too (an unknown command, a bad flag, a bad option or value, a
+failed bind), or as skipped if only trex can't do it: a tmux command
+trex doesn't have (`run-shell`, `last-window`...), a flag tmux takes and
+trex doesn't (`resize-pane -L: not supported in trex`), a command given
+to `new-window` or `split-window` (`trex runs no command given to it`),
+`send-keys` with keys, a copy-mode command tmux has and trex doesn't,
+`if-shell` without `-F` or with a format trex can't judge,
+`source-file -F`, an option with no effect in trex or a value it
+refuses, a `%if` it can't judge, and every command not in the list
+above. trex doesn't judge what it doesn't run: a bad flag on a command
+not run from a file (`new-window -Q`, `run-shell -Q x`) is skipped too,
+and a style trex doesn't use (`set -g status-style bogus`) is taken
+unchecked. Unlike tmux, trex accepts a byte order mark (tmux refuses
+one), CR LF line ends everywhere (tmux takes them on ordinary lines but
+not after a `%if`, `%else` or `%endif`), a CR LF inside quotes as LF, and
+a `\` before a CR LF as a continuation (tmux's isn't); an unterminated
+quote is refused, where tmux takes the rest of the file into it; the
+target tokens `{end}`, `{last}` and the others the manual lists are
+taken unquoted, where tmux reads them as a `{ }` block; and `NAME=value`
+inside a `{ }` block applies when the block runs (then seen by what runs
+after it), where tmux applies it as the file is parsed. After startup, or a `source-file`, with errors or
+conditions trex couldn't judge, the status line says how many (`config:
+2 errors (C-a : show-messages)`; after the reload binding below,
+`reloaded; config: ...`); skips alone say nothing. `show-messages`
+(`showmsgs`) lists them all, a header line for each load (`loaded
+~/.tmux.conf: 0 errors, 7 skipped`), newest last, wrapped to the
+screen, the last 2,000 lines; they are in the log (`TREX_LOG`) too. To
+reload, `source-file ~/.tmux.conf` at the prompt or bound to a key
+(`bind r source-file ~/.tmux.conf \; display "reloaded"`); as in tmux, a
+binding removed from the file stays bound until unbound.
+
+Known limits: values expanded from variables appear in error messages
+and in the log; the startup message lasts `display-time` like any
+other; only the first of tmux's files is read.
+
+What this changed at the prompt, and in a binding's command string, as
+tmux parses them: `~` and `$VAR` expand (`'$VAR'` doesn't); `\101` is an
+octal escape (and `\1` an error); `{ ... }` is a block (`bind x {
+kill-pane }`), except the manual's target tokens (`{end}`, `{last}`,
+`{up-of}`...), so `-t {logs}` is a block, not a window named `{logs}`
+(write `-t logs`); a word starting `%` and a letter is a directive
+(`display %x` is a syntax error); `NAME=value` sets a variable, as
+tmux's prompt does; a `\` before a newline continues the line in single
+quotes and comments too.
+
+Prompt templates (`command-prompt`, `prefix ,` and `$`) put each answer
+in so that, wherever a placeholder sits inside quotes or `{ }` blocks, at
+any depth of the commands parsed again when they run (`if-shell`'s
+commands, `bind-key`'s), the command that finally takes it gets the
+answer as exactly one argument (or part of one), byte for byte, with
+nothing in it expanded and no command added, and the answer can't change
+which arguments are parsed again. A template where that can't be held
+is refused, when bound or opened: a placeholder in a nested
+`command-prompt`'s template (write it `\%%` in double quotes for the
+inner prompt), in a `{ }` block given to a command that doesn't parse it
+again, starting an argument of `if-shell` or `bind-key` where a flag,
+the key or the condition is read (unless after `--`), ending a
+`bind-key` word, or in a comment inside an argument parsed again (a
+placeholder in a comment of the template itself is left alone, as tmux
+leaves it: the comment is never run). A bare `%%` (outside quotes, not
+nested) is a fragment of command line by design, as in tmux: the answer
+`a ; kill-pane` runs both. Variables (`NAME=value`) are at most 1,000;
+past that an assignment is an error.
 
 A key bound with `-r` repeats, as in tmux: after it, the keys of its
 table work without the prefix for `repeat-time` (500 ms), counted again
@@ -324,8 +449,8 @@ program has mouse reporting off (or in copy mode) selects from where the
 button went down, entering copy mode if need be, and letting go copies
 the selection to your terminal's clipboard and leaves copy mode. These
 are tmux's bindings, written with `if-shell -F` as tmux writes them,
-but with quoted commands where tmux uses `{ }` blocks, which trex
-doesn't parse. trex's `if-shell` takes only `-F`, with conditions built
+but with quoted commands where tmux's use `{ }` blocks (`list-keys`
+shows them so). trex's `if-shell` takes only `-F`, with conditions built
 from `#{pane_in_mode}`, `#{alternate_on}`, `#{mouse_any_flag}`,
 `#{||:…}`, `#{&&:…}` and `#{!:…}`; any other format makes it fail with
 an error naming it, rather than quietly taking the other branch.
@@ -395,7 +520,9 @@ target (`-t work` looks for a window called work: use `-t work:`).
 | `^` / `$` | the first / last window | `-t ^`, `-t :$` |
 | `+` / `-`, `+N` / `-N` | the next / previous window or pane, or N on, wrapping | `-t +`, `-t .-2` |
 
-The long forms `{start}`, `{end}`, `{next}` and `{previous}` work too. As
+The long forms `{start}`, `{end}`, `{next}` and `{previous}` work too
+(tmux reads them unquoted as a `{ }` block, so there they must be
+quoted, `'{end}'`; trex takes them either way). As
 in tmux, a lone `$` is a session ID (`can't find session: $`): the last
 window is `:$`. A bare word is a pane of the current window if it can be
 (`-t 1` is pane 1), else a window (its focused pane), except `{start}`,

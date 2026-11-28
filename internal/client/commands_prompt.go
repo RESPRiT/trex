@@ -26,7 +26,7 @@ import (
 
 func init() {
 	commands.Register(command.Spec{Name: "command-prompt", Flags: "1NPI:T:p:", MaxArgs: 1, TakesInput: true,
-		Usage: "[-1NP] [-I inputs] [-p prompts] [-T prompt-type] [template]", Check: checkCommandPrompt}, cmdCommandPrompt)
+		Usage: "[-1NP] [-I inputs] [-p prompts] [-T prompt-type] [template]", Check: checkCommandPrompt, Reparses: reparseCommandPrompt}, cmdCommandPrompt)
 	bindDefault("prefix", ":", "command-prompt", "Prompt for a command")
 }
 
@@ -39,7 +39,7 @@ func init() {
 // key and -N only digits. The default prompt is the template's first word
 // in parentheses, or ":" without a template.
 //
-// The answers go into the template (see command.ExpandTemplate), which
+// The answers go into the template (see expandTemplate), which
 // is then parsed and run against the pane the prompt was opened on, even
 // if another pane has the focus by then, until a command that may change
 // the view has run (withPromptPane); but a prompt opened while lists
@@ -128,7 +128,12 @@ func cmdCommandPrompt(x *Ctx, a *command.Args) error {
 	resume := x.Suspend()
 	o.Done = func(c *Client, answers []string) {
 		defer resume()
-		l, err := commands.Parse(command.ExpandTemplate(template, answers))
+		filled, err := expandTemplate(template, answers)
+		if err != nil {
+			c.flash(err.Error())
+			return
+		}
+		l, err := commands.Parse(filled)
 		if err != nil {
 			c.flash(err.Error())
 			return

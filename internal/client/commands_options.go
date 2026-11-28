@@ -1,7 +1,6 @@
 package client
 
 import (
-	"fmt"
 	"log"
 	"strings"
 
@@ -11,9 +10,9 @@ import (
 
 func init() {
 	commands.Register(command.Spec{Name: "set-option", Alias: "set", Flags: "aFgopqst:uUw", MinArgs: 1, MaxArgs: 2,
-		Usage: "[-aFgopqsuUw] [-t target-pane] option [value]", Check: checkSetOption}, cmdSetOption)
+		Usage: "[-aFgopqsuUw] [-t target-pane] option [value]", Check: checkSetOption, Config: true}, cmdSetOption)
 	commands.Register(command.Spec{Name: "set-window-option", Alias: "setw", Flags: "aFgoqt:u", MinArgs: 1, MaxArgs: 2,
-		Usage: "[-aFgoqu] [-t target-window] option [value]", Check: checkSetOption}, cmdSetOption)
+		Usage: "[-aFgoqu] [-t target-window] option [value]", Check: checkSetOption, Config: true}, cmdSetOption)
 }
 
 // cmdSetOption is set-option and set-window-option: it sets an option
@@ -33,11 +32,16 @@ func cmdSetOption(x *Ctx, a *command.Args) error {
 		log.Printf("set-option: %q: no such option (-q)", name)
 	case r.Refused != "":
 		log.Printf("set-option: %q %q not taken: %s", r.Def.Name, value, r.Refused)
-		if x.Src != SrcConfig {
+		if x.Src != SrcConfig && x.Src != SrcFile {
 			x.c.flash(r.Def.Name + ": " + r.Refused)
+		} else {
+			x.reportSkip(r.Def.Name + ": " + r.Refused)
 		}
 	case r.Def.Class == options.Accepted:
 		log.Printf("set-option: %q has no effect in trex", r.Def.Name)
+		if x.Src == SrcFile {
+			x.reportSkip(r.Def.Name + ": no effect in trex")
+		}
 	case r.Changed && r.Def.Class == options.Supported:
 		x.c.optionChanged(x, r.Def.Name)
 	}
@@ -68,9 +72,9 @@ func setArgs(a *command.Args) (name, value string, hasValue bool, f options.Flag
 func checkSetOption(a *command.Args) error {
 	name, value, hasValue, f := setArgs(a)
 	if a.Has('F') && strings.Contains(value, "#") {
-		return fmt.Errorf("set-option -F: trex doesn't expand formats: %s", value)
+		return unsupportedf("set-option -F: trex doesn't expand formats: %s", value)
 	}
-	if name == "" {
+	if len(a.Positional) == 0 {
 		return nil // the spec's argument count refuses it first
 	}
 	return options.CheckSet(name, value, hasValue, f)

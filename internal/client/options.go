@@ -74,6 +74,10 @@ type optState struct {
 	setAside    *command.Binding
 	// rep is bind-key -r's repeat (repeat.go).
 	rep repeatState
+	// confMsgs is the config files' errors and skips (config.go), and
+	// confFlash a load's summary waiting to be shown (flashConfig).
+	confMsgs  []confMsg
+	confFlash string
 }
 
 // initOptions sets up the options for a new client: tmux's defaults with
@@ -87,14 +91,31 @@ func (c *Client) initOptions() error {
 		}
 	}
 	c.loadPrefixes()
-	c.opt.Set("mouse", onOff(c.opts.Mouse), true, options.Flags{})
+	c.runStartupConfig(c.opts.Config)
+	return c.applyFlags()
+}
+
+// applyFlags applies the command line's flags over the options, as
+// startup values (options.Values.SetStartup: not the user's for -o, and
+// what -u goes back to): -prefix, and -mouse, which is the mouse at
+// attach.
+func (c *Client) applyFlags() error {
+	// The mouse at attach: -mouse if given, else the config's, else the
+	// default (Options.Mouse, true from the command line).
+	if !c.opts.MouseGiven && c.opt.IsSet("mouse") {
+		c.opts.Mouse = c.opt.Flag("mouse")
+	} else {
+		c.opt.SetStartup("mouse", onOff(c.opts.Mouse))
+	}
+	if c.opts.TitleGiven {
+		c.opt.SetStartup("set-titles", onOff(c.opts.Titles))
+	}
 	if c.opts.Prefix != "" {
 		if err := c.applyPrefixFlag(c.opts.Prefix); err != nil {
 			return err
 		}
 		c.warnPrefix("prefix", c.prefix, c.prefixName)
 	}
-	c.opt.Baseline() // what trex set itself isn't the user's, for -o
 	return nil
 }
 
@@ -139,7 +160,7 @@ func (c *Client) applyPrefixFlag(spelling string) error {
 		return fmt.Errorf("prefix: unknown key: %s", spelling)
 	}
 	old := c.prefixName
-	if _, err := c.opt.Set("prefix", name, true, options.Flags{}); err != nil {
+	if err := c.opt.SetStartup("prefix", name); err != nil {
 		return fmt.Errorf("prefix: %w", err)
 	}
 	c.loadPrefixes()
@@ -302,7 +323,7 @@ func (c *Client) optionChanged(x *Ctx, name string) {
 			}
 		}
 	case "mouse":
-		if x.Src != SrcConfig {
+		if x.Src != SrcConfig && x.Src != SrcFile {
 			c.flash("mouse: trex turns the mouse on or off only when it attaches (-mouse)")
 		}
 	}

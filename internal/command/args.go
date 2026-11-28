@@ -24,6 +24,16 @@ type Spec struct {
 	// waiting for the view: it takes effect before the keys typed after
 	// it arrive.
 	TakesInput bool
+	// Config allows the command in a config file (one run at startup or
+	// by source-file): any other is skipped there, at any depth (if-shell's
+	// commands included). Only commands that change nothing but trex's own
+	// bindings, options and messages are marked.
+	Config bool
+	// Reparses, if set, says which of the command's positional arguments
+	// it parses again when it runs, as command lines, commands' words or
+	// command-prompt templates: every command that does must say so, as
+	// prompt templates follow placeholders through them (Nesting).
+	Reparses func(*Args) Reparse
 	// Check, if set, checks parsed arguments for what can only fail
 	// whenever the command runs (a mode command that doesn't exist, a
 	// template that can't parse), returning the error running it would
@@ -115,7 +125,7 @@ func (s *Spec) Parse(args []string) (*Args, error) {
 		for j, ch := range w[1:] {
 			ok, value := s.flag(ch)
 			if !ok {
-				return nil, s.errorf("unknown flag -%c", ch)
+				return nil, &FlagError{Cmd: s.Name, Flag: ch, err: s.errorf("unknown flag -%c", ch)}
 			}
 			if !value {
 				a.flags[byte(ch)] = append(a.flags[byte(ch)], "")
@@ -141,6 +151,15 @@ func (s *Spec) Parse(args []string) (*Args, error) {
 	}
 	return a, nil
 }
+
+// FlagError is Parse's error for a flag the command doesn't take.
+type FlagError struct {
+	Cmd  string
+	Flag rune
+	err  error
+}
+
+func (e *FlagError) Error() string { return e.err.Error() }
 
 // errorf returns an error in tmux's form, followed by the usage.
 func (s *Spec) errorf(format string, args ...any) error {

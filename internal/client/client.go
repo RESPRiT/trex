@@ -48,6 +48,12 @@ type Options struct {
 	// Titles sets the outer terminal's title to the session, window and
 	// pane, like tmux's set-titles on (see queueTitle).
 	Titles bool
+	// MouseGiven and TitleGiven say -mouse and -title were given: they
+	// then win over the config's mouse and set-titles.
+	MouseGiven, TitleGiven bool
+	// Config is the config files cmd/trex read (LoadConfig), run before
+	// the first frame, over the default tables and before the flags.
+	Config *Config
 }
 
 // paneState is a block's mirror and its data stream. Every stream is
@@ -326,7 +332,7 @@ func newClient(opts Options) (*Client, error) {
 	if err := c.initOptions(); err != nil {
 		return nil, err
 	}
-	c.input.p.Mouse = opts.Mouse
+	c.input.p.Mouse = c.opts.Mouse // as the config and -mouse left it
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.setLink(nil, "")
 	return c, nil
@@ -413,7 +419,7 @@ func attach(l link, clientID, session string, in, out *os.File, opts Options) (e
 	}
 	defer restoreTerm(fd, state)
 
-	t := newTerminal(out, opts.Truecolor, opts.Mouse)
+	t := newTerminal(out, opts.Truecolor, c.opts.Mouse)
 	if err := t.Enter(); err != nil {
 		return err
 	}
@@ -857,8 +863,27 @@ const maxMessage = 512
 // long for the row is cut.
 func (c *Client) flash(msg string) { c.flashFor(msg, c.displayTime()) }
 
+// joinConfigFlash puts a config load's summary waiting (flashConfig) before
+// msg, or stands for it when msg is empty.
+func (c *Client) joinConfigFlash(msg string) string {
+	if c.confFlash == "" {
+		return msg
+	}
+	// The notice first: a long message is cut at its end, not the notice.
+	if msg != "" {
+		msg = c.confFlash + "; " + msg
+	} else {
+		msg = c.confFlash
+	}
+	c.confFlash = ""
+	return msg
+}
+
 // flashFor is flash for d rather than display-time; 0 until a key.
 func (c *Client) flashFor(msg string, d time.Duration) {
+	if msg = c.joinConfigFlash(msg); msg == "" {
+		return
+	}
 	c.message = capMessage(msg)
 	log.Printf("message: %q", c.message)
 	c.dirty = true

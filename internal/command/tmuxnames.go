@@ -1,6 +1,7 @@
 package command
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,6 +19,36 @@ var tmuxNames = func() map[string]string {
 	}
 	return m
 }()
+
+// TmuxHasFlag reports whether tmux's command cmd takes the flag, as its
+// usage line from list-commands shows (-x or [-abc]).
+func TmuxHasFlag(cmd string, flag rune) bool {
+	full, ok := tmuxNames[cmd]
+	if !ok {
+		return false
+	}
+	for _, c := range tmuxCommands {
+		if c[0] != full {
+			continue
+		}
+		for _, tok := range strings.FieldsFunc(c[2], func(r rune) bool { return r == ' ' || r == '[' || r == ']' || r == '|' }) {
+			if len(tok) > 1 && tok[0] == '-' && tok[1] != '-' && strings.ContainsRune(tok[1:], flag) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// TmuxCopyModeCommand reports whether tmux's manual lists name as a
+// copy-mode command (send-keys -X).
+func TmuxCopyModeCommand(name string) bool { return tmuxCopyModeCommands[name] }
+
+// ErrUnsupported is what a command tmux has and trex doesn't fails with
+// ("not supported in trex: NAME"), and what other refusals of things
+// only trex can't do match (errors.Is): a config counts them as skipped,
+// not as errors.
+var ErrUnsupported = errors.New("not supported in trex")
 
 // IsTmuxCommand reports whether name is one of tmux's command names or
 // aliases, and returns the command's name.
@@ -42,7 +73,7 @@ func (r *Registry[C]) lookupTmux(name string) (*entry[C], error) {
 		if e := r.byName[full]; e != nil {
 			return e, nil
 		}
-		return nil, fmt.Errorf("not supported in trex: %s", full)
+		return nil, fmt.Errorf("%w: %s", ErrUnsupported, full)
 	}
 	var found []string
 	if name != "" {
@@ -64,35 +95,64 @@ func (r *Registry[C]) lookupTmux(name string) (*entry[C], error) {
 		if e := r.byName[found[0]]; e != nil {
 			return e, nil
 		}
-		return nil, fmt.Errorf("not supported in trex: %s", found[0])
+		return nil, fmt.Errorf("%w: %s", ErrUnsupported, found[0])
 	}
 	slices.Sort(found)
 	return nil, fmt.Errorf("ambiguous command: %s, could be: %s", name, strings.Join(found, ", "))
 }
 
-// ParseWords makes a command list of words already split, as bind-key
-// takes the words after its key: a single word is a command line, parsed
-// (Parse), so a quoted list or a {} block's text works; otherwise a word
-// that is exactly ";" separates commands, as tmux's bind-key takes \;.
+// ParseWords makes a command list of words already split, as tmux 3.8's
+// bind-key takes the words after its key (measured, in a file and at its
+// prompt alike):
+//
+//   - A single word is a command line, parsed (Parse), so a quoted list or
+//     a { } block's text works; one whose first non-blank byte is ; is a
+//     syntax error (bind x '; display a', bind x ';'), and one that is
+//     empty, only blanks or a comment ('# a ; b') makes an empty list.
+//   - Otherwise a word that is exactly ";" separates commands, and so does
+//     one ; at the end of a word, which it leaves (display a\; display b,
+//     display "a;"; a\;\; leaves a;).
+//
 // No words make an empty list.
 func (r *Registry[C]) ParseWords(words []string) (List, error) {
 	if len(words) == 1 {
+		if strings.HasPrefix(strings.TrimLeft(words[0], " \t\r\n"), ";") {
+			return nil, errors.New("syntax error")
+		}
 		return r.Parse(words[0])
 	}
-	var l List
-	start := 0
-	for i := 0; i <= len(words); i++ {
-		if i < len(words) && words[i] != ";" {
-			continue
-		}
-		if i > start {
-			c, err := r.Resolve(words[start:i])
+	var (
+		l    List
+		argv []string
+	)
+	end := func() error {
+		if len(argv) > 0 {
+			c, err := r.Resolve(argv)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			l = append(l, c)
+			argv = nil
 		}
-		start = i + 1
+		return nil
+	}
+	for _, w := range words {
+		switch {
+		case w == ";":
+			if err := end(); err != nil {
+				return nil, err
+			}
+		case strings.HasSuffix(w, ";"):
+			argv = append(argv, w[:len(w)-1])
+			if err := end(); err != nil {
+				return nil, err
+			}
+		default:
+			argv = append(argv, w)
+		}
+	}
+	if err := end(); err != nil {
+		return nil, err
 	}
 	return l, nil
 }

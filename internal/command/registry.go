@@ -45,8 +45,30 @@ type entry[C any] struct {
 type Registry[C any] struct {
 	byName  map[string]*entry[C]
 	byAlias map[string]*entry[C]
-	tmux    bool // UseTmuxNames
+	tmux    bool        // UseTmuxNames
+	expand  *Expand     // SetExpand
+	conf    ConfOptions // SetConfig: %if
+	limit   func() *int // SetLimit
 }
+
+// SetLimit makes every Parse expand within the budget limit returns (an
+// Expand.Limit), asked afresh for each parse; with none set, a parse may
+// expand defaultParseLimit bytes.
+func (r *Registry[C]) SetLimit(limit func() *int) { r.limit = limit }
+
+// defaultParseLimit is what one Parse may expand with no SetLimit.
+const defaultParseLimit = 1 << 20
+
+// SetConfig gives Parse what ParseConfig needs beyond the expansion: a
+// command line, a binding's command string or a { } block's source is
+// parsed as a config file, as tmux parses one (%if, NAME=value, which is
+// the command AssignCommand).
+func (r *Registry[C]) SetConfig(o ConfOptions) { r.conf = o }
+
+// SetExpand makes Parse expand as SplitExpand does with e (nil: not at
+// all), as tmux expands ~ and $VAR in whatever it parses: a prompt line,
+// a key binding's command string, if-shell's commands.
+func (r *Registry[C]) SetExpand(e *Expand) { r.expand = e }
 
 // NewRegistry returns an empty registry.
 func NewRegistry[C any]() *Registry[C] {
@@ -149,15 +171,31 @@ func (r *Registry[C]) Resolve(argv []string) (Command, error) {
 	return Command{Spec: e.spec, Args: a, Argv: argv}, nil
 }
 
-// Parse splits src into commands and resolves each one.
+// Parse parses src as a config file (ParseConfig, with SetExpand's
+// expansion and SetConfig's hooks: %if, NAME=value) and resolves each
+// command.
 func (r *Registry[C]) Parse(src string) (List, error) {
-	argvs, err := Split(src)
+	o := r.conf
+	if r.expand != nil {
+		e := *r.expand
+		if r.limit != nil {
+			e.Limit = r.limit()
+		} else {
+			n := defaultParseLimit
+			e.Limit = &n
+		}
+		o.Expand = &e
+	}
+	cmds, err := ParseConfig(src, o)
 	if err != nil {
 		return nil, err
 	}
-	l := make(List, 0, len(argvs))
-	for _, argv := range argvs {
-		c, err := r.Resolve(argv)
+	l := make(List, 0, len(cmds))
+	for _, cc := range cmds {
+		if cc.Err != nil {
+			return nil, cc.Err
+		}
+		c, err := r.Resolve(cc.Argv)
 		if err != nil {
 			return nil, err
 		}

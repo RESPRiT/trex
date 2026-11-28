@@ -16,7 +16,6 @@ func TestCommandPromptTemplates(t *testing.T) {
 	for _, tmpl := range []string{
 		`select-pane -%%`,
 		`send-keys -X %%`,
-		`command-prompt '%%'`,
 		`if -F '#{pane_in_mode}' '%%' 'display notmode'`,
 		`next-window %%`,
 		`%%`, `%1`, `%9`, `%1 %2 %3 %4 %5 %6 %7 %8 %9`, `%%%`, `display '%%'`, `display "%%"`,
@@ -33,6 +32,7 @@ func TestCommandPromptTemplates(t *testing.T) {
 		`split-window -l 1 ; display %%`: "command split-window: unknown flag -l (usage: split-window [-hv] [-c start-directory] [-t target-pane])",
 		`display a ; send-keys C-l`:      "send-keys: only -X and -M are supported",
 		`rename-window 'a`:               "unterminated single quote",
+		`command-prompt '%%'`:            "template: in a nested command-prompt's template (%%)",
 		`if -F '#{nope}' '%%'`:           "", // reached: only the name is judged
 	} {
 		err := runCmd(c, SrcPrompt, "bind x command-prompt "+quoteWord(tmpl))
@@ -129,9 +129,9 @@ func TestChecksEmptyArgs(t *testing.T) {
 func TestIfShellFormatChecks(t *testing.T) {
 	c, _ := testClient(t, "")
 	for line, want := range map[string]string{
-		`bind x if -F '#{pane_in_mode' new-window`:    "if-shell: unterminated format: #{pane_in_mode",
-		`bind x if -F '#{==:#{pane_in_mode},1}' next`: "if-shell: unsupported format: #{==:#{pane_in_mode},1}",
-		`bind x if -F '#{||:1,#{alternate_on' next`:   "if-shell: unterminated format: #{||:1,#{alternate_on",
+		`bind x if -F '#{pane_in_mode' new-window`:   "if-shell: unterminated format: #{pane_in_mode",
+		`bind x if -F '#{m:#{pane_in_mode},1}' next`: "if-shell: unsupported format: #{m:#{pane_in_mode},1}",
+		`bind x if -F '#{||:1,#{alternate_on' next`:  "if-shell: unterminated format: #{||:1,#{alternate_on",
 	} {
 		if err := runCmd(c, SrcPrompt, line); err == nil || err.Error() != want {
 			t.Errorf("%s: %v, want %q", line, err, want)
@@ -210,5 +210,99 @@ func TestSetOptionBindCheck(t *testing.T) {
 		}
 	}); len(got) != 3 {
 		t.Errorf("bound %v", got)
+	}
+}
+
+// The prefix then a key the prefix table lacks runs the root table's
+// binding, in copy mode or not (tmux 3.8); one neither binds is
+// swallowed.
+func TestPrefixThenRoot(t *testing.T) {
+	c, rec := copyClient(t)
+	mustRun(t, c, "bind -n F7 next-window")
+	press(c, "C-b", "F7")
+	checkCalls(t, "C-b F7", rec.calls, nextCall)
+	rec.calls = nil
+	press(c, "C-b", "F8")
+	checkCalls(t, "C-b F8", rec.calls)
+	mustRun(t, c, "copy-mode")
+	press(c, "C-b", "F7")
+	checkCalls(t, "C-b F7 in copy mode", rec.calls, nextCall)
+	if c.paneModes["b0"] == nil || c.table != "root" {
+		t.Errorf("mode %v, table %q", c.paneModes["b0"], c.table)
+	}
+}
+
+// bind's words split at a ; ending a word, as tmux does.
+func TestBindSemicolonWords(t *testing.T) {
+	c, _ := testClient(t, "")
+	mustRun(t, c, `bind x display a\; display b`, `bind y display "a;"`, `bind z '#;'`)
+	for k, want := range map[string]string{"x": "display a ; display b", "y": "display a", "z": ""} {
+		if b := c.binding("prefix", k); b == nil || b.Cmds.String() != want {
+			t.Errorf("%s: %+v", k, b)
+		}
+	}
+	if err := runCmd(c, SrcPrompt, `bind x '; display a'`); err == nil || err.Error() != "syntax error" {
+		t.Errorf("leading ;: %v", err)
+	}
+}
+
+// set -u goes back to a flag's startup value; Check refuses no value
+// for an option that doesn't toggle, and an empty name.
+func TestUnsetToStartup(t *testing.T) {
+	c, _ := testClient(t, "C-a")
+	mustRun(t, c, "set -g prefix C-s", "set -gu prefix")
+	if c.prefixName != "C-a" {
+		t.Errorf("prefix after -u: %q", c.prefixName)
+	}
+	mustRun(t, c, "set -g mouse on", "set -gu mouse")
+	if c.opt.Flag("mouse") {
+		t.Error("mouse after -u isn't -mouse's off")
+	}
+	for line, want := range map[string]string{
+		"bind x set -g prefix": "empty value",
+		"bind x set -g '' x":   "invalid option: ",
+		"set -g prefix":        "empty value",
+	} {
+		if err := runCmd(c, SrcPrompt, line); err == nil || err.Error() != want {
+			t.Errorf("%s: %v, want %q", line, err, want)
+		}
+	}
+	mustRun(t, c, "bind x set -g mouse")
+}
+
+// A name with what the parser expands or groups ($, ~, { }, a trailing
+// backslash) reaches the server exactly, typed into prefix , or $ or
+// shown there (the templates' answers are quoted for where they go).
+func TestRenamePromptExpansionSafe(t *testing.T) {
+	for _, name := range []string{"$HOME", "${HOME}x", "~", "~/x", "a{b}", "{", "}", `x\`, `\`, "$", "%if 1", "a\\\nb"} {
+		for _, k := range []string{",", "$"} {
+			c, rec := testClient(t, "")
+			press(c, "C-b", k, "C-u")
+			typeText(c, strings.ReplaceAll(name, "\n", ""))
+			press(c, "Enter")
+			want := []labelCall{{"w0", strings.ReplaceAll(name, "\n", "")}}
+			if k == "$" {
+				want = []labelCall{{"", strings.ReplaceAll(name, "\n", "")}}
+			}
+			if got := labelCalls(t, rec.calls); !slices.Equal(got, want) || len(rec.calls) != 1 {
+				t.Errorf("%s %q: sent %v, message %q", k, name, rec.calls, c.message)
+			}
+		}
+	}
+}
+
+// A template nesting its answer in an if-shell's double quotes: the
+// answer arrives as one argument, unexpanded.
+func TestPromptNestedAnswer(t *testing.T) {
+	c, _ := testClient(t, "")
+	for _, answer := range []string{`' ; test-prompt-record INJECTED ; display '`, "$HOME", "~", "}", `x\`} {
+		promptRecord = nil
+		openPrompt(t, c, `command-prompt "if -F 1 \"test-prompt-record '%%'\""`)
+		typeText(c, answer)
+		press(c, "Enter")
+		pump(c)
+		if !slices.Equal(promptRecord, []string{answer}) {
+			t.Errorf("%q: recorded %q, message %q", answer, promptRecord, c.message)
+		}
 	}
 }
