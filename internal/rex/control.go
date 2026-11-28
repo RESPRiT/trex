@@ -61,7 +61,7 @@ type result struct {
 
 // Conn is a control connection.
 type Conn struct {
-	Socket   string // unix socket path, reused for data connections
+	Socket   string // unix socket path
 	ClientID string
 
 	ws      *websocket.Conn
@@ -79,21 +79,41 @@ type Conn struct {
 
 	errMu sync.Mutex
 	err   error
+
+	// dial opens a connection to the server, for the control connection
+	// and every data connection. Tests use an in-memory network.
+	dial dialFunc
 }
 
-func unixHTTPClient(socket string) *http.Client {
+type dialFunc func(ctx context.Context) (net.Conn, error)
+
+func unixDialer(socket string) dialFunc {
+	return func(ctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", socket)
+	}
+}
+
+func httpClient(dial dialFunc) *http.Client {
 	return &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", socket)
+			return dial(ctx)
 		},
+		// Each dial makes a new Transport, so keeping a connection for
+		// reuse would leak it: a refused upgrade (not 101) would leave it,
+		// and its goroutines, in an idle pool nothing uses again.
+		DisableKeepAlives: true,
 	}}
 }
 
 // Dial opens a control connection over the server's unix socket.
 func Dial(ctx context.Context, socket, version string) (*Conn, error) {
+	return dial(ctx, socket, version, unixDialer(socket))
+}
+
+func dial(ctx context.Context, socket, version string, d dialFunc) (*Conn, error) {
 	ws, _, err := websocket.Dial(ctx, "ws://localhost/api/control", &websocket.DialOptions{
-		HTTPClient:      unixHTTPClient(socket),
+		HTTPClient:      httpClient(d),
 		Subprotocols:    []string{"rex.control.v1"},
 		CompressionMode: websocket.CompressionDisabled,
 	})
@@ -120,6 +140,7 @@ func Dial(ctx context.Context, socket, version string) (*Conn, error) {
 	}
 	c := &Conn{
 		Socket:    socket,
+		dial:      d,
 		ws:        ws,
 		pending:   map[string]chan result{},
 		Events:    make(chan Event, 1024),

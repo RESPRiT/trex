@@ -40,6 +40,10 @@ type paneState struct {
 	err    error
 }
 
+// opened goes on an unbuffered channel. A stream's reader sends it before
+// its first chunk, so the send completes only when the loop receives it, and
+// the loop registers the pane (handleOpened) before it can select that chunk
+// or a RestartError, which handleChunk would otherwise drop.
 type opened struct {
 	block  string
 	p      *pane.Pane
@@ -150,7 +154,7 @@ func newClient(opts Options) (*Client, error) {
 		tables:     tables,
 		table:      "root",
 		wake:       make(chan struct{}, 1),
-		openedCh:   make(chan opened, 16),
+		openedCh:   make(chan opened), // must stay unbuffered: see opened
 		chunkCh:    make(chan chunk, 256),
 		inputCh:    make(chan uv.Event, 256),
 	}
@@ -450,7 +454,7 @@ func (c *Client) open(block string) {
 		for {
 			data, err := s.Read(context.Background())
 			c.chunkCh <- chunk{block: block, data: data, err: err}
-			if err != nil {
+			if _, restart := err.(*rex.RestartError); err != nil && !restart {
 				return
 			}
 		}
@@ -471,6 +475,18 @@ func (c *Client) handleOpened(o opened) {
 func (c *Client) handleChunk(ch chunk) {
 	ps := c.panes[ch.block]
 	if ps == nil || ps.p == nil {
+		return
+	}
+	if rs, ok := ch.err.(*rex.RestartError); ok {
+		// The stream started over with a new snapshot: rebuild the pane.
+		log.Printf("stream %s: %v", ch.block, rs)
+		ps.p.Close()
+		c.dirty = true
+		if ps.p, ps.err = pane.New(ch.block, rs.Nonce); ps.err != nil {
+			log.Printf("open %s: %v", ch.block, ps.err)
+			ps.stream.Close()
+			c.panes[ch.block] = &paneState{err: ps.err}
+		}
 		return
 	}
 	if ch.err != nil {

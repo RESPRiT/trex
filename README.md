@@ -79,5 +79,5 @@ make linux-amd64   # dist/trex-linux-amd64, cross-compiled with zig cc
 ## Not yet
 
 Floating layers, mouse, scrollback/copy mode, connecting to a remote server
-directly (over Tailscale), images, Lua prompts (`rex.ui.pick`), a session
-picker, and stream resume after a dropped connection.
+directly (over Tailscale), images, Lua prompts (`rex.ui.pick`), and a session
+picker.
