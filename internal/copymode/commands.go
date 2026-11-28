@@ -132,6 +132,12 @@ func (v *View) acquireDown(px, py int) {
 	v.updateCursor(px, min(cy, yy))
 }
 
+// MoveTo puts the cursor at p, scrolling only if its row is out of view,
+// as a search does (window_copy_scroll_to).
+func (v *View) MoveTo(p Pos) {
+	v.scrollTo(clamp(p.X, 0, v.sx), clamp(p.Y, 0, v.rows-1))
+}
+
 // scrollTo puts the cursor at (px, py), scrolling only if py is out of
 // view (window_copy_scroll_to).
 func (v *View) scrollTo(px, py int) {

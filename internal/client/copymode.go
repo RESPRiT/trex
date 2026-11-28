@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -30,6 +31,11 @@ func init() {
 	for _, b := range copyModeViKeys {
 		bindDefault("copy-mode-vi", b.key, "send-keys -X "+b.cmd, b.note)
 	}
+	// The binding strings are tmux 3.8's key-bindings.c's, except that
+	// tmux binds these with a {} block; the quoted template is parsed
+	// again after substitution, which keeps a ' in the search intact.
+	bindDefault("copy-mode-vi", "/", `command-prompt -P -T search -p'(search down)' "send -X search-forward -- '%%'"`, "Search down")
+	bindDefault("copy-mode-vi", "?", `command-prompt -P -T search -p'(search up)' "send -X search-backward -- '%%'"`, "Search up")
 }
 
 // copyModeViKeys are tmux 3.8's default copy-mode-vi bindings for the
@@ -79,6 +85,8 @@ var copyModeViKeys = []struct{ key, cmd, note string }{
 	{"{", "previous-paragraph", "Previous paragraph"},
 	{"}", "next-paragraph", "Next paragraph"},
 	{"P", "toggle-position", "Show or hide the position"},
+	{"n", "search-again", "Repeat the last search"},
+	{"N", "search-reverse", "Repeat the last search the other way"},
 	{"r", "refresh-now", "Refresh from the pane"},
 	{"q", "cancel", "Exit copy mode"},
 	{"C-c", "cancel", "Exit copy mode"},
@@ -90,9 +98,15 @@ var copyModeViKeys = []struct{ key, cmd, note string }{
 	{"C-j", "cancel", "Exit copy mode"},
 }
 
-// stylePosition is tmux's default mode-style, which the position
-// indicator uses.
-var stylePosition = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 0}, Bg: render.Color{Kind: render.ColorPalette, V: 3}}
+var (
+	// stylePosition is tmux's default mode-style, which the position
+	// indicator uses.
+	stylePosition = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 0}, Bg: render.Color{Kind: render.ColorPalette, V: 3}}
+	// styleMatch and styleCurrentMatch are tmux's default
+	// copy-mode-match-style and copy-mode-current-match-style.
+	styleMatch        = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 0}, Bg: render.Color{Kind: render.ColorPalette, V: 6}}
+	styleCurrentMatch = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 0}, Bg: render.Color{Kind: render.ColorPalette, V: 5}}
+)
 
 // cmdCopyMode puts a pane in copy mode, as tmux's copy-mode: -u pages up
 // (also when already in copy mode), -e exits when scrolling reaches the
@@ -111,6 +125,7 @@ func cmdCopyMode(x *Ctx, a *command.Args) error {
 		if m, err = newCopyMode(block, p); err != nil {
 			return fmt.Errorf("copy-mode: %w", err)
 		}
+		m.c = x.c
 		m.v.ExitAtBottom = a.Has('e')
 		m.v.HidePosition = a.Has('H')
 		x.c.setPaneMode(block, m)
@@ -141,10 +156,29 @@ type copyMode struct {
 	closed bool // after Close, nothing may touch term or rs
 	// scratch is the frame a rect smaller than the copy is drawn through.
 	scratch *render.Frame
+
+	// search is the search state, text the whole copy's text for it
+	// (made on the first search, dropped when the copy changes), and
+	// count the match count shown, -1 for none, made off the loop (see
+	// startCount).
+	c      *Client // the client, to post the count to
+	search copymode.Search
+	text   *copymode.Text
+	// viewText is the text of just the rows in view (from viewTop of
+	// viewGrid), for the highlights when there is no whole text.
+	viewText *copymode.Text
+	viewTop  int
+	viewGrid *termGrid
+	// recountTimer makes the count again a moment after the last resize.
+	recountTimer *timer
+	count        int
+	partial      bool
+	countGen     int
+	countCancel  context.CancelFunc
 }
 
 func newCopyMode(block string, p *pane.Pane) (*copyMode, error) {
-	m := &copyMode{block: block}
+	m := &copyMode{block: block, count: -1}
 	rs, err := libghostty.NewRenderState()
 	if err != nil {
 		return nil, err
@@ -219,11 +253,19 @@ func (m *copyMode) viewState() viewState {
 // Command runs a copy-mode command, redrawing if it changed anything.
 // Nothing touches the terminal after a command that exited: recompress
 // checks closed.
-func (m *copyMode) Command(x *Ctx, cmd string, _ []string, n int) error {
+func (m *copyMode) Command(x *Ctx, cmd string, args []string, n int) error {
 	if m.closed {
 		return nil
 	}
 	defer m.recompress()
+	// tmux parses a copy-mode command's arguments with getopt, where --
+	// ends the flags; none of these commands has a flag.
+	if len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	}
+	if copymode.IsSearchCommand(cmd) {
+		return m.searchCommand(x.c, cmd, args, n)
+	}
 	if cmd == "refresh-now" {
 		p := x.c.pane(m.block)
 		if p == nil {
@@ -232,7 +274,9 @@ func (m *copyMode) Command(x *Ctx, cmd string, _ []string, n int) error {
 		if err := m.clone(p); err != nil {
 			return fmt.Errorf("refresh-now: %w", err)
 		}
+		m.dropText()
 		m.v.Refresh(m.grid, m.grid.sy)
+		m.recount()
 		x.c.dirty = true
 		return nil
 	}
@@ -248,6 +292,10 @@ func (m *copyMode) Command(x *Ctx, cmd string, _ []string, n int) error {
 		x.c.exitPaneMode(m.block)
 		return nil
 	}
+	if copymode.ClearsSearch(cmd) && m.search.Marking {
+		m.clearSearch()
+		x.c.dirty = true
+	}
 	if m.viewState() != before {
 		x.c.dirty = true
 	}
@@ -260,6 +308,7 @@ func (m *copyMode) Draw(d PaneDraw) (render.Cursor, error) {
 	if m.closed {
 		return render.Cursor{}, nil
 	}
+	defer m.recompress() // after the highlights read rows
 	if d.Pane != nil {
 		m.follow(d.Pane.Cols, d.Pane.Rows)
 	}
@@ -276,6 +325,7 @@ func (m *copyMode) Draw(d PaneDraw) (render.Cursor, error) {
 		if _, err := d.PD.Draw(d.F, m.rs, r.X, r.Y, r.W, r.H, false); err != nil {
 			return render.Cursor{}, err
 		}
+		m.paintMatches(d.F, r.X, r.Y)
 	} else {
 		// The rect is smaller than the copy (another client has the
 		// size, or a resize hasn't arrived yet): draw the part of the
@@ -288,7 +338,11 @@ func (m *copyMode) Draw(d PaneDraw) (render.Cursor, error) {
 	}
 	if !m.v.HidePosition {
 		oy, hsize := m.v.Position()
+		// The count goes if it doesn't fit, then the position.
 		s := "[" + strconv.Itoa(oy) + "/" + strconv.Itoa(hsize) + "]"
+		if full := s + m.searchStatus(); len(full) <= r.W {
+			s = full
+		}
 		if x0 := r.X + r.W - len(s); len(s) <= r.W {
 			// Don't leave half a wide character left of it.
 			if x0 > r.X && d.F.At(x0-1, r.Y).Width == 2 {
@@ -315,6 +369,7 @@ func (m *copyMode) drawWindow(d PaneDraw, off int) error {
 	if _, err := d.PD.Draw(tmp, m.rs, 0, 0, tmp.W, tmp.H, false); err != nil {
 		return err
 	}
+	m.paintMatches(tmp, 0, 0)
 	r := d.Rect
 	d.F.Fill(r.X, r.Y, r.W, r.H, render.Cell{Text: " ", Width: 1})
 	for y := 0; y < r.H && y+off < tmp.H; y++ {
@@ -349,6 +404,7 @@ func (m *copyMode) follow(cols, rows int) {
 		return
 	}
 	m.grid = newTermGrid(m.term)
+	m.dropText()
 	if p, ok := trackedPoint(curRef); ok {
 		cur = copymode.Pos{Y: int(p.Y), X: int(p.X)}
 	}
@@ -356,6 +412,7 @@ func (m *copyMode) follow(cols, rows int) {
 		top = int(p.Y)
 	}
 	m.v.Resize(m.grid, m.grid.sy, cur, top)
+	m.recountLater()
 	m.grid.touched = recompressAfter // a reflow rewrites every page
 	m.recompress()
 }
@@ -383,6 +440,8 @@ func (m *copyMode) Close() {
 		return
 	}
 	m.closed = true
+	m.recountTimer.Stop()
+	m.dropText()
 	freeTerminal(m.term)
 	freeRenderState(m.rs)
 }
@@ -392,7 +451,7 @@ func (m *copyMode) Close() {
 //
 // Reading a row cell by cell costs a few cgo calls per cell, so a motion
 // across many rows would block the loop for seconds. Once scanAfter rows
-// have been read that way (or Blank is asked), one plain-text pass over
+// have been read that way (or RowText is asked), one plain-text pass over
 // the whole screen (tens of milliseconds for 100,000 rows) gives every
 // row's text: rows of printable ASCII, and blank rows, are then built from
 // it, and only the rest read cell by cell. A row with grapheme clusters
@@ -444,27 +503,64 @@ func newTermGrid(t *libghostty.Terminal) *termGrid {
 
 func (g *termGrid) Size() (int, int) { return g.sx, g.rows }
 
-// Blank implements copymode.Blanker. A row with text isn't blank; one
-// without is, unless it holds grapheme clusters the text dropped (a space
-// with a combining mark), when its cells decide.
-func (g *termGrid) Blank(y int) bool {
+// RowText implements copymode.RowTexter from the text pass. A row whose
+// text is empty but that holds grapheme clusters the text dropped (a space
+// with a combining mark) isn't known: its cells decide. Nothing is known
+// once the text pass has failed.
+func (g *termGrid) RowText(y int) ([]byte, bool) {
 	if y < 0 || y >= g.rows {
-		return true
+		return nil, true
 	}
-	if g.scan(); g.scanFailed || len(g.rowText(y)) == 0 && g.graphemes(y) {
-		return lineBlank(g.Line(y))
+	if g.scan(); g.scanFailed {
+		return nil, false
 	}
-	return len(g.rowText(y)) == 0
+	text := g.rowText(y)
+	if len(text) == 0 && g.graphemes(y) {
+		return nil, false
+	}
+	return text, true
 }
 
-// lineBlank reports whether l has no characters, as copymode counts them.
-func lineBlank(l copymode.Line) bool {
-	for _, c := range l.Cells {
-		if c.Width == 0 || (c.Text != "" && c.Text != " ") {
-			return false
-		}
+// RowTail implements copymode.RowTexter: the blank cells that end row y,
+// read from the end, so a row that wraps (it ends with a character)
+// costs a cell or two.
+func (g *termGrid) RowTail(y int) int {
+	if y < 0 || y >= g.rows {
+		return 0
 	}
-	return true
+	n := 0
+	for x := g.sx - 1; x >= 0; x-- {
+		ref, err := g.term.GridRef(libghostty.Point{Tag: libghostty.PointTagScreen, X: uint16(x), Y: uint32(y)})
+		if err != nil {
+			break
+		}
+		if c := cellAt(ref); c.Width != 1 || c.Text != "" && c.Text != " " {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// RowWrapped implements copymode.RowTexter.
+func (g *termGrid) RowWrapped(y int) bool {
+	if y < 0 || y >= g.rows {
+		return false
+	}
+	if l, ok := g.cache[y]; ok {
+		return l.Wrapped
+	}
+	g.touched++
+	ref, err := g.term.GridRef(libghostty.Point{Tag: libghostty.PointTagScreen, Y: uint32(y)})
+	if err != nil {
+		return false
+	}
+	row, err := ref.Row()
+	if err != nil {
+		return false
+	}
+	w, _ := row.Wrap()
+	return w
 }
 
 // graphemes reports whether row y has cells with grapheme clusters.
@@ -617,4 +713,191 @@ func cellAt(ref *libghostty.GridRef) copymode.Cell {
 	}
 	c.Text = string(rs)
 	return c
+}
+
+// countBudget is how long counting the matches may take before the count
+// is partial, as tmux's WINDOW_COPY_SEARCH_ALL_TIMEOUT.
+var countBudget = 200 * time.Millisecond
+
+// Seams for tests: countMatches counts, on the count's goroutine, and
+// countDelivered, if set, is called on the loop as each count arrives,
+// whether it is shown or dropped.
+var (
+	countMatches = func(q *copymode.Query, ctx context.Context, t *copymode.Text, budget time.Duration) (int, bool) {
+		return q.Count(ctx, t, budget)
+	}
+	countDelivered func()
+)
+
+// searchCommand runs a search command (copymode.Search.Do) and starts a
+// new match count when the search is new.
+func (m *copyMode) searchCommand(c *Client, cmd string, args []string, n int) error {
+	m.c = c
+	recount, err := m.search.Do(m.v, m.fullText, cmd, args, n)
+	c.dirty = true
+	if !m.search.Marking {
+		m.stopCount()
+		m.count = -1
+	}
+	if recount {
+		m.startCount(c)
+	}
+	return err
+}
+
+// fullText returns the whole copy's text for searching, made on first
+// use, giving up past deadline. Making it reads every row (the text pass,
+// and each row's wrap flag), which decompresses the copy; the command's
+// recompress compresses it again.
+func (m *copyMode) fullText(deadline time.Time) (*copymode.Text, error) {
+	if m.text == nil {
+		start := time.Now()
+		t, err := copymode.NewTextUntil(m.grid, 0, m.grid.rows, deadline)
+		if err != nil {
+			log.Printf("copy-mode %s: search text: %v after %v", m.block, err, time.Since(start))
+			return nil, err
+		}
+		m.text = t
+		log.Printf("copy-mode %s: search text of %d rows (%d bytes) in %v", m.block, m.grid.rows, m.text.Size(), time.Since(start))
+	}
+	return m.text, nil
+}
+
+// dropText drops the search text, after the copy changed or closed, and
+// stops counting in it. The search itself is kept.
+func (m *copyMode) dropText() {
+	m.stopCount()
+	m.text, m.viewText = nil, nil
+}
+
+// resizeRecountDelay is how long after the last resize the count is made
+// again: a drag resizes many times, and each count needs the whole text.
+const resizeRecountDelay = 100 * time.Millisecond
+
+// recountLater makes the count again once resizing has settled; until
+// then there is none, and the highlights use the text of the view.
+func (m *copyMode) recountLater() {
+	m.count = -1
+	if m.c == nil || !m.search.Marking {
+		return
+	}
+	m.recountTimer.Stop()
+	m.recountTimer = m.c.after(resizeRecountDelay, func() {
+		if !m.closed {
+			m.recount()
+			m.c.dirty = true
+		}
+	})
+}
+
+// recount makes the count again after the copy changed (refresh-now, a
+// resize), as tmux does, if matches are highlighted.
+func (m *copyMode) recount() {
+	m.count = -1
+	if !m.search.Marking || m.search.Query == nil || m.c == nil || m.closed {
+		return
+	}
+	if _, err := m.fullText(time.Now().Add(copymode.SearchBudget)); err != nil {
+		return
+	}
+	m.startCount(m.c)
+}
+
+// clearSearch removes the highlights and the count, as tmux's
+// window_copy_clear_marks.
+func (m *copyMode) clearSearch() {
+	m.search.Clear()
+	m.stopCount()
+	m.count = -1
+}
+
+// startCount counts the matches of the current search off the loop and
+// shows the count when done. The goroutine reads only the text, never
+// the copy, and stops early when the count is no longer wanted (its
+// context is cancelled). A count overtaken by a newer one, or arriving
+// after the highlights cleared or the mode closed, is dropped when it
+// arrives: nothing but the indicator depends on it.
+func (m *copyMode) startCount(c *Client) {
+	m.stopCount()
+	m.count = -1
+	q, t := m.search.Query, m.text
+	if q == nil || t == nil {
+		return
+	}
+	m.countGen++
+	gen := m.countGen
+	ctx, cancel := context.WithCancel(context.Background())
+	m.countCancel = cancel
+	budget := countBudget
+	go func() {
+		n, partial := countMatches(q, ctx, t, budget)
+		c.post(func() {
+			if countDelivered != nil {
+				countDelivered()
+			}
+			if m.closed || gen != m.countGen || !m.search.Marking {
+				return
+			}
+			m.count, m.partial = n, partial
+			c.dirty = true
+		})
+	}()
+}
+
+// stopCount stops a count in progress; its result is dropped.
+func (m *copyMode) stopCount() {
+	m.countGen++
+	if m.countCancel != nil {
+		m.countCancel()
+		m.countCancel = nil
+	}
+}
+
+// searchStatus is what the position indicator adds for the search: the
+// match count, or that the search timed out, following the default
+// copy-mode-position-format in tmux 3.8's options-table.c.
+func (m *copyMode) searchStatus() string {
+	switch {
+	case m.search.TimedOut:
+		return " (timed out)"
+	case m.count > 0 && m.partial:
+		return " (" + strconv.Itoa(m.count) + "+ results)"
+	case m.count > 0:
+		return " (" + strconv.Itoa(m.count) + " results)"
+	}
+	return ""
+}
+
+// paintMatches restyles the cells of the matches in view, drawn with the
+// view's top left at (x0, y0) of f: the match under the cursor in
+// copy-mode-current-match-style, the others in copy-mode-match-style.
+func (m *copyMode) paintMatches(f *render.Frame, x0, y0 int) {
+	if !m.search.Marking {
+		return
+	}
+	t := m.text
+	if t == nil {
+		// No whole text (making it ran out of time): just the rows in
+		// view, kept while the view stays.
+		if m.viewText == nil || m.viewTop != m.v.Top() || m.viewGrid != m.grid {
+			m.viewText = copymode.NewText(m.grid, m.v.Top(), m.v.Top()+m.grid.sy)
+			m.viewTop, m.viewGrid = m.v.Top(), m.grid
+		}
+		t = m.viewText
+	}
+	marks, cur := m.search.Highlights(m.v, t)
+	for i, g := range marks {
+		if g == 0 {
+			continue
+		}
+		x, y := x0+i%m.grid.sx, y0+i/m.grid.sx
+		if x < 0 || y < 0 || x >= f.W || y >= f.H {
+			continue
+		}
+		st := styleMatch
+		if i >= cur[0] && i <= cur[1] {
+			st = styleCurrentMatch
+		}
+		f.Cells[y*f.W+x].Style = st
+	}
 }

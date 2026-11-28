@@ -85,7 +85,7 @@ func cmdResizePane(x *Ctx, a *command.Args) error {
 		return nil
 	}
 	block, err := x.Pane(a)
-	win := x.c.activeWindow()
+	win := x.c.windowOf(block) // the zoom of the window the block is in
 	if err != nil || block == "" || win == nil {
 		return err
 	}

@@ -21,7 +21,36 @@ import (
 // A backslash before a newline joins the lines. Empty commands are dropped.
 //
 // Not supported: tmux's {} blocks, %if, ~ and $VAR expansion.
-func Split(src string) ([][]string, error) {
+func Split(src string) ([][]string, error) { return split(src, nil) }
+
+// scanState is where a byte of a command line is, as Split reads it.
+type scanState byte
+
+const (
+	scanPlain   scanState = iota // outside quotes (a quote mark itself included)
+	scanSingle                   // inside '...'
+	scanDouble                   // inside "..."
+	scanComment                  // in a # comment
+	scanEscaped                  // after a backslash: a character taken as it is
+)
+
+// scanStates returns the state of each byte of src, as Split reads it. A
+// byte after an error (an unterminated quote) is plain.
+func scanStates(src string) []scanState {
+	st := make([]scanState, len(src))
+	split(src, st)
+	return st
+}
+
+// split is Split, recording each byte's state in st if it isn't nil.
+func split(src string, st []scanState) ([][]string, error) {
+	mark := func(from, to int, s scanState) {
+		if st != nil {
+			for k := max(from, 0); k < min(to, len(st)); k++ {
+				st[k] = s
+			}
+		}
+	}
 	var (
 		cmds   [][]string
 		argv   []string
@@ -51,9 +80,11 @@ func Split(src string) ([][]string, error) {
 		case ch == '\n' || ch == ';':
 			endCmd()
 		case ch == '#' && !inWord:
+			start := i
 			for i < len(src) && src[i] != '\n' {
 				i++
 			}
+			mark(start, i, scanComment)
 			endCmd()
 		case ch == '\'':
 			end := strings.IndexByte(src[i+1:], '\'')
@@ -61,6 +92,7 @@ func Split(src string) ([][]string, error) {
 				return nil, errors.New("unterminated single quote")
 			}
 			word.WriteString(src[i+1 : i+1+end])
+			mark(i+1, i+1+end, scanSingle)
 			inWord = true
 			i += end + 1
 		case ch == '"':
@@ -71,11 +103,13 @@ func Split(src string) ([][]string, error) {
 					closed = true
 					break
 				}
+				mark(i, i+1, scanDouble)
 				if src[i] == '\\' {
 					n, err := escape(src[i+1:], &word)
 					if err != nil {
 						return nil, err
 					}
+					mark(i+1, i+1+n, scanEscaped)
 					i += n
 					continue
 				}
@@ -93,6 +127,7 @@ func Split(src string) ([][]string, error) {
 			if err != nil {
 				return nil, err
 			}
+			mark(i+1, i+1+n, scanEscaped)
 			inWord = true
 			i += n
 		default:

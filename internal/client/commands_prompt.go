@@ -1,0 +1,109 @@
+// This file is derived from tmux 3.8's cmd-command-prompt.c, whose
+// copyright and permission notice follow.
+//
+// Copyright (c) 2008 Nicholas Marriott <nicholas.marriott@gmail.com>
+//
+// Permission to use, copy, modify, and distribute this software for any
+// purpose with or without fee is hereby granted, provided that the above
+// copyright notice and this permission notice appear in all copies.
+//
+// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+// WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+// ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+// WHATSOEVER RESULTING FROM LOSS OF MIND, USE, DATA OR PROFITS, WHETHER
+// IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING
+// OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+package client
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/RESPRiT/trex/internal/command"
+)
+
+func init() {
+	commands.Register(command.Spec{Name: "command-prompt", Flags: "1NPI:T:p:", MaxArgs: 1,
+		Usage: "[-1NP] [-I inputs] [-p prompts] [-T prompt-type] [template]"}, cmdCommandPrompt)
+}
+
+// cmdCommandPrompt opens a prompt and runs template with the answers, as
+// tmux's command-prompt: -p gives the prompts (comma-separated, one per
+// answer), -I their starting inputs (likewise), -T the history type
+// ("command" or "search"), -P draws it on the pane's last row instead of
+// the status line (the status line if there is no pane), -1 takes one
+// key and -N only digits. The default prompt is the template's first word
+// in parentheses, or ":" without a template.
+//
+// The answers go into the template (see command.ExpandTemplate), which
+// is then parsed and run against the pane the prompt was opened on, even
+// if another pane has the focus by then. Without a template the answer
+// is the command line. Formats such as #W in -p, -I or the template are
+// not expanded: they are taken literally.
+//
+// The rest of the command list waits for the prompt, and runs after the
+// template has run, or after a cancel. If the template itself waits (a
+// nested command-prompt), the rest of the outer list doesn't wait for it:
+// it runs once the template has been started. A prompt already open is
+// left alone.
+func cmdCommandPrompt(x *Ctx, a *command.Args) error {
+	c := x.c
+	if _, open := c.overlay.(*Prompt); open {
+		return nil
+	}
+	target, err := x.Pane(a)
+	if err != nil {
+		return err
+	}
+	o := PromptOptions{Type: "command", Single: a.Has('1'), Numeric: a.Has('N') && !a.Has('1')}
+	if a.Has('P') {
+		o.Pane = target
+	}
+	if t, ok := a.Get('T'); ok {
+		if t != "command" && t != "search" {
+			return fmt.Errorf("unknown type: %s", t)
+		}
+		o.Type = t
+	}
+	template := "%1"
+	if len(a.Positional) > 0 {
+		template = a.Positional[0]
+	}
+	switch p, ok := a.Get('p'); {
+	case ok:
+		for _, l := range strings.Split(p, ",") {
+			o.Fields = append(o.Fields, PromptField{Label: l + " "})
+		}
+	case len(a.Positional) > 0:
+		word, _, _ := strings.Cut(template, " ")
+		word, _, _ = strings.Cut(word, ",")
+		o.Fields = []PromptField{{Label: "(" + word + ") "}}
+	default:
+		o.Fields = []PromptField{{Label: ":"}}
+	}
+	if in, ok := a.Get('I'); ok {
+		for i, s := range strings.Split(in, ",") {
+			if i < len(o.Fields) {
+				o.Fields[i].Input = s
+			}
+		}
+	}
+	resume := x.Suspend()
+	o.Done = func(c *Client, answers []string) {
+		defer resume()
+		l, err := commands.Parse(command.ExpandTemplate(template, answers))
+		if err != nil {
+			c.flash(err.Error())
+			return
+		}
+		px := c.newCtx(SrcPrompt, withPane(target))
+		if err := c.runList(px, l); err != nil {
+			px.onErr(err)
+		}
+	}
+	o.Cancel = func(*Client) { resume() }
+	c.OpenPrompt(o)
+	return nil
+}

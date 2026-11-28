@@ -34,3 +34,18 @@ func findWindow(v *rex.View, target string) (*rex.Window, error) {
 func findPane(_ *rex.View, target string) (string, error) {
 	return "", fmt.Errorf("can't find pane: %s", target)
 }
+
+// windowOf returns the window of the view holding block, or nil.
+func (c *Client) windowOf(block string) *rex.Window {
+	for i := range c.view.Windows {
+		w := &c.view.Windows[i]
+		for _, l := range w.Layers {
+			for _, b := range l.Blocks {
+				if b.BlockID == block {
+					return w
+				}
+			}
+		}
+	}
+	return nil
+}

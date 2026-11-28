@@ -1,0 +1,417 @@
+package client
+
+import (
+	"strings"
+	"testing"
+
+	uv "github.com/charmbracelet/ultraviolet"
+
+	"github.com/RESPRiT/trex/internal/command"
+	"github.com/RESPRiT/trex/internal/render"
+)
+
+// promptRecord is what test-prompt-record ran with, in order, its
+// arguments joined by spaces; promptArgs the same, apart; promptPanes the
+// pane each ran against (Ctx.Pane).
+var (
+	promptRecord []string
+	promptArgs   [][]string
+	promptPanes  []string
+)
+
+func init() {
+	commands.Register(command.Spec{Name: "test-prompt-record", MaxArgs: -1}, func(x *Ctx, a *command.Args) error {
+		promptRecord = append(promptRecord, strings.Join(a.Positional, " "))
+		promptArgs = append(promptArgs, a.Positional)
+		pane, err := x.Pane(a)
+		if err != nil {
+			return err
+		}
+		promptPanes = append(promptPanes, pane)
+		return nil
+	})
+}
+
+// typeText presses a key for each character of s.
+func typeText(c *Client, s string) {
+	for _, r := range s {
+		c.handleInput(uv.KeyPressEvent{Code: r, Text: string(r)})
+	}
+}
+
+func promptClient(t *testing.T) *Client {
+	t.Helper()
+	c, _ := testClient(t, "ctrl+b")
+	promptRecord, promptArgs, promptPanes = nil, nil, nil
+	t.Cleanup(func() { promptRecord, promptArgs, promptPanes = nil, nil, nil })
+	return c
+}
+
+func openPrompt(t *testing.T, c *Client, line string) *Prompt {
+	t.Helper()
+	if err := run(t, c, line); err != nil {
+		t.Fatal(err)
+	}
+	p, ok := c.overlay.(*Prompt)
+	if !ok {
+		t.Fatalf("%s: overlay %#v", line, c.overlay)
+	}
+	return p
+}
+
+// The answer goes into the template, which runs before the rest of the
+// list; a cancel runs just the rest.
+func TestCommandPromptRuns(t *testing.T) {
+	c := promptClient(t)
+	openPrompt(t, c, `command-prompt -p name "test-prompt-record got '%%'" ; test-prompt-record after`)
+	if len(promptRecord) != 0 {
+		t.Fatalf("ran before the answer: %q", promptRecord)
+	}
+	typeText(c, "it's here")
+	press(c, "Enter")
+	pump(c)
+	if got := strings.Join(promptRecord, "|"); got != "got it's here|after" || c.overlay != nil {
+		t.Errorf("ran %q, overlay %v", got, c.overlay)
+	}
+
+	promptRecord = nil
+	for _, k := range []string{"Escape", "C-c", "C-g", "C-["} {
+		openPrompt(t, c, `command-prompt "test-prompt-record %%" ; test-prompt-record after`)
+		typeText(c, "x")
+		press(c, k)
+		pump(c)
+		if got := strings.Join(promptRecord, "|"); got != "after" || c.overlay != nil {
+			t.Errorf("%s: ran %q, overlay %v", k, got, c.overlay)
+		}
+		promptRecord = nil
+	}
+
+	// Replacing the prompt cancels it too.
+	openPrompt(t, c, `command-prompt "test-prompt-record %%" ; test-prompt-record after`)
+	c.setOverlay(nil)
+	pump(c)
+	if got := strings.Join(promptRecord, "|"); got != "after" {
+		t.Errorf("replaced: ran %q", got)
+	}
+}
+
+// Labels and inputs: -p and -I split at commas into one field each, %1 and
+// %2 take the answers, the default label is the template in parentheses,
+// and without a template the answer is the command.
+func TestCommandPromptFields(t *testing.T) {
+	c := promptClient(t)
+	p := openPrompt(t, c, `command-prompt -p "first,second" -I "a,b" "test-prompt-record %1 %2"`)
+	if p.opts.Fields[0] != (PromptField{"first ", "a"}) || p.opts.Fields[1] != (PromptField{"second ", "b"}) || p.Text() != "a" {
+		t.Errorf("fields %+v, text %q", p.opts.Fields, p.Text())
+	}
+	typeText(c, "1")
+	press(c, "Enter")
+	if p.Text() != "b" || c.overlay != p {
+		t.Errorf("second field %q", p.Text())
+	}
+	press(c, "BSpace")
+	typeText(c, "2")
+	press(c, "Enter")
+	if got := strings.Join(promptRecord, "|"); got != "a1 2" {
+		t.Errorf("ran %q", got)
+	}
+
+	p = openPrompt(t, c, `command-prompt "test-prompt-record x"`)
+	if p.opts.Fields[0].Label != "(test-prompt-record) " {
+		t.Errorf("default label %q", p.opts.Fields[0].Label)
+	}
+	press(c, "Escape")
+	p = openPrompt(t, c, `command-prompt`)
+	if p.opts.Fields[0].Label != ":" || p.opts.Type != "command" {
+		t.Errorf("bare prompt %+v", p.opts)
+	}
+	promptRecord = nil
+	typeText(c, "test-prompt-record typed")
+	press(c, "Enter")
+	if got := strings.Join(promptRecord, "|"); got != "typed" {
+		t.Errorf("ran %q", got)
+	}
+	if err := run(t, c, "command-prompt -T nope"); err == nil || err.Error() != "unknown type: nope" {
+		t.Errorf("bad type: %v", err)
+	}
+}
+
+// A second command-prompt while one is open does nothing.
+func TestCommandPromptAlreadyOpen(t *testing.T) {
+	c := promptClient(t)
+	p := openPrompt(t, c, `command-prompt -p one "test-prompt-record %%"`)
+	if err := run(t, c, `command-prompt -p two "test-prompt-record %%"`); err != nil || c.overlay != p {
+		t.Errorf("second prompt: %v, overlay %#v", err, c.overlay)
+	}
+}
+
+// -1 takes one key, -N digits until another key.
+func TestCommandPromptSingleNumeric(t *testing.T) {
+	c := promptClient(t)
+	for _, tc := range []struct {
+		key, want string
+	}{{"x", "x"}, {"Space", " "}, {"C-a", "\x01"}, {"Enter", "\r"}, {"BSpace", "\x7f"}} {
+		promptRecord = nil
+		openPrompt(t, c, `command-prompt -1 "test-prompt-record '%%'"`)
+		press(c, "Left") // no character: ignored
+		press(c, tc.key)
+		if len(promptRecord) != 1 || promptRecord[0] != tc.want || c.overlay != nil {
+			t.Errorf("-1 %s: ran %q", tc.key, promptRecord)
+		}
+	}
+	promptRecord = nil
+	openPrompt(t, c, `command-prompt -N "test-prompt-record %%"`)
+	typeText(c, "12a")
+	if got := strings.Join(promptRecord, "|"); got != "12" || c.overlay != nil {
+		t.Errorf("-N: ran %q", got)
+	}
+}
+
+// History is kept per type: Up and Down walk it.
+func TestCommandPromptHistory(t *testing.T) {
+	c := promptClient(t)
+	for _, s := range []string{"one", "two"} {
+		openPrompt(t, c, `command-prompt -T search "test-prompt-record %%"`)
+		typeText(c, s)
+		press(c, "Enter")
+	}
+	openPrompt(t, c, `command-prompt "test-prompt-record %%"`)
+	press(c, "Up")
+	if p := c.overlay.(*Prompt); p.Text() != "" {
+		t.Errorf("command history has %q", p.Text())
+	}
+	press(c, "Escape")
+	p := openPrompt(t, c, `command-prompt -T search "test-prompt-record %%"`)
+	typeText(c, "draft")
+	var got []string
+	for _, k := range []string{"Up", "Up", "Up", "Down", "C-n", "C-p"} {
+		press(c, k)
+		got = append(got, p.Text())
+	}
+	if strings.Join(got, ",") != "two,one,one,two,,two" {
+		t.Errorf("history walk %q", got)
+	}
+}
+
+// A paste is typed up to its first control character, whether it comes
+// as one event or as key presses between its start and end.
+func TestPromptPaste(t *testing.T) {
+	c := promptClient(t)
+	p := openPrompt(t, c, `command-prompt "test-prompt-record %%"`)
+	c.handleInput(uv.PasteEvent{Content: "ab\tcd"})
+	if p.Text() != "ab" || c.overlay != p {
+		t.Errorf("paste typed %q", p.Text())
+	}
+	press(c, "C-u")
+	c.handleInput(uv.PasteStartEvent{})
+	typeText(c, "x y")
+	press(c, "Enter")
+	typeText(c, "z")
+	c.handleInput(uv.PasteEndEvent{})
+	if p.Text() != "x y" || c.overlay != p {
+		t.Errorf("pasted keys typed %q", p.Text())
+	}
+	typeText(c, "!")
+	if p.Text() != "x y!" {
+		t.Errorf("typing after the paste: %q", p.Text())
+	}
+}
+
+// The prompt takes every key: the prefix doesn't start a table. Opened
+// from a prefix binding, it leaves the table at root.
+func TestPromptBlocksPrefix(t *testing.T) {
+	c := promptClient(t)
+	if err := bindKey(c.tables, "prefix", ":", `command-prompt "test-prompt-record %%"`, ""); err != nil {
+		t.Fatal(err)
+	}
+	press(c, "ctrl+b", ":")
+	p, ok := c.overlay.(*Prompt)
+	if !ok || c.table != "root" {
+		t.Fatalf("overlay %#v, table %s", c.overlay, c.table)
+	}
+	typeText(c, "ab")
+	press(c, "ctrl+b") // C-b is cursor left in the prompt
+	typeText(c, "X")
+	if c.table != "root" || p.Text() != "aXb" {
+		t.Errorf("table %s, text %q", c.table, p.Text())
+	}
+	c.handleInput(uv.FocusEvent{})
+	if c.overlay != p {
+		t.Error("an event fell through")
+	}
+}
+
+// The prompt fills the status line in message-style, or with a pane draws
+// on its last row without filling; the cursor is after the input, by
+// display width, and a long input scrolls.
+func TestPromptDraw(t *testing.T) {
+	c := promptClient(t)
+	openPrompt(t, c, `command-prompt -p "ask" "test-prompt-record %%"`)
+	typeText(c, "漢x")
+	f, err := c.frame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	y := c.h - 1
+	if got := promptRow(f, y, 0, f.W); got != "ask 漢x" || f.At(f.W-1, y).Style != stylePrompt || f.At(0, y).Style != stylePrompt {
+		t.Errorf("status row %q", got)
+	}
+	if f.Cursor != (render.Cursor{X: 7, Y: y, Visible: true}) {
+		t.Errorf("cursor %+v", f.Cursor)
+	}
+	typeText(c, strings.Repeat("y", 50))
+	f, _ = c.frame()
+	if f.Cursor.X != f.W-1 || !strings.HasSuffix(promptRow(f, y, 0, f.W), "yyy") {
+		t.Errorf("long input: cursor %+v, row %q", f.Cursor, promptRow(f, y, 0, f.W))
+	}
+	press(c, "Escape")
+
+	openPrompt(t, c, `command-prompt -P -p "(pane)" "test-prompt-record %%"`)
+	f, _ = c.frame()
+	r := c.lay.Panes[0].Rect
+	py := r.Y + r.H - 1
+	if got := promptRow(f, py, r.X, r.X+r.W); got != "(pane)" {
+		t.Errorf("pane row %q", got)
+	}
+	if f.At(r.X+r.W-1, py).Style == stylePrompt || f.At(0, c.h-1).Style == stylePrompt {
+		t.Error("the pane prompt filled its row or the status line")
+	}
+	if f.Cursor != (render.Cursor{X: r.X + 7, Y: py, Visible: true}) {
+		t.Errorf("pane prompt cursor %+v", f.Cursor)
+	}
+}
+
+func promptRow(f *render.Frame, y, x0, x1 int) string {
+	var b strings.Builder
+	for x := x0; x < x1; x++ {
+		b.WriteString(f.At(x, y).Text)
+	}
+	return strings.TrimRight(b.String(), " ")
+}
+
+// The default label is the template's first word; a comma in the template
+// doesn't split it.
+func TestCommandPromptDefaultLabel(t *testing.T) {
+	c := promptClient(t)
+	for template, want := range map[string]string{
+		"display %%":                "(display) ",
+		"test-prompt-record a,b %%": "(test-prompt-record) ",
+		"x,y %%":                    "(x) ",
+	} {
+		p := openPrompt(t, c, "command-prompt '"+template+"'")
+		if len(p.opts.Fields) != 1 || p.opts.Fields[0].Label != want {
+			t.Errorf("%s: fields %+v", template, p.opts.Fields)
+		}
+		press(c, "Escape")
+	}
+}
+
+// What is typed is only inserted: an answer can't pull in another answer
+// or end its quoting.
+func TestCommandPromptInjection(t *testing.T) {
+	c := promptClient(t)
+	openPrompt(t, c, `command-prompt -p a,b "test-prompt-record '%1' '%2'"`)
+	typeText(c, "%2")
+	press(c, "Enter")
+	typeText(c, "'; test-prompt-record INJECTED; '")
+	press(c, "Enter")
+	if len(promptArgs) != 1 || len(promptArgs[0]) != 2 || promptArgs[0][0] != "%2" || promptArgs[0][1] != "'; test-prompt-record INJECTED; '" {
+		t.Errorf("ran %q", promptArgs)
+	}
+}
+
+// The template runs against the pane the prompt was opened on, even if
+// the focus moved meanwhile; if that pane has gone, it fails.
+func TestCommandPromptTarget(t *testing.T) {
+	c := promptClient(t)
+	openPrompt(t, c, `command-prompt "test-prompt-record %%"`)
+	c.view.Windows[0].FocusedBlockID = "b2"
+	typeText(c, "x")
+	press(c, "Enter")
+	if len(promptPanes) != 1 || promptPanes[0] != "b0" {
+		t.Errorf("ran against %q", promptPanes)
+	}
+	c.view.Windows[0].FocusedBlockID = "b0"
+	openPrompt(t, c, `command-prompt "test-prompt-record %%"`)
+	w := &c.view.Windows[0]
+	w.Layers[0].Blocks = w.Layers[0].Blocks[1:] // b0 leaves
+	w.FocusedBlockID = "b2"
+	press(c, "Enter")
+	if len(promptPanes) != 1 || c.message != "can't find pane: b0" {
+		t.Errorf("ran against %q, message %q", promptPanes, c.message)
+	}
+}
+
+// A pane's prompt is cancelled when its pane stops being shown.
+func TestCommandPromptPaneLeaves(t *testing.T) {
+	c := promptClient(t)
+	openPrompt(t, c, `command-prompt -P "test-prompt-record %%" ; test-prompt-record after`)
+	c.view.ActiveWindowID = "w1"
+	c.applyView()
+	if _, err := c.frame(); err != nil {
+		t.Fatal(err)
+	}
+	pump(c)
+	if c.overlay != nil || strings.Join(promptRecord, "|") != "after" {
+		t.Errorf("overlay %#v, ran %q", c.overlay, promptRecord)
+	}
+}
+
+// The key that ends a -N prompt goes on to the key tables.
+func TestCommandPromptNumericPassesKey(t *testing.T) {
+	c := promptClient(t)
+	if err := bindKey(c.tables, "root", "j", "test-prompt-record j", ""); err != nil {
+		t.Fatal(err)
+	}
+	openPrompt(t, c, `command-prompt -N "test-prompt-record %%"`)
+	typeText(c, "5")
+	press(c, "j")
+	if got := strings.Join(promptRecord, "|"); got != "5|j" || c.overlay != nil {
+		t.Errorf("ran %q", got)
+	}
+}
+
+// What a nested command-prompt does to the outer list: the outer rest
+// runs once the inner prompt is open, not after it is answered (see
+// cmdCommandPrompt).
+func TestCommandPromptNested(t *testing.T) {
+	c := promptClient(t)
+	openPrompt(t, c, `command-prompt ; test-prompt-record after`)
+	typeText(c, `command-prompt -p inner "test-prompt-record inner %%"`)
+	press(c, "Enter")
+	pump(c)
+	inner, ok := c.overlay.(*Prompt)
+	if !ok || inner.opts.Fields[0].Label != "inner " {
+		t.Fatalf("overlay %#v", c.overlay)
+	}
+	if got := strings.Join(promptRecord, "|"); got != "after" {
+		t.Errorf("before the inner answer, ran %q", got)
+	}
+	typeText(c, "x")
+	press(c, "Enter")
+	if got := strings.Join(promptRecord, "|"); got != "after|inner x" {
+		t.Errorf("ran %q", got)
+	}
+}
+
+// Characters typed one key at a time that join (a joiner sequence, a
+// combining mark) leave the cursor where the drawn text ends.
+func TestPromptCursorJoining(t *testing.T) {
+	c := promptClient(t)
+	openPrompt(t, c, `command-prompt -p ">" "test-prompt-record %%"`)
+	typeText(c, "👨\u200d👩e\u0301")
+	f, err := c.frame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	y := c.h - 1
+	end := 0
+	for x := range f.W {
+		if cell := f.At(x, y); cell.Width > 0 && strings.TrimSpace(cell.Text) != "" {
+			end = x + int(cell.Width)
+		}
+	}
+	if f.Cursor.X != end || end != 5 {
+		t.Errorf("cursor at %d, text ends at %d", f.Cursor.X, end)
+	}
+}

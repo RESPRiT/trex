@@ -66,12 +66,23 @@ type Line struct {
 	Wrapped bool
 }
 
-// Blanker is an optional Grid capability for the motions that scan many
-// rows (the paragraph motions): Blank reports whether row y has no
-// characters, as Line(y) would show, without reading its cells. A Grid
-// over a large history should have it.
-type Blanker interface {
-	Blank(y int) bool
+// RowTexter is an optional Grid capability for the commands that read
+// many rows (the paragraph motions and search): a row's text and wrap flag
+// without reading its cells. A Grid over a large history should have it.
+type RowTexter interface {
+	// RowText returns row y's characters as text: each cell's text, a
+	// blank cell before the last character as a space, and padding cells
+	// (the right half of a wide character) as nothing, with trailing
+	// blanks trimmed. It is empty exactly when Line(y) has no characters.
+	// ok false means the text isn't known; the caller then reads Line(y).
+	// A row past the grid is empty.
+	RowText(y int) (text []byte, ok bool)
+	// RowWrapped is Line(y).Wrapped.
+	RowWrapped(y int) bool
+	// RowTail is how many blank cells end row y: the blanks RowText
+	// trims. It is asked only of rows that wrap, whose text must be
+	// complete.
+	RowTail(y int) int
 }
 
 // Grid is the text copy mode moves over. Lines must not change while a
@@ -328,18 +339,29 @@ func (v *View) lineLength(y int) int {
 }
 
 // empty reports whether row y has no characters, through the Grid's
-// Blanker if it has one.
+// RowTexter if it has one.
 func (v *View) empty(y int) bool {
 	if y < 0 || y >= v.rows {
 		return true
 	}
-	if b, ok := v.g.(Blanker); ok {
-		return b.Blank(y)
+	if rt, ok := v.g.(RowTexter); ok {
+		if text, ok := rt.RowText(y); ok {
+			return len(text) == 0
+		}
 	}
 	return v.lineLength(y) == 0
 }
 
-func (v *View) wrapped(y int) bool { return v.line(y).Wrapped }
+func (v *View) wrapped(y int) bool { return y >= 0 && y < v.rows && wrapped(v.g, y) }
+
+// wrapped reports whether row y of g continues on the next row, through
+// g's RowTexter if it has one.
+func wrapped(g Grid, y int) bool {
+	if rt, ok := g.(RowTexter); ok {
+		return rt.RowWrapped(y)
+	}
+	return g.Line(y).Wrapped
+}
 
 // lineLimit is the column of the row's last character, 0 if it is empty
 // (tmux's grid_line_limit): where vi mode's cursor stops.

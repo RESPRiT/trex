@@ -34,10 +34,12 @@ func socketPath(name string) string {
 	return filepath.Join(dir, fmt.Sprintf("tmux-%d", os.Getuid()), name)
 }
 
-// tmuxState is copy mode's state as tmux reports it, or exited.
+// tmuxState is copy mode's state as tmux reports it, or exited, with the
+// search match count it shows (-1 for none).
 type tmuxState struct {
 	want
 	hsize int
+	count int
 }
 
 // tmuxRun prints text into a w×h pane, enters copy mode (with -e if
@@ -46,6 +48,16 @@ type tmuxState struct {
 // returns an error if tmux fails or hangs (tmux 3.8 can spin in panes of
 // two or three rows).
 func tmuxRun(t *testing.T, text string, w, h int, exitE bool, cmds []string) ([]tmuxState, error) {
+	argvs := make([][]string, len(cmds))
+	for i, c := range cmds {
+		argvs[i] = strings.Fields(c)
+	}
+	return tmuxRunArgv(t, text, w, h, exitE, argvs)
+}
+
+// tmuxRunArgv is tmuxRun with each command given as the argv of a
+// send-keys -X, so arguments may hold spaces.
+func tmuxRunArgv(t *testing.T, text string, w, h int, exitE bool, cmds [][]string) ([]tmuxState, error) {
 	t.Helper()
 	sock := fmt.Sprintf("trex-compare-%d", os.Getpid())
 	f, err := os.CreateTemp("", "trex-compare")
@@ -86,13 +98,13 @@ func tmuxRun(t *testing.T, text string, w, h int, exitE bool, cmds []string) ([]
 		return nil, fmt.Errorf("copy-mode: %w", err)
 	}
 	state := func() (tmuxState, error) {
-		out, err := tmux("display", "-p", "#{pane_in_mode} #{copy_cursor_x} #{copy_cursor_y} #{scroll_position} #{history_size}")
+		out, err := tmux("display", "-p", "#{pane_in_mode} #{copy_cursor_x} #{copy_cursor_y} #{scroll_position} #{history_size} #{?search_count,#{search_count},-1}")
 		if err != nil {
 			return tmuxState{}, err
 		}
 		var in int
 		var s tmuxState
-		if n, _ := fmt.Sscan(out, &in, &s.X, &s.Y, &s.OY, &s.hsize); n < 1 || in == 0 {
+		if n, _ := fmt.Sscan(out, &in, &s.X, &s.Y, &s.OY, &s.hsize, &s.count); n < 1 || in == 0 {
 			return tmuxState{want: want{Exit: true}}, nil
 		}
 		return s, nil
@@ -104,9 +116,9 @@ func tmuxRun(t *testing.T, text string, w, h int, exitE bool, cmds []string) ([]
 	}
 	states = append(states, s)
 	for _, c := range cmds {
-		args := append([]string{"send-keys", "-X"}, strings.Fields(c)...)
+		args := append([]string{"send-keys", "-X"}, c...)
 		if _, err := tmux(args...); err != nil {
-			return nil, fmt.Errorf("%s: %w", c, err)
+			return nil, fmt.Errorf("%v: %w", c, err)
 		}
 		if s, err = state(); err != nil {
 			return nil, err
@@ -169,9 +181,86 @@ func TestTmuxCompareRandom(t *testing.T) {
 					v.Do(cmds[i-1], 1)
 				}
 				oy, hsize := v.Position()
-				got := tmuxState{want: want{X: v.cx, Y: v.cy, OY: oy}, hsize: hsize}
+				got := tmuxState{want: want{X: v.cx, Y: v.cy, OY: oy}, hsize: hsize, count: s.count}
 				if got != s {
 					t.Errorf("text %d trial %d (%dx%d) step %d %v: tmux %+v, here %+v", ti, trial, w, h, i, cmds[:i], s, got)
+					break
+				}
+			}
+		}
+	}
+}
+
+// TestTmuxCompareSearch checks searchCases against tmux and prints each
+// case's states, so the table can be regenerated. It also runs random
+// searches between motions on each case's text.
+func TestTmuxCompareSearch(t *testing.T) {
+	for _, tc := range searchCases {
+		states, err := tmuxRunArgv(t, tc.text, tc.w, tc.h, false, tc.steps)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		var got []string
+		for _, s := range states[1:] {
+			got = append(got, fmt.Sprintf("{%d, %d, %d, %d}", s.X, s.Y, s.OY, s.count))
+		}
+		fmt.Printf("%q: []searchState{%s},\n", tc.name, strings.Join(got, ", "))
+		if tc.want == nil {
+			continue
+		}
+		for i, s := range states[1:] {
+			if w := (searchState{s.X, s.Y, s.OY, s.count}); w != tc.want[i] {
+				t.Errorf("%s: step %d %v: tmux %+v, table %+v", tc.name, i, tc.steps[i], w, tc.want[i])
+			}
+		}
+	}
+}
+
+// TestTmuxCompareSearchRandom runs random searches, repeats and motions
+// through tmux and the searcher and reports the first difference in each.
+func TestTmuxCompareSearchRandom(t *testing.T) {
+	type text struct {
+		s    string
+		w, h int
+		pats []string
+	}
+	texts := []text{
+		{textS, 12, 6, []string{"foo", "Foo", "a", "a.c", "字", "e+", "l +$", "aa", "^b", "[ab]+", " "}},
+		{textT, 10, 4, []string{"xy", "(xy)+", "y(xy)*", "x", "end", "z+"}},
+		{textA, 10, 4, []string{"o", "[a-z]+", "abc", "字", "in", "e.x", "^ "}},
+		{textB, 10, 6, []string{"l1", "x+", "l[0-9]+ x", "xxxx", "^l2", "0"}},
+	}
+	motions := []string{"cursor-down", "cursor-up", "next-word", "previous-word", "page-up", "page-down",
+		"history-top", "history-bottom", "scroll-middle", "clear-selection", "start-of-line", "end-of-line"}
+	rng := rand.New(rand.NewPCG(5, 5))
+	for ti, tx := range texts {
+		for trial := range 3 {
+			var cmds [][]string
+			for range 40 {
+				switch r := rng.IntN(10); {
+				case r < 3:
+					cmd := []string{"search-forward", "search-backward", "search-forward-text", "search-backward-text"}[rng.IntN(4)]
+					cmds = append(cmds, []string{cmd, tx.pats[rng.IntN(len(tx.pats))]})
+				case r < 6:
+					cmds = append(cmds, []string{[]string{"search-again", "search-reverse"}[rng.IntN(2)]})
+				default:
+					cmds = append(cmds, []string{motions[rng.IntN(len(motions))]})
+				}
+			}
+			states, err := tmuxRunArgv(t, tx.s, tx.w, tx.h, false, cmds)
+			if err != nil {
+				t.Errorf("text %d trial %d: %v", ti, trial, err)
+				continue
+			}
+			r := newSearcher(tx.s, tx.w, tx.h)
+			for i, s := range states[1:] {
+				if err := r.do(cmds[i]); err != nil {
+					t.Errorf("text %d trial %d step %d %v: %v", ti, trial, i, cmds[i], err)
+					break
+				}
+				if got, w := r.state(), (searchState{s.X, s.Y, s.OY, s.count}); got != w {
+					t.Errorf("text %d trial %d step %d %v: tmux %+v, here %+v", ti, trial, i, cmds[:i+1], w, got)
 					break
 				}
 			}

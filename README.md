@@ -49,12 +49,44 @@ change it), `PgUp` `PgDn`, `ctrl+y` `ctrl+e` (or `K` `J`), `z`, `{` `}`, `P`
 to hide the position, `r` to refresh from the pane, and `q` (or `Enter`) to
 leave. Copy mode has vi keys only.
 
+`/` and `?` search down and up, prompting on the pane's last row; `n` and
+`N` repeat the search the same way or the other way, wrapping around. As
+in tmux, a search with one of `^$*+()?[].\` is a regular expression and
+any other is plain text, a search without capitals ignores case, matches
+are highlighted (the one under the cursor in another color), and the
+position shows the number of matches. The prompt edits with tmux's emacs
+keys, and `Up` and `Down` recall earlier searches.
+
+Some of tmux's search behaviour surprises people, and trex keeps it:
+`foo|bar` and `a{2}` are plain-text searches, because `|` and `{` don't
+make a pattern a regular expression; lines are searched padded to the
+pane's width, so `$` matches only at the pane's right edge and `^$` never
+matches. Where trex differs: an apostrophe in a search works (tmux's
+default binding can't find one), a paste into the prompt stops at its
+first line break or other control character, and Perl classes such as
+`\b` and `\d` are available. `command-prompt` doesn't expand formats such
+as `#W` in its `-p`, `-I` or template: they are taken literally.
+
+A match made only of the blanks at the end of a line isn't highlighted,
+and in a pane too narrow for both, the match count is dropped before the
+position. A search finds the base letter of an accented character written
+as a letter and a combining mark (`e` in `é`), and POSIX classes such as
+`[[:upper:]]` cover ASCII only. The prompt edits by character (grapheme
+cluster), has no `C-v` or Tab completion, and a prompt on a pane's row is
+cancelled when the pane is no longer shown.
+
 Not there yet, and silently ignored when pressed: counts (`5k`), `f` `F` `t`
-`T` `;` `,`, `:` (goto line), marks, `%`, `*` and `#`, search, and selection.
-Two known differences from tmux: inside a full-screen program (the
-alternate screen) there is no shell history to scroll into, and tabs are
-stored as spaces, so column positions and paragraph motion on tab-indented
-lines can differ.
+`T` `;` `,`, `:` (goto line), marks, `%`, `*` and `#`, incremental search,
+and selection (nor is `send-keys -F`). Known differences from tmux: inside a
+full-screen program (the alternate screen) there is no shell history to
+scroll into; tabs are stored as spaces, so column positions and paragraph
+motion on tab-indented lines can differ, and a search sees a tab as
+spaces; searches are Go regular expressions rather than POSIX ones, so
+there are no backreferences, `\<` and `\>` match a literal `<` and `>`, and
+Perl classes such as `\d`, `\w` and `\s` work; an invalid one says
+`invalid regex` where tmux says nothing; a search taking more than a
+second stops with `search timed out`; and the last search isn't kept when
+copy mode is left and entered again.
 
 While attached, trex owns the panes it shows, so they take its size. When
 another client (such as Rex.app) takes them back, typing in trex reclaims
@@ -69,10 +101,11 @@ them, like tmux's `window-size latest`.
 | `internal/layout` | `layout.c` (read side) | Turns Rex's fractional split tree into cell rectangles with one-cell borders |
 | `internal/render` | `screen-redraw.c`, `tty.c` | Composites panes, borders, and status into a frame; writes only changed cells, inside synchronized output |
 | `internal/keys` | `tty-keys.c`, `key-string.c` | Turns terminal input into Rex key events (W3C key codes, US layout), and names and parses keys in tmux's spelling |
-| `internal/command` | `cmd-parse.y`, `arguments.c`, `cmd.c`, `key-bindings.c` | Parses tmux command syntax and flags, looks up commands by name, alias, or prefix, and holds the key tables |
+| `internal/command` | `cmd-parse.y`, `arguments.c`, `cmd.c`, `key-bindings.c` | Parses tmux command syntax and flags, looks up commands by name, alias, or prefix, fills in command-prompt templates, and holds the key tables |
+| `internal/lineedit` | `prompt.c`, `prompt-history.c` | The prompt's line editor (tmux's emacs keys) and its history |
 | `internal/status` | `status.c` | Draws the status line from a model of the session and its windows |
-| `internal/copymode` | `window-copy.c`, `grid-reader.c` | Copy mode's cursor motion and scrolling over a frozen grid, run by tmux's copy-mode command names |
-| `internal/client` | `server-client.c`, `cmd-queue.c`, `cmd-find.c`, `cmd-*.c` | The single-owner event loop, with posted callbacks, timers, and requests; trex's commands (`commands_*.go`), their targets, and default bindings; the client overlay and per-pane modes; copy mode over a clone of the pane's terminal |
+| `internal/copymode` | `window-copy.c`, `grid-reader.c` | Copy mode's cursor motion, scrolling, and search over a frozen grid, run by tmux's copy-mode command names |
+| `internal/client` | `server-client.c`, `cmd-queue.c`, `cmd-find.c`, `cmd-*.c`, `status.c` | The single-owner event loop, with posted callbacks, timers, and requests; trex's commands (`commands_*.go`), their targets, and default bindings; the client overlay and per-pane modes; the prompt and `command-prompt`; copy mode over a clone of the pane's terminal |
 
 The protocol is documented by the server itself: fetch
 `http://localhost/llms.txt` over its unix socket.
@@ -95,6 +128,6 @@ make linux-amd64   # dist/trex-linux-amd64, cross-compiled with zig cc
 
 ## Not yet
 
-Floating layers, mouse, search and selection in copy mode, connecting to a
+Floating layers, mouse, selection in copy mode, connecting to a
 remote server directly (over Tailscale), images, Lua prompts
 (`rex.ui.pick`), and a session picker.

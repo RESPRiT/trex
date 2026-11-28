@@ -145,6 +145,7 @@ type Client struct {
 	tables     *command.Tables
 	table      string // the key table for the next key: "root", or "prefix" after the prefix
 	overlay    Overlay
+	history    promptHistories // the prompt's, by type (prompt.go)
 
 	message  string
 	msgUntil time.Time
@@ -446,7 +447,7 @@ var quietMethods = map[string]bool{
 
 // flash shows msg in the status line for three seconds.
 func (c *Client) flash(msg string) {
-	c.message = msg
+	c.message = printable(msg)
 	c.msgUntil = time.Now().Add(3 * time.Second)
 	c.dirty = true
 	c.msgTimer.Stop()

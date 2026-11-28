@@ -1,6 +1,7 @@
 package client
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -647,8 +648,18 @@ func TestCopyModeBindings(t *testing.T) {
 		if got == nil || got.Cmds.String() != "send-keys -X "+b.cmd {
 			t.Errorf("%s: bound to %+v", b.key, got)
 		}
-		if !known[b.cmd] {
+		if !known[b.cmd] && !copymode.IsSearchCommand(b.cmd) {
 			t.Errorf("%s: %s isn't a copy-mode command", b.key, b.cmd)
+		}
+	}
+	// / and ? prompt for a search, as tmux binds them.
+	for k, cmd := range map[string]string{
+		"/": `command-prompt -P -T search '-p(search down)' "send -X search-forward -- '%%'"`,
+		"?": `command-prompt -P -T search '-p(search up)' "send -X search-backward -- '%%'"`,
+	} {
+		keysSeen[k] = true
+		if got := vi.Lookup(k); got == nil || got.Cmds.String() != cmd {
+			t.Errorf("%s: bound to %+v", k, got)
 		}
 	}
 	if n := len(vi.List()); n != len(keysSeen) {
@@ -656,7 +667,7 @@ func TestCopyModeBindings(t *testing.T) {
 	}
 }
 
-// Rows from the text pass agree with reading their cells: Blank, the
+// Rows from the text pass agree with reading their cells: blankness, the
 // wrap flag, and every cell, through wrapped rows, wide characters,
 // spaces, tabs, cursor jumps, and styled blanks.
 func TestTermGridText(t *testing.T) {
@@ -668,7 +679,7 @@ func TestTermGridText(t *testing.T) {
 	term.VTWrite([]byte("abc\r\n\r\nwrapwrapwrapwrap\r\n漢字漢字漢字\r\n   \r\n\tz\r\n\x1b[41m  \x1b[0m\r\nx\x1b[6Gy\r\n\x1b[4Cq\r\n\r\n\r\n漢漢漢漢漢\r\n0123456789\r\n \u0301\r\nu   \u0301\r\n   \u0301   x\r\nlo \u200d\u200d\r\nend"))
 	cells := newTermGrid(term)
 	g := newTermGrid(term)
-	g.Blank(0)
+	blank(g, 0)
 	if g.starts == nil || cells.rows < 20 {
 		t.Fatalf("no scan, or only %d rows", cells.rows)
 	}
@@ -695,8 +706,8 @@ func TestTermGridText(t *testing.T) {
 				empty = false
 			}
 		}
-		if g.Blank(y) != empty {
-			t.Errorf("row %d: Blank %v, cells say %v", y, g.Blank(y), empty)
+		if blank(g, y) != empty {
+			t.Errorf("row %d: Blank %v, cells say %v", y, blank(g, y), empty)
 		}
 		if _, ok := g.simpleText(y); ok {
 			simple++
@@ -762,13 +773,18 @@ func TestCopyModeParagraphLargeHistory(t *testing.T) {
 // 100,000 styled lines with no blank line (Rex's 64 MiB keeps about
 // 96,000 of them).
 func bigClient(t *testing.T) (*Client, *pane.Pane) {
+	return historyClient(t, 100000)
+}
+
+// historyClient is bigClient with n lines.
+func historyClient(t *testing.T, n int) (*Client, *pane.Pane) {
 	t.Helper()
 	c, _ := testClient(t, "ctrl+b")
 	addDrawer(t, c)
 	src, _ := libghostty.NewTerminal(libghostty.WithSize(80, 24), libghostty.WithMaxScrollbackBytes(64<<20))
 	defer src.Close()
 	var b strings.Builder
-	for i := range 100000 {
+	for i := range n {
 		fmt.Fprintf(&b, "\x1b[3%dmline %06d\x1b[0m some text here\r\n", i%8, i)
 	}
 	src.VTWrite([]byte(b.String()))
@@ -781,33 +797,55 @@ func bigClient(t *testing.T) (*Client, *pane.Pane) {
 }
 
 // Every command with the largest count, from the top and the bottom of a
-// real 100,000-row copy, with and without -e, does a bounded amount of
-// work: at most one text pass and a handful of rows read cell by cell
-// (the rows are all ASCII). One that exits frees the copy once, and
-// nothing touches it afterwards.
+// copy, with and without -e, does a bounded amount of work: at most one
+// text pass and a handful of rows read cell by cell (the rows are all
+// ASCII). One that exits frees the copy once, and nothing touches it
+// afterwards. The work is counted, so a history of 2,000 rows (well past
+// the 64 rows that make a text pass) shows it; the large history is
+// TestCopyModeHugeCountsLarge.
 func TestCopyModeHugeCounts(t *testing.T) {
-	if testing.Short() {
-		t.Skip("builds a 100,000-row terminal")
-	}
+	// Repeated searches end where their cycle comes round, not when time
+	// runs out, so no search may time out here.
+	old := copymode.SearchBudget
+	copymode.SearchBudget = time.Hour
+	defer func() { copymode.SearchBudget = old }()
 	fr := countFrees(t)
-	c, _ := bigClient(t)
+	c, _ := historyClient(t, 2000)
 	x := c.newCtx(SrcPrompt)
+	type cmd struct {
+		name string
+		args []string
+	}
+	var cmds []cmd
 	names := copymode.Commands()
 	slices.Sort(names)
-	for _, name := range names {
+	for _, n := range names {
+		cmds = append(cmds, cmd{n, nil})
+	}
+	// The search commands too: their repeats share one budget and stop
+	// when the cursor stops moving.
+	for _, argv := range [][]string{{"search-forward", "line 05"}, {"search-backward", "zzz"}, {"search-forward-text", "line 001999"},
+		{"search-backward-text", "here"}, {"search-again"}, {"search-reverse"}} {
+		cmds = append(cmds, cmd{argv[0], argv[1:]})
+	}
+	for _, cm := range cmds {
 		for _, enter := range []string{"copy-mode", "copy-mode -e"} {
 			for _, from := range []string{"history-top", "history-bottom"} {
 				if err := run(t, c, enter); err != nil {
 					t.Fatal(err)
 				}
 				m := copyModeOf(t, c, "b0")
+				// A search for search-again to repeat.
+				if err := m.Command(x, "search-backward", []string{"some text"}, 1); err != nil || !m.search.Marking {
+					t.Fatalf("priming search: %v, marking %v", err, m.search.Marking)
+				}
 				if err := m.Command(x, from, nil, 1); err != nil {
 					t.Fatal(err)
 				}
-				if err := m.Command(x, name, nil, math.MaxInt); err != nil {
-					t.Fatal(err)
+				if err := m.Command(x, cm.name, cm.args, math.MaxInt); err != nil {
+					t.Fatalf("%s %q -N max: %v", cm.name, cm.args, err)
 				}
-				what := fmt.Sprintf("%s, %s -N max", enter, name)
+				what := fmt.Sprintf("%s, %s %q -N max", enter, cm.name, cm.args)
 				if m.grid.scans > 1 || m.grid.read > scanAfter+m.grid.sy {
 					t.Errorf("%s from %s: %d text passes, %d rows read cell by cell", what, from, m.grid.scans, m.grid.read)
 				}
@@ -822,6 +860,46 @@ func TestCopyModeHugeCounts(t *testing.T) {
 	}
 	if fr.usedAfter != 0 {
 		t.Errorf("%d calls on a freed terminal", fr.usedAfter)
+	}
+}
+
+// On a real 100,000-row copy, entered once, the commands that go far and
+// the search commands, with the largest count, still make one text pass
+// and read a handful of rows by cells; the copy stays compressed.
+func TestCopyModeHugeCountsLarge(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a 100,000-row terminal")
+	}
+	old := copymode.SearchBudget
+	copymode.SearchBudget = 50 * time.Millisecond // repeats run to the budget
+	defer func() { copymode.SearchBudget = old }()
+	c, _ := bigClient(t)
+	x := c.newCtx(SrcPrompt)
+	if err := run(t, c, "copy-mode"); err != nil {
+		t.Fatal(err)
+	}
+	m := copyModeOf(t, c, "b0")
+	resident := func() uint64 {
+		mu, err := m.term.MemoryUsage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mu.Total().ResidentBytes
+	}
+	entry := resident()
+	for _, argv := range [][]string{{"history-top"}, {"next-paragraph"}, {"page-down"}, {"history-bottom"}, {"previous-paragraph"},
+		{"halfpage-up"}, {"scroll-up"}, {"cursor-down"}, {"next-word"}, {"previous-space"},
+		{"search-forward", "line 05"}, {"search-backward", "zzz"}, {"search-forward-text", "line 099999"},
+		{"search-backward-text", "here"}, {"search-again"}, {"search-reverse"}} {
+		if err := m.Command(x, argv[0], argv[1:], math.MaxInt); err != nil && !errors.Is(err, copymode.ErrSearchTimeout) {
+			t.Errorf("%v -N max: %v", argv, err)
+		}
+		if m.grid.scans > 1 || m.grid.read > scanAfter+m.grid.sy {
+			t.Errorf("%v -N max: %d text passes, %d rows read cell by cell", argv, m.grid.scans, m.grid.read)
+		}
+	}
+	if after := resident(); after > 2*entry+1<<20 {
+		t.Errorf("copy resident %d after, %d on entry", after, entry)
 	}
 }
 
@@ -843,7 +921,7 @@ func TestCopyModeExitAfterHeavyCommand(t *testing.T) {
 	}
 }
 
-// The text pass failing falls back to reading cells, for Blank too, and
+// The text pass failing falls back to reading cells, for blankness too, and
 // isn't tried again.
 func TestTermGridScanFails(t *testing.T) {
 	calls := 0
@@ -867,8 +945,8 @@ func TestTermGridScanFails(t *testing.T) {
 	}
 	g := newTermGrid(term)
 	for y := range g.rows {
-		if g.Blank(y) != (y%3 == 0 && y < 100 || y >= 100) {
-			t.Errorf("row %d: Blank %v", y, g.Blank(y))
+		if blank(g, y) != (y%3 == 0 && y < 100 || y >= 100) {
+			t.Errorf("row %d: Blank %v", y, blank(g, y))
 		}
 	}
 	if calls != 1 {

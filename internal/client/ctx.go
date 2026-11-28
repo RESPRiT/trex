@@ -24,6 +24,7 @@ type Ctx struct {
 	Key   string   // the canonical name of the binding's key, "" if none
 	Event uv.Event // the event that ran it as received, nil if none
 
+	pane  string      // the block commands without -t act on, "" for the focused one (withPane)
 	run   *listRun    // the list running now, nil between lists
 	onErr func(error) // reports an error from a resumed list
 }
@@ -38,15 +39,34 @@ type listRun struct {
 
 // newCtx returns a Ctx for src that reports errors from resumed lists in
 // the status line.
-func (c *Client) newCtx(src Source) *Ctx {
-	return &Ctx{c: c, Src: src, onErr: c.flashErr}
+func (c *Client) newCtx(src Source, opts ...ctxOption) *Ctx {
+	x := &Ctx{c: c, Src: src, onErr: c.flashErr}
+	for _, o := range opts {
+		o(x)
+	}
+	return x
 }
 
-// Pane returns the block -t names, or the focused block ("" if none) when
-// there is no -t.
+// ctxOption is an option for newCtx.
+type ctxOption func(*Ctx)
+
+// withPane makes block the pane the Ctx's commands act on when they have
+// no -t, instead of the focused one, as tmux runs command-prompt's
+// template against the pane the prompt was opened on. Once block has
+// left the view, Pane fails with "can't find pane".
+func withPane(block string) ctxOption { return func(x *Ctx) { x.pane = block } }
+
+// Pane returns the block -t names, or without -t the Ctx's pane
+// (withPane), or the focused block ("" if none).
 func (x *Ctx) Pane(a *command.Args) (string, error) {
 	if t, ok := a.Get('t'); ok {
 		return findPane(x.c.view, t)
+	}
+	if x.pane != "" {
+		if x.c.windowOf(x.pane) == nil {
+			return "", &notFoundError{"pane", x.pane}
+		}
+		return x.pane, nil
 	}
 	return x.c.focused(), nil
 }
