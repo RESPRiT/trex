@@ -191,17 +191,17 @@ func (p *condParser) item(depth int) (string, error) {
 		p.i++
 		return boolString(!truth(v)), nil
 	}
-	j := strings.IndexByte(rest, '}')
+	j := closingBrace(rest)
 	if j < 0 {
 		p.unterminated, p.i = true, len(p.s)
 		return "", nil
 	}
-	name := rest[:j]
+	name := rest[:j] // the whole item, a nested one included
 	switch name {
 	case "pane_in_mode", "alternate_on", "mouse_any_flag":
 	default:
-		if len(name) > 40 {
-			cut := 40
+		if len(name) > maxShownFormat {
+			cut := maxShownFormat
 			for cut > 0 && !utf8.RuneStart(name[cut]) {
 				cut--
 			}
@@ -211,6 +211,43 @@ func (p *condParser) item(depth int) (string, error) {
 	}
 	p.i += j + 1
 	return p.c.condVar(name, p.block), nil
+}
+
+// maxShownFormat is the most bytes of an unsupported format an error
+// shows: more than a status line holds.
+const maxShownFormat = 200
+
+// closingBrace returns the index in s of the } that closes the #{ just
+// before s, counting the #{...} nested in it, or -1 if none does.
+func closingBrace(s string) int {
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch {
+		case s[i] == '#' && i+1 < len(s) && s[i+1] == '{':
+			depth++
+			i++
+		case s[i] == '}':
+			if depth == 0 {
+				return i
+			}
+			depth--
+		}
+	}
+	return -1
+}
+
+// checkCondFormat judges a condition's shape without any client state:
+// an error for what condFormat refuses, and, stricter than tmux (which
+// expands it to nothing), for an unterminated #{.
+func checkCondFormat(s string) error {
+	p := &condParser{s: s}
+	if _, err := p.text(0, ""); err != nil {
+		return err
+	}
+	if p.unterminated {
+		return fmt.Errorf("unterminated format: %s", s)
+	}
+	return nil
 }
 
 // condVar is a variable's value for block, from its mode and its mirror:

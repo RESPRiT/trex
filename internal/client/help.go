@@ -92,13 +92,16 @@ func (h *Help) build(c *Client) {
 	defer h.sectionWidths()
 	keyText := func(table string, b *command.Binding) string {
 		if table == "prefix" {
-			return c.prefixName + " " + b.Key
+			return c.prefixHelpName() + " " + b.Key
 		}
 		return b.Key
 	}
 	what := func(b *command.Binding) (string, bool) {
 		if h.notes {
 			return b.Note, b.Note != ""
+		}
+		if b.Repeat {
+			return "-r " + b.Cmds.String(), true // as tmux's bind-key -r
 		}
 		return b.Cmds.String(), true
 	}

@@ -24,7 +24,6 @@ import (
 	"golang.org/x/term"
 
 	"github.com/RESPRiT/trex/internal/command"
-	"github.com/RESPRiT/trex/internal/keys"
 	"github.com/RESPRiT/trex/internal/layout"
 	"github.com/RESPRiT/trex/internal/lineedit"
 	"github.com/RESPRiT/trex/internal/pane"
@@ -34,7 +33,10 @@ import (
 
 // Options configure an attached client.
 type Options struct {
-	Prefix    string // trex's prefix key, like tmux's; "ctrl+b" by default
+	// Prefix is -prefix: if set, it is applied after the default
+	// bindings as set -g prefix, bound to send-prefix (applyPrefixFlag).
+	// Empty leaves the prefix option's, tmux's C-b.
+	Prefix    string
 	Truecolor bool
 	// Mouse turns on the outer terminal's mouse reporting, like tmux's
 	// mouse option (mouse.go). Without it, trex reads no mouse.
@@ -214,8 +216,9 @@ type Client struct {
 
 	w, h int
 
-	prefix     uv.Key // parsed from Options.Prefix
-	prefixName string // keys.Name(prefix)
+	prefix     uv.Key // parsed from the prefix option (zero for None)
+	prefixName string // keys.Name(prefix), "" for None
+	optState          // the options, prefix2 and repeats (options.go)
 	tables     *command.Tables
 	table      string // the key table for the next key: "root", or "prefix" after the prefix
 	overlay    Overlay
@@ -305,28 +308,23 @@ var (
 
 // newClient returns a client with no session, connection, or terminal.
 func newClient(opts Options) (*Client, error) {
-	if opts.Prefix == "" {
-		opts.Prefix = "ctrl+b"
-	}
-	prefix, err := keys.Parse(opts.Prefix)
-	if err != nil {
-		return nil, fmt.Errorf("prefix: %w", err)
-	}
-	tables, err := defaultTables(opts.Prefix)
+	tables, err := defaultTables("C-b")
 	if err != nil {
 		return nil, err
 	}
 	c := &Client{
-		opts:       opts,
-		prefix:     prefix,
-		prefixName: keys.Name(prefix),
-		tables:     tables,
-		table:      "root",
-		wake:       make(chan struct{}, 1),
-		openedCh:   make(chan opened), // must stay unbuffered: see opened
-		chunkCh:    make(chan chunk, 256),
-		inputCh:    make(chan uv.Event, 256),
-		attemptCh:  make(chan attempt),
+		opts:      opts,
+		tables:    tables,
+		table:     "root",
+		wake:      make(chan struct{}, 1),
+		openedCh:  make(chan opened), // must stay unbuffered: see opened
+		chunkCh:   make(chan chunk, 256),
+		inputCh:   make(chan uv.Event, 256),
+		attemptCh: make(chan attempt),
+	}
+	// -prefix (Options.Prefix), -mouse and -title, over the defaults.
+	if err := c.initOptions(); err != nil {
+		return nil, err
 	}
 	c.input.p.Mouse = opts.Mouse
 	c.ctx, c.cancel = context.WithCancel(context.Background())
@@ -821,7 +819,9 @@ func (c *Client) msgNoWindows() string {
 	if t := c.tables.Find("prefix"); t != nil {
 		for _, b := range t.List() {
 			if len(b.Cmds) == 1 && b.Cmds[0].Spec.Name == "new-window" {
-				return "no windows: " + c.opts.Prefix + " " + b.Key + " creates one"
+				if p := c.prefixHelpName(); p != "" {
+					return "no windows: " + p + " " + b.Key + " creates one"
+				}
 			}
 		}
 	}
@@ -839,23 +839,37 @@ var quietMethods = map[string]bool{
 	"session.own_block":                true,
 }
 
-// messageTime is how long a message shows unless a key clears it first.
-// tmux's display-time defaults to 750 ms; trex keeps its messages longer.
+// messageTime is how long a message shows unless a key clears it first,
+// by default: the display-time option (displayTime) sets it. tmux's
+// display-time defaults to 750 ms; trex keeps its messages longer.
 const messageTime = 3 * time.Second
+
+// messageForever is how long a message shows with display-time 0: until
+// a key clears it.
+const messageForever = 100 * 365 * 24 * time.Hour
 
 // maxMessage is the most runes of a message flash keeps, once printable:
 // more than any status row shows, and a bound on the work of drawing it.
 const maxMessage = 512
 
-// flash shows msg in the status line for messageTime, or until a key is
-// pressed, and logs it, since a message too long for the row is cut.
-func (c *Client) flash(msg string) {
+// flash shows msg in the status line for display-time (messageTime by
+// default), or until a key is pressed, and logs it, since a message too
+// long for the row is cut.
+func (c *Client) flash(msg string) { c.flashFor(msg, c.displayTime()) }
+
+// flashFor is flash for d rather than display-time; 0 until a key.
+func (c *Client) flashFor(msg string, d time.Duration) {
 	c.message = capMessage(msg)
 	log.Printf("message: %q", c.message)
-	c.msgUntil = time.Now().Add(messageTime)
 	c.dirty = true
 	c.msgTimer.Stop()
-	c.msgTimer = c.after(messageTime+100*time.Millisecond, func() { c.dirty = true })
+	c.msgTimer = nil
+	if d <= 0 {
+		c.msgUntil = time.Now().Add(messageForever)
+		return
+	}
+	c.msgUntil = time.Now().Add(d)
+	c.msgTimer = c.after(d+100*time.Millisecond, func() { c.dirty = true })
 }
 
 // capMessage is msg with each control character shown as ^X, cut on a

@@ -26,7 +26,7 @@ import (
 
 func init() {
 	commands.Register(command.Spec{Name: "command-prompt", Flags: "1NPI:T:p:", MaxArgs: 1, TakesInput: true,
-		Usage: "[-1NP] [-I inputs] [-p prompts] [-T prompt-type] [template]"}, cmdCommandPrompt)
+		Usage: "[-1NP] [-I inputs] [-p prompts] [-T prompt-type] [template]", Check: checkCommandPrompt}, cmdCommandPrompt)
 	bindDefault("prefix", ":", "command-prompt", "Prompt for a command")
 }
 

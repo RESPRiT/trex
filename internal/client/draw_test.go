@@ -52,7 +52,7 @@ func legacyDrawStatus(c *Client, f *render.Frame) {
 	if c.message != "" && time.Now().Before(c.msgUntil) {
 		right, st = " "+c.message+" ", styleMessage
 	} else if prefix {
-		right = " " + c.opts.Prefix + " "
+		right = " " + c.prefixShown() + " "
 		st = styleMessage
 	}
 	if right != "" {
@@ -133,7 +133,7 @@ func TestStatusMatchesLegacyRandom(t *testing.T) {
 		}
 		c.table = "root"
 		if rng.IntN(2) == 0 {
-			if fit+1+len(" ctrl+b ") > c.w { // the space after the list, then the indicator
+			if fit+1+len(" "+c.prefixShown()+" ") > c.w { // the space after the list, then the indicator
 				continue // a collision: the indicator now wins
 			}
 			c.table = "prefix"

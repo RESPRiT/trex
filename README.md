@@ -77,7 +77,7 @@ others haven't been checked.
 
 Keys go straight to the focused pane (through Rex, so `init.lua` bindings
 apply). trex's own commands follow tmux's defaults, after the prefix
-`ctrl+b` (change it with `-prefix`):
+`C-b` (change it with `-prefix` or `set -g prefix`, below):
 
 | Key | Command |
 | --- | --- |
@@ -98,9 +98,11 @@ apply). trex's own commands follow tmux's defaults, after the prefix
 `prefix :` opens tmux's command prompt on the status line. Type a
 command line in tmux's syntax, such as `split-window -h` or
 `select-window -t 2`; several commands can be joined with ` ; `. The
-commands are trex's (those its key bindings run, plus `list-keys`), by
-their tmux names, aliases, or any unambiguous prefix; an unknown one
-shows `unknown command: …` and nothing on the line runs. The first
+commands are trex's (those its key bindings run, plus `list-keys` and
+the binding and option commands below), by their tmux names, aliases,
+or any prefix unambiguous among tmux's commands; an unknown one shows
+`unknown command: …`, one of tmux's that trex lacks `not supported in
+trex: …`, and nothing on the line runs. The first
 command, and any before a command that changes the view (a split, a
 window or pane change, a kill), run against the pane that was focused
 when the prompt opened, even if the focus has moved since; those after
@@ -145,6 +147,101 @@ burst, before the new window's reply, give the old window its shown
 name as its own (so its automatic name stops; an empty name, `prefix ,`
 with the prompt emptied or `rename-window ''`, gives it back), where
 tmux renames the new window.
+
+Bindings and options are set with tmux's commands, at the prompt for
+now (a config file comes next). `bind-key` (`bind`) binds a key in the
+prefix table, `-n` the root table or `-T` any table, to a command list:
+the words after the key, with `\;` between commands, or one quoted
+command line; `-N` gives it a note for `prefix ?` and `-r` makes it
+repeat (below). `unbind-key` (`unbind`) removes a binding, `-a` every
+binding in the table. A bind whose commands can't all run in trex is
+refused and the key keeps its binding, with the error pressing it would
+show: an unknown command, a tmux command trex doesn't have (`not
+supported in trex: choose-tree`), a flag trex doesn't take, `if-shell`
+without `-F`, which would run a shell command (`if-shell without -F runs
+a shell command: not supported in trex`; trex runs none), `send-keys`
+without `-X` or `-M` (trex can't send keys yet) or with a copy-mode
+command it doesn't have, `set-option` with an unknown option (without
+`-q`) or a value its type doesn't take, an `if -F` condition that is
+unterminated (where tmux takes it as false) or uses a format trex
+doesn't have, or a `command-prompt` template that doesn't split, or
+holds a command the answer doesn't reach that couldn't run, or names a
+command (other than with the answer) that doesn't exist; what the answer
+reaches is left to the answer (`command-prompt -p dir "select-pane
+-%%"` binds). Every branch of an `if-shell` is checked, taken or not,
+so a line is refused if any of them can't be parsed. A command line
+typed at the prompt is checked the same way before any of it runs. As
+tmux 3.8 does at its prompt and in a file, `bind c` with nothing after
+the key changes nothing but the binding's `-N` note and `-r`; `bind c
+\;` or `bind c ';'` is `syntax error` and changes nothing; and `bind c
+''` or `bind c \; \;` binds `c` to nothing (dropping its note), which
+swallows the key. A key bound in the root table works in copy mode too
+when copy mode doesn't bind it (`bind -n M-Left select-pane -L`), as in
+tmux; a key neither binds does nothing there. `split-window -c` and `new-window
+-c` are accepted and ignored. Command names are judged against tmux's, so
+tmux's aliases never run another trex command: `new` is tmux's
+new-session, not supported, never new-window. `display-message`
+(`display`) shows its text with `#S`, `#W`, `#I`, `#P` and `##` expanded
+(other formats are shown as written), and with no text tmux's default
+line as far as that goes: `[work] 0:one, current pane 0`.
+
+Keys are written as in tmux: `C-a`, `M-x`, `^a` or `^A` (the same
+key: Ctrl+a), `0x41` for a code point. `C-A` is Ctrl+Shift+a, as in
+tmux, which a terminal without the kitty keyboard protocol can't send,
+so `set -g prefix C-A` there leaves no prefix. trex names keys one way
+everywhere, the status line, `prefix ?` and messages included: `C-a`,
+however you wrote it.
+
+`set-option` (`set`) and `set-window-option` (`setw`) take every option
+tmux 3.8 has, with tmux's checks and errors (`invalid option: …`,
+`bad value: …`; `-a`, `-u`, `-o`, `-q`, a flag with no value toggles;
+`-F` only for a value without `#`); trex keeps one value of each,
+whatever the scope flag, plus user options (`@name`). Those that do
+something in trex: `prefix` and `prefix2` (`None` for no key; `set -g
+prefix C-a` then `bind C-a send-prefix` works as in tmux, and
+`send-prefix -2` sends `prefix2`), `repeat-time` and
+`initial-repeat-time`, `display-time` (trex's default 3000; 0 until a
+key), `word-separators`, `automatic-rename`, `set-clipboard` (`on`,
+trex's default: programs' copies and copy mode's reach your terminal;
+`external`, tmux's default: copy mode's only; `off`: neither) and
+`set-titles` (unless `-title=false`). `mode-keys` takes only `vi` and
+`renumber-windows` only `on`; another value is logged and ignored.
+`mouse` is kept but the mouse goes on or off only when trex attaches
+(`-mouse`). A value trex refuses says why on the status line
+(`mode-keys: trex has vi keys only`); the rest of tmux's options are
+kept with no effect, silently. Nothing reads them back yet:
+`show-options` comes with the config file.
+
+As in tmux, `set -g prefix` changes no binding: after `set -g prefix
+C-a`, the default `C-b send-prefix` stays, so `C-a C-b` sends `C-a`, and
+`C-a` pressed twice sends nothing until you `bind C-a send-prefix`.
+`-prefix X` (`-prefix None` for none) stands in for tmux's default
+instead: `X` pressed twice sends `X`, and a default binding on `X`, such
+as `d`'s detach for `-prefix d`, is set aside; that binding follows a
+later `set -g prefix` until you bind the key to something else or unbind it (a `-N` note or `-r` alone doesn't count). A prefix key
+pressed while the prefix is pending, with nothing bound to it there,
+keeps it pending, as in tmux: after `unbind C-b`, `C-b C-b c` makes a
+window. The pending prefix shows the key pressed, the prefix or
+`prefix2`.
+
+Nothing keeps bindings or options between runs yet. `unbind -a`, or
+`set -g prefix None` with no `prefix2`, leaves no key that reaches the
+prompt, and so does a prefix a terminal without the kitty keyboard
+protocol can't send as such: Ctrl+Shift+letter (`C-A`), `C-i` (it sends
+Tab), `C-m` (Enter) or `C-[` (Escape), about which trex warns when the
+prefix is set to one. Detach goes with the prompt: end trex from a
+shell in another pane or terminal (`kill` its process; a `SIGTERM` or `SIGHUP` restores the
+terminal) or close the terminal, then attach again, with the default
+bindings.
+
+A key bound with `-r` repeats, as in tmux: after it, the keys of its
+table work without the prefix for `repeat-time` (500 ms), counted again
+from each repeat (`initial-repeat-time`, if set, for the first). Any
+other key ends the repeat and goes where it would with nothing pending:
+to help or the prompt if one is open, a pane mode, the pane, or the
+prefix again. The pending prefix shows meanwhile. The arrows' pane
+selection repeats by default, as in tmux; `list-keys` shows a
+repeatable binding's commands after `-r`.
 
 `prefix ?` (`list-keys -N`) lists the key bindings with their
 descriptions over the screen, the status line left showing: the prefix
@@ -565,7 +662,7 @@ window a label, a default made from its ID (`Window d4de2287`), and
 doesn't say which labels are defaults, so trex treats exactly that label
 (`Window ` and the last 8 characters of the window's ID) as no name, and
 a window you named that way yourself gets an automatic name too.
-Automatic names can't be turned off (tmux's `automatic-rename off`) yet.
+`setw -g automatic-rename off` turns automatic names off: an unnamed window is then called after its focused pane (`shell`).
 
 trex sets your terminal's title, as tmux does with `set-titles on`, to
 `<session>:<index>:<window> - "<pane title>"`: the session, the active

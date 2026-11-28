@@ -69,7 +69,7 @@ func (c *Client) windowLabel(w *rex.Window) string {
 	if hasOwnLabel(w) {
 		return w.Label
 	}
-	if n := c.procName(w.FocusedBlockID); strings.TrimSpace(n) != "" {
+	if n := c.procName(w.FocusedBlockID); c.autoRename() && strings.TrimSpace(n) != "" {
 		return n
 	}
 	if b := focusedBlock(w); b != nil && b.Label != "" {

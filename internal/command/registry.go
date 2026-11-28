@@ -45,6 +45,7 @@ type entry[C any] struct {
 type Registry[C any] struct {
 	byName  map[string]*entry[C]
 	byAlias map[string]*entry[C]
+	tmux    bool // UseTmuxNames
 }
 
 // NewRegistry returns an empty registry.
@@ -74,7 +75,8 @@ func (r *Registry[C]) Register(s Spec, h Handler[C]) {
 }
 
 // Lookup finds a command by exact name, alias, or unambiguous prefix of a
-// name, as tmux does.
+// name, as tmux does. With UseTmuxNames, names and prefixes are judged
+// against tmux's commands too.
 func (r *Registry[C]) Lookup(name string) (*Spec, error) {
 	e, err := r.lookup(name)
 	if err != nil {
@@ -89,6 +91,9 @@ func (r *Registry[C]) lookup(name string) (*entry[C], error) {
 	}
 	if e := r.byAlias[name]; e != nil {
 		return e, nil
+	}
+	if r.tmux {
+		return r.lookupTmux(name)
 	}
 	var found []*entry[C]
 	if name != "" {
@@ -122,7 +127,8 @@ func (r *Registry[C]) Specs() []*Spec {
 	return specs
 }
 
-// Resolve looks up argv[0] and parses the rest against its spec.
+// Resolve looks up argv[0], parses the rest against its spec, and checks
+// the arguments with the spec's Check, if any.
 func (r *Registry[C]) Resolve(argv []string) (Command, error) {
 	if len(argv) == 0 {
 		return Command{}, fmt.Errorf("empty command")
@@ -134,6 +140,11 @@ func (r *Registry[C]) Resolve(argv []string) (Command, error) {
 	a, err := e.spec.Parse(argv[1:])
 	if err != nil {
 		return Command{}, err
+	}
+	if e.spec.Check != nil {
+		if err := e.spec.Check(a); err != nil {
+			return Command{}, err
+		}
 	}
 	return Command{Spec: e.spec, Args: a, Argv: argv}, nil
 }
@@ -155,7 +166,8 @@ func (r *Registry[C]) Parse(src string) (List, error) {
 	return l, nil
 }
 
-// Exec runs one command. It must have been resolved by this registry.
+// Exec runs one command, after the spec's Check, if any. It must have
+// been resolved by this registry.
 func (r *Registry[C]) Exec(c C, cmd Command) error {
 	if cmd.Spec == nil {
 		return fmt.Errorf("unresolved command: %s", List{cmd})
@@ -167,6 +179,11 @@ func (r *Registry[C]) Exec(c C, cmd Command) error {
 	a := cmd.Args
 	if a == nil {
 		a = &Args{}
+	}
+	if e.spec.Check != nil {
+		if err := e.spec.Check(a); err != nil {
+			return err
+		}
 	}
 	return e.handler(c, a)
 }

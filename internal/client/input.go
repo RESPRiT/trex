@@ -157,6 +157,13 @@ func (c *Client) handleInput(ev uv.Event) {
 		c.abandonGesture(ev) // focus out ends a gesture (mouseState)
 	}
 	c.clearMessage(ev)
+	// A key that doesn't repeat ends a repeat (repeat.go), and is then
+	// handled as any key with nothing pending: by an overlay first.
+	if isKey && c.repeating() && !c.repeatsKey(uv.Key(k)) {
+		c.endRepeat()
+		c.table = "root"
+		c.dirty = true
+	}
 	// A pending key table takes the next key before the overlay, so the
 	// prefix works over an overlay that lets the prefix key through.
 	if o := c.overlay; o != nil && !(isKey && c.table != "root") && o.Event(c, ev) {
@@ -294,38 +301,53 @@ func (c *Client) boundNow(name string) bool {
 	return c.binding("root", name) != nil
 }
 
-// isPrefix reports whether k is the prefix key by either of its names
-// (keys.Name or keys.OwnName): with -prefix C-и or -prefix C-b, ctrl+и on a
-// Russian layout is the prefix, before any table.
-func (c *Client) isPrefix(k uv.Key) bool {
-	return keys.Name(k) == c.prefixName || keys.OwnName(k) == c.prefixName
-}
+// isPrefix reports whether k is the prefix key, or prefix2, by either of
+// its names (keys.Name or keys.OwnName): with -prefix C-и or -prefix C-b,
+// ctrl+и on a Russian layout is the prefix, before any table.
+func (c *Client) isPrefix(k uv.Key) bool { return c.prefixOf(k) != "" }
 
 // handleKey dispatches a key like tmux's server_client_key_callback. A
 // pending table (after the prefix) gets the key; otherwise the prefix
 // switches to the prefix table, and the key goes to the focused pane's
-// mode table if it has a mode, else the root table. Only the root table
-// forwards unbound keys to the pane.
+// mode table if it has a mode, then the root table. Only the root table
+// forwards unbound keys to the pane. During a repeat (repeat.go) only a
+// repeatable key comes here with the table pending: handleInput ends the
+// repeat for any other key first. A prefix key with no binding in the
+// pending table keeps the prefix pending, as in tmux 3.8 (measured:
+// unbind C-b, then C-b C-b c makes a window).
 func (c *Client) handleKey(k uv.Key) {
 	if c.table == "root" && c.isPrefix(k) {
-		c.table = "prefix"
-		c.dirty = true
+		c.enterPrefix(k)
 		return
 	}
 	name := c.keyName(k, c.boundNow)
 	if c.table != "root" {
-		b := c.binding(c.table, name)
+		table, again := c.table, c.repeating()
+		b := c.binding(table, name)
+		if b == nil && c.isPrefix(k) {
+			c.enterPrefix(k)
+			return
+		}
+		c.endRepeat()
 		c.table = "root"
 		c.dirty = true
 		if b == nil {
 			return // as tmux: back to the root table, the key swallowed, no message
 		}
-		c.runBinding(SrcKey, b, k)
+		c.runTableBinding(table, b, k, again)
 		return
 	}
 	if m := c.paneModes[c.focused()]; m != nil {
 		if b := c.binding(m.Table(), name); b != nil {
 			c.runBinding(SrcModeKey, b, k)
+			return
+		}
+		// tmux 3.8 (measured): a key the mode's table doesn't bind runs
+		// the root table's binding (bind -n M-Left select-pane -L works
+		// in copy mode); one neither binds is swallowed, never sent.
+		rootName := c.keyName(k, func(n string) bool { return c.binding("root", n) != nil })
+		if b := c.binding("root", rootName); b != nil {
+			c.runBinding(SrcKey, b, k)
 		}
 		return
 	}

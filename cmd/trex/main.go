@@ -17,7 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/RESPRiT/trex/internal/client"
-	"github.com/RESPRiT/trex/internal/keys"
+	"github.com/RESPRiT/trex/internal/options"
 	"github.com/RESPRiT/trex/internal/render"
 	"github.com/RESPRiT/trex/internal/rex"
 )
@@ -39,16 +39,24 @@ flags:
 
 func main() {
 	socket := flag.String("S", rex.DefaultSocket(), "Rex server unix socket")
-	prefix := flag.String("prefix", "ctrl+b", "prefix key for trex commands")
+	prefix := flag.String("prefix", "C-b", "prefix key for trex commands, as set -g prefix (None for none)")
 	truecolor := flag.Bool("truecolor", detectTruecolor(), "use 24-bit color")
 	mouse := flag.Bool("mouse", true, "use the mouse, like tmux's mouse option (-mouse=false leaves it to the terminal)")
 	title := flag.Bool("title", true, "set the terminal's title, like tmux's set-titles on (-title=false leaves it alone)")
 	flag.Usage = usage
 	flag.Parse()
+	// -prefix given, even as its default, is applied as set -g prefix
+	// (client.Options.Prefix); without it the prefix is the option's.
+	prefixFlag := ""
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "prefix" {
+			prefixFlag = *prefix
+		}
+	})
 	// Before any server call, so a bad prefix creates no session.
-	if *prefix != "" {
-		if _, err := keys.Parse(*prefix); err != nil {
-			fatal(fmt.Errorf("prefix: %w", err))
+	if prefixFlag != "" {
+		if _, ok := options.KeyName(prefixFlag); !ok {
+			fatal(fmt.Errorf("prefix: unknown key: %s", prefixFlag))
 		}
 	}
 
@@ -91,7 +99,7 @@ func main() {
 		if err != nil {
 			fatal(err)
 		}
-		attach(conn, id, client.Options{Prefix: *prefix, Truecolor: *truecolor, Mouse: *mouse, Titles: *title})
+		attach(conn, id, client.Options{Prefix: prefixFlag, Truecolor: *truecolor, Mouse: *mouse, Titles: *title})
 	case "new":
 		payload := map[string]any{
 			"initial_windows": []any{map[string]any{"layout": map[string]any{"block": map[string]any{"flavor": "com.superlogical.terminal.shell"}}}},
@@ -105,7 +113,7 @@ func main() {
 		if err := conn.Call(context.Background(), "session.create", payload, &res); err != nil {
 			fatal(err)
 		}
-		attach(conn, res.SessionID, client.Options{Prefix: *prefix, Truecolor: *truecolor, Mouse: *mouse, Titles: *title})
+		attach(conn, res.SessionID, client.Options{Prefix: prefixFlag, Truecolor: *truecolor, Mouse: *mouse, Titles: *title})
 	default:
 		usage()
 		os.Exit(2)

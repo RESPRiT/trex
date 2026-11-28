@@ -153,7 +153,7 @@ func TestCommandPromptFields(t *testing.T) {
 	if got := strings.Join(promptRecord, "|"); got != "typed" {
 		t.Errorf("ran %q", got)
 	}
-	if err := run(t, c, "command-prompt -T nope"); err == nil || err.Error() != "unknown type: nope" {
+	if err := runCmd(c, SrcPrompt, "command-prompt -T nope"); err == nil || err.Error() != "unknown type: nope" {
 		t.Errorf("bad type: %v", err)
 	}
 }
@@ -352,7 +352,6 @@ func TestCommandPromptDefaultLabel(t *testing.T) {
 	for template, want := range map[string]string{
 		"display %%":                "(display) ",
 		"test-prompt-record a,b %%": "(test-prompt-record) ",
-		"x,y %%":                    "(x) ",
 	} {
 		p := openPrompt(t, c, "command-prompt '"+template+"'")
 		if len(p.opts.Fields) != 1 || p.opts.Fields[0].Label != want {

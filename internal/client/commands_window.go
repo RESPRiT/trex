@@ -8,7 +8,7 @@ import (
 )
 
 func init() {
-	commands.Register(command.Spec{Name: "new-window", Alias: "neww", ViewChanging: true}, cmdNewWindow)
+	commands.Register(command.Spec{Name: "new-window", Alias: "neww", Flags: "c:", Usage: "[-c start-directory]", ViewChanging: true}, cmdNewWindow)
 	commands.Register(command.Spec{Name: "next-window", Alias: "next", ViewChanging: true}, cmdNextWindow)
 	commands.Register(command.Spec{Name: "previous-window", Alias: "prev", ViewChanging: true}, cmdPreviousWindow)
 	commands.Register(command.Spec{Name: "select-window", Alias: "selectw", Flags: "t:", Usage: "[-t target-window]", ViewChanging: true}, cmdSelectWindow)
@@ -33,7 +33,10 @@ func init() {
 	bindDefault("root", "WheelDownStatusDefault", "next-window", "Select the next window (elsewhere on the list)")
 }
 
-func cmdNewWindow(x *Ctx, _ *command.Args) error {
+// cmdNewWindow makes a window. -c is accepted, so tmux configurations'
+// bindings work, and ignored.
+func cmdNewWindow(x *Ctx, a *command.Args) error {
+	ignoreStartDir("new-window", a)
 	x.goView("session.new_window", map[string]any{"session_id": x.c.session, "layout": shellLayout()})
 	return nil
 }

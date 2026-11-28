@@ -785,7 +785,7 @@ func TestNoWindows(t *testing.T) {
 					if got := methods(l.sent()); !slices.Equal(got, []string{k.method}) {
 						t.Errorf("prefix %s sent %v", k.key, got)
 					}
-					if msg := refuse(k.method); msg != "no windows: ctrl+b c creates one" {
+					if msg := refuse(k.method); msg != "no windows: C-b c creates one" {
 						t.Errorf("prefix %s: message %q", k.key, msg)
 					}
 				}
@@ -844,7 +844,7 @@ func TestNoWindows(t *testing.T) {
 // and only the command when no prefix key is.
 func TestMsgNoWindows(t *testing.T) {
 	c, _ := testClient(t, "ctrl+a")
-	if got := c.msgNoWindows(); got != "no windows: ctrl+a c creates one" {
+	if got := c.msgNoWindows(); got != "no windows: C-a c creates one" {
 		t.Errorf("default: %q", got)
 	}
 	pt := c.tables.Table("prefix")
@@ -852,7 +852,7 @@ func TestMsgNoWindows(t *testing.T) {
 	pt.Unbind("c")
 	b.Key = "w"
 	pt.Bind(b)
-	if got := c.msgNoWindows(); got != "no windows: ctrl+a w creates one" {
+	if got := c.msgNoWindows(); got != "no windows: C-a w creates one" {
 		t.Errorf("rebound: %q", got)
 	}
 	pt.Unbind("w")

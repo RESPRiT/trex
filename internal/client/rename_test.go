@@ -284,7 +284,7 @@ func TestCommandPromptTypes(t *testing.T) {
 		press(c, "Escape")
 	}
 	for _, typ := range []string{"nope", "Target", "window"} {
-		if err := run(t, c, "command-prompt -T "+typ); err == nil || err.Error() != "unknown type: "+typ {
+		if err := runCmd(c, SrcPrompt, "command-prompt -T "+typ); err == nil || err.Error() != "unknown type: "+typ {
 			t.Errorf("-T %s: %v", typ, err)
 		}
 	}

@@ -176,7 +176,13 @@ func TestPrefixCommands(t *testing.T) {
 		press(c, tt.key)
 		checkCalls(t, "prefix "+tt.key+" in "+tt.active, rec.calls, tt.want...)
 		msg := map[string]string{"2": "can't find window: 2", "9": "can't find window: 9"}[tt.key]
-		if c.table != "root" || !c.dirty || c.message != msg || c.quit != nil {
+		// The arrows repeat (bind -r, as tmux's defaults): the prefix
+		// table stays for repeat-time.
+		table := map[string]string{"up": "prefix", "down": "prefix", "left": "prefix", "right": "prefix"}[tt.key]
+		if table == "" {
+			table = "root"
+		}
+		if c.table != table || !c.dirty || c.message != msg || c.quit != nil {
 			t.Errorf("prefix %s: table %q, dirty %v, message %q, quit %v", tt.key, c.table, c.dirty, c.message, c.quit)
 		}
 	}

@@ -73,6 +73,8 @@ type keymapState struct {
 	// logged is what the last fetch logged, so a fetch that finds the
 	// same logs nothing.
 	logged []string
+	// diag are the last fetch's diagnostics, as logged.
+	diag []string
 }
 
 // fetchKeymap asks the server for this client's keymap, or, if a fetch
@@ -118,15 +120,27 @@ func (c *Client) setKeymap(r keymapReply) {
 			}
 		}
 	}
-	var lines []string
+	km.diag = nil
 	for _, d := range r.Diagnostics {
 		where := ""
 		if d.Source != "" {
 			where = rexText(d.Source) + ": "
 		}
-		lines = append(lines, fmt.Sprintf("Rex keymap %s: %s%s", rexText(d.Severity), where, rexText(d.Message)))
+		km.diag = append(km.diag, fmt.Sprintf("Rex keymap %s: %s%s", rexText(d.Severity), where, rexText(d.Message)))
 	}
-	for _, b := range r.Bindings {
+	c.logKeymap()
+	if h, ok := c.overlay.(*Help); ok {
+		h.build(c)
+	}
+}
+
+// logKeymap logs the keymap's problems and the bindings trex shadows, if
+// they differ from what was logged last: after a fetch, and when the
+// prefix or the root table changes (relogKeymap).
+func (c *Client) logKeymap() {
+	km := &c.keymap
+	lines := slices.Clone(km.diag)
+	for _, b := range km.bindings {
 		var what string
 		switch sh, name := c.rexShadow(b); sh {
 		case shadowPrefix:
@@ -147,9 +161,6 @@ func (c *Client) setKeymap(r keymapReply) {
 			log.Print(l)
 		}
 		km.logged = lines
-	}
-	if h, ok := c.overlay.(*Help); ok {
-		h.build(c)
 	}
 }
 
@@ -186,6 +197,9 @@ func (c *Client) rexShadow(b rexBinding) (shadow, string) {
 	// A press may have any of the names, depending on how the terminal
 	// encodes it: trex shadows the binding if it takes any of them.
 	for i, name := range names {
+		if name != c.prefixName && name == c.prefix2Name {
+			return shadowPrefixAlias, name // pressed twice, prefix2 isn't sent on
+		}
 		if name == c.prefixName {
 			// send-prefix sends the prefix's own key, which reaches the
 			// binding only if it is the key the binding is on, not a key

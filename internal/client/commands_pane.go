@@ -4,28 +4,26 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/RESPRiT/trex/internal/command"
 	"github.com/RESPRiT/trex/internal/rex"
 )
 
 func init() {
-	commands.Register(command.Spec{Name: "split-window", Alias: "splitw", Flags: "hvt:", Usage: "[-hv] [-t target-pane]", ViewChanging: true}, cmdSplitWindow)
+	commands.Register(command.Spec{Name: "split-window", Alias: "splitw", Flags: "c:hvt:", Usage: "[-hv] [-c start-directory] [-t target-pane]", ViewChanging: true}, cmdSplitWindow)
 	commands.Register(command.Spec{Name: "select-pane", Alias: "selectp", Flags: "DLRUt:", Usage: "[-DLRU] [-t target-pane]", ViewChanging: true}, cmdSelectPane)
 	commands.Register(command.Spec{Name: "resize-pane", Alias: "resizep", Flags: "Zt:", Usage: "[-Z] [-t target-pane]", ViewChanging: true}, cmdResizePane)
 	commands.Register(command.Spec{Name: "kill-pane", Alias: "killp", Flags: "t:", Usage: "[-t target-pane]", ViewChanging: true}, cmdKillPane)
 	commands.Register(command.Spec{Name: "send-keys", Alias: "send", Flags: "MXN:t:", MaxArgs: -1,
-		Usage: "-M | -X [-N repeat-count] [-t target-pane] command [argument ...]"}, cmdSendKeys)
+		Usage: "-M | -X [-N repeat-count] [-t target-pane] command [argument ...]", Check: checkSendKeys}, cmdSendKeys)
 
 	bindDefault("prefix", "%", "split-window -h", "Split window horizontally")
 	bindDefault("prefix", `"`, "split-window -v", "Split window vertically")
 	bindDefault("prefix", "o", "select-pane -t :.+", "Select the next pane")
-	bindDefault("prefix", "Up", "select-pane -U", "Select the pane above the active pane")
-	bindDefault("prefix", "Down", "select-pane -D", "Select the pane below the active pane")
-	bindDefault("prefix", "Left", "select-pane -L", "Select the pane to the left of the active pane")
-	bindDefault("prefix", "Right", "select-pane -R", "Select the pane to the right of the active pane")
+	bindDefaultRepeat("prefix", "Up", "select-pane -U", "Select the pane above the active pane")
+	bindDefaultRepeat("prefix", "Down", "select-pane -D", "Select the pane below the active pane")
+	bindDefaultRepeat("prefix", "Left", "select-pane -L", "Select the pane to the left of the active pane")
+	bindDefaultRepeat("prefix", "Right", "select-pane -R", "Select the pane to the right of the active pane")
 	bindDefault("prefix", "z", "resize-pane -Z", "Zoom the active pane")
 	bindDefault("prefix", "x", "kill-pane", "Kill the active pane")
 
@@ -39,7 +37,9 @@ func init() {
 
 // cmdSplitWindow splits the focused pane, or -t's. As in tmux, -h puts
 // the new pane to the right (Rex's "horizontal") and the default is below.
+// -c is accepted, so tmux configurations' bindings work, and ignored.
 func cmdSplitWindow(x *Ctx, a *command.Args) error {
+	ignoreStartDir("split-window", a)
 	block, err := x.Pane(a)
 	if err != nil || block == "" {
 		return err
@@ -214,25 +214,10 @@ func cmdSendKeys(x *Ctx, a *command.Args) error {
 		x.c.forwardMouse(x.Mouse)
 		return nil
 	}
-	if !a.Has('X') {
-		return errors.New("send-keys: only -X and -M are supported")
-	}
+	// checkSendKeys has passed: -X, a copy-mode command, a readable count.
 	n := 1
 	if s, ok := a.Get('N'); ok {
-		var err error
-		n, err = strconv.Atoi(s)
-		// tmux's wording (args_strtonum).
-		switch {
-		case errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(s, "-"):
-			return errors.New("send-keys: repeat count too large")
-		case errors.Is(err, strconv.ErrRange) || err == nil && n < 1:
-			return errors.New("send-keys: repeat count too small")
-		case err != nil:
-			return errors.New("send-keys: repeat count invalid")
-		}
-	}
-	if len(a.Positional) == 0 {
-		return errors.New("send-keys: no command given")
+		n, _ = repeatCount(s)
 	}
 	block, err := x.Pane(a)
 	if err != nil {

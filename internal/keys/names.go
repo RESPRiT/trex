@@ -163,7 +163,7 @@ var legacyMods = map[string]uv.KeyMod{
 	"ctrl": uv.ModCtrl, "alt": uv.ModAlt, "shift": uv.ModShift, "meta": uv.ModMeta, "super": uv.ModSuper, "hyper": uv.ModHyper,
 }
 
-// Parse reads a key in tmux's spelling (C-b, M-Left, S-Up, ^b, PPage;
+// Parse reads a key in tmux's spelling (C-b, M-Left, S-Up, ^b or ^B, PPage;
 // modifiers and key names are case-insensitive, single characters are
 // not) or uv's (ctrl+b, alt+left, pgup), which -prefix used before. A lone
 // "+" is the plus key. With a modifier, an uppercase letter means shift:
@@ -175,7 +175,9 @@ func Parse(s string) (uv.Key, error) {
 	var mod uv.KeyMod
 	rest := s
 	if len(rest) == 2 && rest[0] == '^' {
-		mod, rest = uv.ModCtrl, rest[1:]
+		// Caret notation names a control character, whose letter has no
+		// case: ^A is C-a, as tmux reads it (C-A is ctrl+shift+a).
+		mod, rest = uv.ModCtrl, strings.ToLower(rest[1:])
 	}
 outer:
 	for {

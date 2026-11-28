@@ -1501,7 +1501,7 @@ func TestIndicatorKeepsCutList(t *testing.T) {
 		moved bool
 	}{
 		{"root", func() {}, "[work] <:w 13:w 14:w 15:w* 16:w 17:w 18>", false},
-		{"prefix", func() { c.table = "prefix" }, "[work] <:w 13:w 14:w 15:w* 16:w> ctrl+b ", false},
+		{"prefix", func() { c.table = "prefix" }, "[work] <:w 13:w 14:w 15:w* 16:w 17> C-b ", false},
 		{"reconnecting", func() { c.table, c.rc.down = "root", true }, "[work] < 13:w 14:w 15:w*> reconnecting… ", true},
 	} {
 		tc.set()

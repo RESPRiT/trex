@@ -38,7 +38,8 @@ func TestIfShell(t *testing.T) {
 		{`if -F 1 "test-fail; new-window"; previous-window`, nil, "failed"},
 		{`if -F 1 "next-window; test-fail; new-window"; previous-window`, []call{nextW}, "shown: failed"},
 		{`if -F 1 "next-window; no-such-command"; previous-window`, nil, "if-shell: unknown command: no-such-command"},
-		{`next-window; if-shell 1 new-window; previous-window`, []call{nextW}, "shown: if-shell: only -F is supported"},
+		// Refused before anything runs (checkIfShell).
+		{`next-window; if-shell 1 new-window; previous-window`, nil, "if-shell without -F runs a shell command: not supported in trex"},
 		{`if -F 1`, nil, "command if-shell: too few arguments"},
 		{`if -F -t = 1 next-window`, nil, "if-shell: no mouse target"},
 	} {
@@ -126,7 +127,7 @@ func TestCondFormat(t *testing.T) {
 		{"#{?pane_in_mode,yes,no}", "b0", "", "unsupported format: #{?pane_in_mode,yes,no}"},
 		{"#{==:1,1}", "b0", "", "unsupported format: #{==:1,1}"},
 		{"#{!!:1}", "b0", "", "unsupported format: #{!!:1}"},
-		{"#{m/r:copy,#{pane_mode}}", "b0", "", "unsupported format: #{m/r:copy,#{pane_mode}"},
+		{"#{m/r:copy,#{pane_mode}}", "b0", "", "unsupported format: #{m/r:copy,#{pane_mode}}"},
 		{"#P", "b0", "", "unsupported format: #P"},
 		{"x##", "b0", "", "unsupported format: ##"},
 		{"#", "b0", "", "unsupported format: #"},

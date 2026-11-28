@@ -7,7 +7,10 @@ import (
 	"github.com/RESPRiT/trex/internal/keys"
 )
 
-type defaultBinding struct{ table, key, cmd, note string }
+type defaultBinding struct {
+	table, key, cmd, note string
+	repeat                bool // bind-key -r
+}
 
 // defaults are the default bindings. Each commands_*.go (and later each
 // mode's file) adds its own with bindDefault in init, beside the commands
@@ -17,7 +20,12 @@ var defaults []defaultBinding
 // bindDefault adds a default binding: key in any spelling keys.Parse
 // takes, cmd a command line, note a description for help.
 func bindDefault(table, key, cmd, note string) {
-	defaults = append(defaults, defaultBinding{table, key, cmd, note})
+	defaults = append(defaults, defaultBinding{table, key, cmd, note, false})
+}
+
+// bindDefaultRepeat is bindDefault for a repeatable binding (bind-key -r).
+func bindDefaultRepeat(table, key, cmd, note string) {
+	defaults = append(defaults, defaultBinding{table, key, cmd, note, true})
 }
 
 // bindKey binds key, in any spelling keys.Parse takes or a mouse event's
@@ -50,6 +58,10 @@ func defaultTables(prefix string) (*command.Tables, error) {
 	for _, d := range defaults {
 		if err := bindKey(ts, d.table, d.key, d.cmd, d.note); err != nil {
 			return nil, fmt.Errorf("default binding: %w", err)
+		}
+		if d.repeat {
+			name, _ := bindKeyName(d.key)
+			ts.Table(d.table).Lookup(name).Repeat = true
 		}
 	}
 	// Last, so the prefix pressed twice is sent through even when the

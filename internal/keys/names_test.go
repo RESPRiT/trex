@@ -135,7 +135,7 @@ func TestParseAliases(t *testing.T) {
 		"backspace": "BSpace", "tab": "Tab", "insert": "IC", "delete": "DC", "f1": "F1", "kp0": "0", "kp9": "9", "kpenter": "Enter",
 		"CTRL+b": "C-b", "Ctrl+Shift+B": "C-S-b",
 		// tmux's spellings and aliases
-		"^b": "C-b", "^B": "C-S-b", "c-b": "C-b", "m-left": "M-Left", "s-up": "S-Up", "C-B": "C-S-b", "M-A": "M-S-a",
+		"^b": "C-b", "^B": "C-b", "c-b": "C-b", "m-left": "M-Left", "s-up": "S-Up", "C-B": "C-S-b", "M-A": "M-S-a",
 		"S-a": "A", "M-C-b": "C-M-b", "KP0": "0", "C-KP0": "C-0", "C-S-1": "C-S-1", "ctrl+shift+1": "C-S-1", "S-Tab": "BTab", "btab": "BTab",
 		"PageUp": "PPage", "PgUp": "PPage", "PageDown": "NPage", "PgDn": "NPage", "pPaGe": "PPage",
 		"Insert": "IC", "Delete": "DC", "ENTER": "Enter", "SPACE": "Space", " ": "Space", "f5": "F5",

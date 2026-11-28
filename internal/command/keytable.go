@@ -10,6 +10,9 @@ type Binding struct {
 	Key  string // the key's canonical name (keys.Name): "C-b", "%", "Up"
 	Cmds List
 	Note string // a description for help
+	// Repeat makes the binding repeatable (bind-key -r): after it runs,
+	// the next key comes from the same table for a while (repeat-time).
+	Repeat bool
 }
 
 // Table is a named key table, such as "root" or "prefix".

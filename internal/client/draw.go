@@ -151,7 +151,7 @@ func (c *Client) statusModel() status.Model {
 		m.Indicators = append(m.Indicators, "reconnecting…")
 	}
 	if c.table != "root" {
-		m.Indicators = append(m.Indicators, c.opts.Prefix)
+		m.Indicators = append(m.Indicators, c.prefixShown())
 	}
 	return m
 }

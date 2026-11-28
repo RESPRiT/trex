@@ -1,0 +1,38 @@
+package options
+
+// trexOptions are the options trex supports: what it does with them is
+// in internal/client (options.go there). dflt, if set, is trex's default
+// where it differs from tmux's; refuse says why trex can't take a value.
+var trexOptions = map[string]struct {
+	dflt   string
+	refuse func(string) string
+}{
+	"prefix":              {},
+	"prefix2":             {},
+	"repeat-time":         {},
+	"initial-repeat-time": {},
+	// trex shows messages longer than tmux's 750 ms.
+	"display-time":     {dflt: "3000"},
+	"word-separators":  {},
+	"automatic-rename": {},
+	// trex forwards programs' copies (#30), as tmux does with on; tmux's
+	// default is external.
+	"set-clipboard": {dflt: "on"},
+	"mode-keys": {dflt: "vi", refuse: func(v string) string {
+		if v != "vi" {
+			return "trex has vi keys only"
+		}
+		return ""
+	}},
+	"renumber-windows": {dflt: "on", refuse: func(v string) string {
+		if v != "on" {
+			return "trex always numbers windows by position"
+		}
+		return ""
+	}},
+	// trex sets the outer terminal's title unless -title=false (#31).
+	"set-titles": {dflt: "on"},
+	// The mouse is turned on or off at attach (-mouse); runtime changes
+	// come later.
+	"mouse": {},
+}

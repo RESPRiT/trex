@@ -24,6 +24,13 @@ type Spec struct {
 	// waiting for the view: it takes effect before the keys typed after
 	// it arrive.
 	TakesInput bool
+	// Check, if set, checks parsed arguments for what can only fail
+	// whenever the command runs (a mode command that doesn't exist, a
+	// template that can't parse), returning the error running it would
+	// give. Resolve calls it, so a key binding or a prompt line holding
+	// such a command is refused before anything runs, and Exec calls it
+	// first, so the answer at run time is the same one.
+	Check func(*Args) error
 }
 
 // UsageLine returns the command's name and usage, for errors and help.

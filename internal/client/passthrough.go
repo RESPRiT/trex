@@ -387,6 +387,10 @@ func (c *Client) forgetClipboardReads(why string) {
 // The event names no selection, so the copy goes to the terminal's
 // default one (""), as copy mode's do.
 func (c *Client) programClipboard(block string, raw json.RawMessage) {
+	if m := c.clipboardMode(); m != "on" {
+		log.Printf("clipboard %q: not forwarded: set-clipboard is %s", block, m)
+		return
+	}
 	var ev clipboardWritten
 	err := json.Unmarshal(raw, &ev)
 	limit := clipboardLimit("")
@@ -603,7 +607,7 @@ func (c *Client) titleString() string {
 // (a view, or a pane's output) already does.
 func (c *Client) queueTitle() {
 	o := &c.oob
-	if !c.opts.Titles || o.closed {
+	if !c.titles() || o.closed {
 		return
 	}
 	t := c.titleString()

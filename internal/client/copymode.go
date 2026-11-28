@@ -181,6 +181,7 @@ func cmdCopyMode(x *Ctx, a *command.Args) error {
 		m.c = x.c
 		m.v.ExitAtBottom = a.Has('e')
 		m.v.HidePosition = a.Has('H')
+		m.v.Separators = x.c.wordSeparators()
 		x.c.setPaneMode(block, m)
 		if a.Has('M') {
 			m.startDrag(x)

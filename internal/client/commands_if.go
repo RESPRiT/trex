@@ -1,7 +1,6 @@
 package client
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/RESPRiT/trex/internal/command"
@@ -9,7 +8,7 @@ import (
 
 func init() {
 	commands.Register(command.Spec{Name: "if-shell", Alias: "if", Flags: "Ft:", MinArgs: 2, MaxArgs: 3,
-		Usage: "-F [-t target-pane] condition command [command]"}, cmdIfShell)
+		Usage: "-F [-t target-pane] condition command [command]", Check: checkIfShell}, cmdIfShell)
 }
 
 // cmdIfShell is tmux's if-shell -F: the first command if condition, a
@@ -17,11 +16,8 @@ func init() {
 // pane the binding ran on, else the focused one), else the second, if
 // any. The command is parsed when it runs and runs next, before the rest
 // of the list (insertAfter), so one that suspends holds up the rest.
-// Without -F, if-shell would run a shell command, which trex doesn't.
+// Without -F, if-shell would run a shell command: checkIfShell refuses it.
 func cmdIfShell(x *Ctx, a *command.Args) error {
-	if !a.Has('F') {
-		return errors.New("if-shell: only -F is supported")
-	}
 	block, err := x.Pane(a)
 	if err != nil {
 		return fmt.Errorf("if-shell: %w", err)

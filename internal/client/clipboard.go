@@ -3,6 +3,7 @@ package client
 import (
 	"encoding/base64"
 	"fmt"
+	"log"
 
 	"github.com/RESPRiT/trex/internal/render"
 )
@@ -64,6 +65,10 @@ func clipboardSeq(sel string, data []byte) ([]byte, error) {
 // it. It shows nothing itself: the caller says what failed. On the loop
 // only.
 func (c *Client) setClipboard(sel string, data []byte) error {
+	if c.clipboardMode() == "off" {
+		log.Printf("clipboard: copy not sent: set-clipboard is off")
+		return nil
+	}
 	seq, err := clipboardSeq(sel, data)
 	if err != nil || seq == nil {
 		return err

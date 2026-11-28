@@ -1,0 +1,326 @@
+package client
+
+import (
+	"fmt"
+	"time"
+
+	uv "github.com/charmbracelet/ultraviolet"
+
+	"github.com/RESPRiT/trex/internal/command"
+	"github.com/RESPRiT/trex/internal/keys"
+	"github.com/RESPRiT/trex/internal/options"
+)
+
+// Options (#26): trex keeps tmux's options (internal/options), set with
+// set-option. The ones trex supports take effect here (optionChanged);
+// the rest of tmux's are kept with no effect.
+//
+//   - prefix, prefix2: the keys that switch to the prefix table (None
+//     for no key), matched by either of a key's names (keys.Name or
+//     keys.OwnName). They are shown, in the status line, help and
+//     messages, by keys.Name's spelling (C-a), however they were set.
+//     The pending prefix shows the one pressed.
+//
+//     The send-prefix rule. The default tables bind C-b to send-prefix,
+//     as tmux's do, and set -g prefix changes no binding, as in tmux 3.8
+//     (measured: with tmux's defaults, set -g prefix C-a leaves C-b bound
+//     to send-prefix and C-a unbound; the user binds C-a send-prefix).
+//     -prefix X stands in for tmux's default, so that the prefix pressed
+//     twice sends it: it is applied over the defaults as set -g prefix X,
+//     the default C-b send-prefix binding is dropped (unless X is C-b),
+//     and X is bound to send-prefix unless a binding other than a default
+//     has X (a default one, such as d's detach for -prefix d, is set
+//     aside). That send-prefix binding is trex's: while it is still in
+//     place (nobody rebound or unbound X), a later set -g prefix Y moves
+//     it to Y by the same rule, putting back the default it set aside on
+//     X; prefix None just removes it. Once the user rebinds or unbinds X,
+//     it is the user's, and nothing follows the prefix any more.
+//   - repeat-time, initial-repeat-time: bind-key -r (repeat.go).
+//   - display-time: how long a message shows (flash); trex's default is
+//     3000, tmux's 750. 0 shows it until a key is pressed.
+//   - word-separators: copy mode's word motions.
+//   - automatic-rename: off stops naming windows after their programs.
+//   - set-clipboard: on forwards programs' copies (#30) and copies copy
+//     mode's to the outer terminal; external only copy mode's; off
+//     neither. trex's default is on, tmux's external.
+//   - mode-keys: vi only (emacs is refused and logged); renumber-windows:
+//     on only (off is refused and logged); set-titles: #31's title.
+//   - mouse: kept; the mouse is turned on or off at attach (-mouse), and
+//     a change while attached says it has no effect yet.
+//
+// The option values belong to the loop.
+
+func init() { commands.UseTmuxNames() }
+
+// optState is the client's options and what is made from them.
+type optState struct {
+	opt *options.Values
+	// prefix2 is parsed from the prefix2 option (Key zero for None), and
+	// prefix2Name its name ("" for None). Client.prefix and prefixName
+	// are prefix's.
+	prefix2     uv.Key
+	prefix2Name string
+	// pendingPrefix is the name of the prefix key that made the prefix
+	// table pending, for the status line.
+	pendingPrefix string
+	// defaultBinds are the default bindings (defaultTables), which
+	// -prefix may replace.
+	defaultBinds map[*command.Binding]bool
+	// sendBind is the send-prefix binding -prefix added (see the rule
+	// above), nil once it is gone or the user's; sendBindKey is its key and
+	// setAside the default binding it replaced there, if any.
+	sendBind    *command.Binding
+	sendBindKey string
+	setAside    *command.Binding
+	// rep is bind-key -r's repeat (repeat.go).
+	rep repeatState
+}
+
+// initOptions sets up the options for a new client: tmux's defaults with
+// trex's, then what the client's Options say (-prefix, -mouse).
+func (c *Client) initOptions() error {
+	c.opt = options.New()
+	c.defaultBinds = map[*command.Binding]bool{}
+	for _, n := range c.tables.Names() {
+		for _, b := range c.tables.Find(n).List() {
+			c.defaultBinds[b] = true
+		}
+	}
+	c.loadPrefixes()
+	c.opt.Set("mouse", onOff(c.opts.Mouse), true, options.Flags{})
+	if c.opts.Prefix != "" {
+		if err := c.applyPrefixFlag(c.opts.Prefix); err != nil {
+			return err
+		}
+		c.warnPrefix("prefix", c.prefix, c.prefixName)
+	}
+	c.opt.Baseline() // what trex set itself isn't the user's, for -o
+	return nil
+}
+
+// warnPrefix says, once, on the status line and in the log, that the
+// prefix key (option opt) is one a terminal without the kitty keyboard
+// protocol can't send as such: ctrl+shift+letter, C-i (Tab), C-m
+// (Enter), C-[ (Escape). The prefix it sets may then be unreachable.
+func (c *Client) warnPrefix(opt string, k uv.Key, name string) {
+	if name == "" || !legacyUnsendable(k) {
+		return
+	}
+	c.flash(opt + " " + name + ": only terminals with the kitty keyboard protocol send this key")
+}
+
+// legacyUnsendable reports whether a legacy terminal can't send k as k:
+// ctrl with shift and a letter (it sends ctrl and the letter), or ctrl
+// with i, m or [ (it sends Tab, Enter or Escape), with or without alt.
+func legacyUnsendable(k uv.Key) bool {
+	if k.Mod&uv.ModCtrl == 0 || k.Mod&^(uv.ModCtrl|uv.ModShift|uv.ModAlt|uv.ModMeta) != 0 {
+		return false
+	}
+	letter := k.Code >= 'a' && k.Code <= 'z'
+	if k.Mod&uv.ModShift != 0 {
+		return letter
+	}
+	return k.Code == 'i' || k.Code == 'm' || k.Code == '['
+}
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
+}
+
+// applyPrefixFlag makes spelling (-prefix: any spelling keys.Parse
+// takes, a code point in hex, or None) the prefix, by the send-prefix
+// rule above.
+func (c *Client) applyPrefixFlag(spelling string) error {
+	name, ok := options.KeyName(spelling)
+	if !ok {
+		return fmt.Errorf("prefix: unknown key: %s", spelling)
+	}
+	old := c.prefixName
+	if _, err := c.opt.Set("prefix", name, true, options.Flags{}); err != nil {
+		return fmt.Errorf("prefix: %w", err)
+	}
+	c.loadPrefixes()
+	if k, err := keys.Parse(spelling); err == nil {
+		c.prefix = k // as spelled: send-prefix sends this key
+	}
+	pt := c.tables.Table("prefix")
+	if b := pt.Lookup(old); old != c.prefixName && b != nil && c.defaultBinds[b] && isSendPrefix(b) {
+		pt.Unbind(old)
+	}
+	return c.bindSendPrefix()
+}
+
+// bindSendPrefix binds the prefix key to send-prefix as trex's binding
+// (sendBind), unless the prefix is None or a binding other than a
+// default has the key.
+func (c *Client) bindSendPrefix() error {
+	name := c.prefixName
+	if name == "" {
+		return nil
+	}
+	pt := c.tables.Table("prefix")
+	old := pt.Lookup(name)
+	if old != nil && !c.defaultBinds[old] {
+		return nil
+	}
+	if err := bindKey(c.tables, "prefix", name, "send-prefix", "Send the prefix key"); err != nil {
+		return err
+	}
+	c.sendBind, c.sendBindKey, c.setAside = pt.Lookup(name), name, old
+	return nil
+}
+
+// moveSendPrefix moves trex's send-prefix binding to the new prefix key,
+// if it is still in place, by the rule above.
+func (c *Client) moveSendPrefix() {
+	b := c.sendBind
+	if b == nil || b.Key == c.prefixName {
+		return
+	}
+	c.sendBind = nil
+	pt := c.tables.Table("prefix")
+	if pt.Lookup(c.sendBindKey) != b {
+		return // the user's now
+	}
+	pt.Unbind(c.sendBindKey)
+	if d := c.setAside; d != nil {
+		pt.Bind(*d)
+		c.defaultBinds[pt.Lookup(d.Key)] = true
+	}
+	c.bindSendPrefix() // can't fail: send-prefix parses
+}
+
+func isSendPrefix(b *command.Binding) bool {
+	return len(b.Cmds) == 1 && b.Cmds[0].Spec.Name == "send-prefix" && len(b.Cmds[0].Argv) == 1
+}
+
+// prefixKey parses a prefix option's value: no key for None.
+func prefixKey(v string) (uv.Key, string) {
+	if v == "None" || v == "" {
+		return uv.Key{}, ""
+	}
+	k, err := keys.Parse(v)
+	if err != nil {
+		return uv.Key{}, "" // the option checked it: can't happen
+	}
+	return k, keys.Name(k)
+}
+
+// loadPrefixes takes the prefix keys from the options.
+func (c *Client) loadPrefixes() {
+	c.prefix, c.prefixName = prefixKey(c.opt.String("prefix"))
+	c.prefix2, c.prefix2Name = prefixKey(c.opt.String("prefix2"))
+}
+
+// enterPrefix makes the prefix table pending after the prefix key k.
+func (c *Client) enterPrefix(k uv.Key) {
+	c.endRepeat()
+	c.table, c.pendingPrefix, c.dirty = "prefix", c.prefixOf(k), true
+}
+
+// keyIs reports whether k is the key named name ("" for none) by either
+// of its names (keys.Name or keys.OwnName), as the prefix is matched.
+func keyIs(k uv.Key, name string) bool {
+	return name != "" && (keys.Name(k) == name || keys.OwnName(k) == name)
+}
+
+// keyIs is the package's keyIs, for commands.
+func (c *Client) keyIs(k uv.Key, name string) bool { return keyIs(k, name) }
+
+// prefixOf returns the name of the prefix key k is, prefix or prefix2,
+// by either of k's names, or "" if it is neither.
+func (c *Client) prefixOf(k uv.Key) string {
+	switch {
+	case keyIs(k, c.prefixName):
+		return c.prefixName
+	case keyIs(k, c.prefix2Name):
+		return c.prefix2Name
+	}
+	return ""
+}
+
+// prefixShown is the pending prefix as the status line shows it: the
+// key pressed, else the prefix, else prefix2.
+func (c *Client) prefixShown() string {
+	if c.pendingPrefix != "" {
+		return c.pendingPrefix
+	}
+	return c.prefixHelpName()
+}
+
+// prefixHelpName is how help and messages name the prefix in front of a
+// prefix table key: the prefix key's name, or prefix2's if prefix is
+// None ("" if both are).
+func (c *Client) prefixHelpName() string {
+	if c.prefixName != "" {
+		return c.prefixName
+	}
+	return c.prefix2Name
+}
+
+// displayTime is how long a message shows (display-time); 0 means until
+// a key is pressed.
+func (c *Client) displayTime() time.Duration {
+	return time.Duration(c.opt.Number("display-time")) * time.Millisecond
+}
+
+// clipboardMode is set-clipboard's value: on, external or off.
+func (c *Client) clipboardMode() string { return c.opt.String("set-clipboard") }
+
+// titles reports whether trex sets the outer terminal's title: unless
+// -title=false (Options.Titles), as set-titles says (on by default).
+func (c *Client) titles() bool { return c.opts.Titles && c.opt.Flag("set-titles") }
+
+// autoRename reports whether unnamed windows are named after their
+// programs (automatic-rename).
+func (c *Client) autoRename() bool { return c.opt.Flag("automatic-rename") }
+
+// wordSeparators is copy mode's word separators (word-separators).
+func (c *Client) wordSeparators() string { return c.opt.String("word-separators") }
+
+// optionChanged applies a supported option's new value, set by a command
+// run from x.
+func (c *Client) optionChanged(x *Ctx, name string) {
+	c.dirty = true
+	switch name {
+	case "prefix":
+		c.loadPrefixes()
+		c.moveSendPrefix()
+		c.relogKeymap()
+		c.warnPrefix("prefix", c.prefix, c.prefixName)
+	case "prefix2":
+		c.loadPrefixes()
+		c.relogKeymap()
+		c.warnPrefix("prefix2", c.prefix2, c.prefix2Name)
+	case "word-separators":
+		for _, m := range c.paneModes {
+			if cm, ok := m.(*copyMode); ok {
+				cm.v.Separators = c.wordSeparators()
+			}
+		}
+	case "mouse":
+		if x.Src != SrcConfig {
+			c.flash("mouse: trex turns the mouse on or off only when it attaches (-mouse)")
+		}
+	}
+}
+
+// bindingsChanged is called when bindings in table changed: Rex's
+// bindings that trex shadows are logged again if the root table did.
+func (c *Client) bindingsChanged(table string) {
+	if table == "root" || table == "prefix" {
+		c.relogKeymap()
+	}
+	c.dirty = true
+}
+
+// relogKeymap logs again which of Rex's bindings trex shadows, once the
+// prefix or the root table changed, if the keymap has been fetched.
+func (c *Client) relogKeymap() {
+	if c.keymap.fetched {
+		c.logKeymap()
+	}
+}
