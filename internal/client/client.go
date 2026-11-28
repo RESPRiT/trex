@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -32,6 +33,10 @@ import (
 type Options struct {
 	Prefix    string // trex's prefix key, like tmux's; "ctrl+b" by default
 	Truecolor bool
+	// SignalStatus is the exit status for a stop signal, for when trex
+	// can't end in time after one and exits by itself (stopDeadline).
+	// If nil, that exit status is 1.
+	SignalStatus func(os.Signal) int
 }
 
 // paneState is a block's mirror and its data stream. Every stream is
@@ -133,7 +138,7 @@ type Client struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	in  *os.File
+	in  io.Reader // stdin, read by readInput
 	out *os.File
 	r   screen
 	pd  *render.PaneDrawer
@@ -152,6 +157,8 @@ type Client struct {
 	msgTimer *timer
 	dirty    bool
 	quit     error
+	// goodbye are the streams cleanup took, for leave to close.
+	goodbye []stream
 
 	postMu sync.Mutex
 	posted []func()
@@ -170,6 +177,47 @@ var errDetached = errors.New("detached")
 // as on a detach; the caller says "[exited]", as tmux does when its last
 // window closes.
 var ErrExited = errors.New("session ended")
+
+// SignalError is what Attach returns when a stop signal (SIGHUP,
+// SIGTERM, or SIGINT; see stopWatch) ended the client. It ends the client
+// the way a detach does, so Attach has cleaned up, restored the terminal
+// and left the connection; the caller decides what to say and its exit
+// status.
+type SignalError struct {
+	Signal os.Signal
+}
+
+func (e *SignalError) Error() string { return "ended by signal: " + e.Signal.String() }
+
+// terminal is the outer terminal as Attach sets it up: a
+// *render.Renderer, or a test's fake.
+type terminal interface {
+	screen
+	Enter() error
+	Leave() error
+}
+
+// sigOS is what the client uses of os/signal.
+type sigOS struct {
+	Ignored func(os.Signal) bool
+	Notify  func(chan<- os.Signal, ...os.Signal)
+	Reset   func(...os.Signal)
+	Stop    func(chan<- os.Signal)
+}
+
+// Seams for tests, which have no terminal and send no real signals.
+var (
+	makeRaw     = term.MakeRaw
+	restoreTerm = term.Restore
+	newTerminal = func(out *os.File, truecolor bool) terminal {
+		r := render.New(out)
+		r.Truecolor = truecolor
+		return r
+	}
+	inputOf     = func(in *os.File) io.Reader { return in }
+	exitProcess = os.Exit
+	signals     = sigOS{signal.Ignored, signal.Notify, signal.Reset, signal.Stop}
+)
 
 // newClient returns a client with no session, connection, or terminal.
 func newClient(opts Options) (*Client, error) {
@@ -204,7 +252,8 @@ func newClient(opts Options) (*Client, error) {
 // Attach attaches to session over conn and runs until detach. It takes over
 // the terminal on in/out. If conn drops, it reconnects and attaches again,
 // showing "reconnecting…" meanwhile. It returns nil on detach, ErrExited
-// if the session ended, and otherwise the error that ended it.
+// if the session ended, a *SignalError if SIGHUP, SIGTERM or SIGINT ended
+// it, and otherwise the error that ended it.
 //
 // Once session.attach on conn has succeeded, Attach owns conn, and the
 // caller must not close it: on every return after that, Attach has
@@ -212,6 +261,13 @@ func newClient(opts Options) (*Client, error) {
 // or a successor) with a close frame, waiting at most leaveTimeout for
 // the server (see leave). If it returns an error before that, conn is the
 // caller's to close.
+//
+// From the start, SIGHUP, SIGTERM and SIGINT end the client (see
+// stopWatch): if it hasn't returned stopDeadline after one, Attach
+// restores the terminal's mode (only the mode) and exits the process
+// with opts.SignalStatus, without leaving the connection; a second one
+// takes its default action. The first one removes every handler in the
+// process for those signals (signal.Reset).
 func Attach(conn *rex.Conn, session string, in, out *os.File, opts Options) error {
 	if conn == nil {
 		return attach(nil, "", session, in, out, opts)
@@ -220,12 +276,25 @@ func Attach(conn *rex.Conn, session string, in, out *os.File, opts Options) erro
 }
 
 // attach is Attach over a link; clientID is the welcome's, if any.
-func attach(l link, clientID, session string, in, out *os.File, opts Options) error {
+func attach(l link, clientID, session string, in, out *os.File, opts Options) (err error) {
+	// Logged as well as returned: the caller says it on stderr, which may
+	// be the terminal that went away.
+	defer func() {
+		if se := (*SignalError)(nil); err != nil && !errors.Is(err, ErrExited) && !errors.As(err, &se) {
+			log.Printf("attach: %v", err)
+		}
+	}()
 	c, err := newClient(opts)
 	if err != nil {
 		return err
 	}
-	c.in, c.out = in, out
+	c.in, c.out = inputOf(in), out
+	// Before session.attach, so that no signal after it succeeds can end
+	// trex without leaving: one during it waits for the loop (or for
+	// stopDeadline, if the server doesn't answer). Stopped last: after
+	// leave.
+	w := watchStop(opts.SignalStatus)
+	defer w.unwatch()
 
 	var att struct {
 		ClientID string   `json:"client_id"`
@@ -241,7 +310,8 @@ func attach(l link, clientID, session string, in, out *os.File, opts Options) er
 	}
 	c.setLink(l, clientID)
 	c.rc.last, c.rc.upSince = c.link, time.Now()
-	// Deferred first, so it runs last: after the terminal is restored.
+	// Deferred before the terminal's restore, so it runs after it: the
+	// terminal never waits on the server.
 	defer c.leave()
 	c.setSession(newSessionState(session, &att.View))
 
@@ -252,27 +322,36 @@ func attach(l link, clientID, session string, in, out *os.File, opts Options) er
 	c.pd = pd
 	defer pd.Close()
 
-	state, err := term.MakeRaw(int(in.Fd()))
+	fd := int(in.Fd())
+	state, err := w.makeRaw(fd)
 	if err != nil {
 		return fmt.Errorf("raw mode: %w", err)
 	}
-	defer term.Restore(int(in.Fd()), state)
+	defer restoreTerm(fd, state)
 
-	r := render.New(out)
-	r.Truecolor = opts.Truecolor
-	if err := r.Enter(); err != nil {
+	t := newTerminal(out, opts.Truecolor)
+	if err := t.Enter(); err != nil {
 		return err
 	}
-	defer r.Leave()
-	c.r = r
+	defer t.Leave()
+	c.r = t
 
-	err = c.run()
+	// A stop signal during setup waits in w.C for the loop.
+	return c.finish(c.run(w.C))
+}
+
+// finish is what Attach does when the loop has returned err, before its
+// defers restore the terminal and leave: it cleans up, and returns what
+// Attach returns. It closes nothing that waits on the server: leave
+// closes the streams, after the terminal is restored.
+func (c *Client) finish(err error) error {
 	c.cleanup()
 	return outcome(err)
 }
 
 // outcome is what Attach returns for the error the loop ended with: nil
-// for a detach, ErrExited when the session ended, or the error.
+// for a detach, or the error (ErrExited when the session ended, a
+// *SignalError for a stop signal).
 func outcome(err error) error {
 	if errors.Is(err, errDetached) {
 		return nil
@@ -281,17 +360,30 @@ func outcome(err error) error {
 }
 
 // cleanup closes the overlay and everything the session holds, once,
-// whichever way the loop ended. The connection is left by leave.
+// whichever way the loop ended. The streams it only takes out of the
+// session, for leave to close (a stream's close waits on the server), and
+// the connection is left by leave.
 func (c *Client) cleanup() {
 	c.clearOverlay(c.overlay)
 	if c.sessionState != nil {
+		for _, ps := range c.panes {
+			if ps.stream != nil {
+				c.goodbye = append(c.goodbye, ps.stream)
+				ps.stream = nil
+			}
+		}
 		closeSession(c.sessionState)
 	}
 }
 
-// leave closes the connection with a close frame, so that the server ends
-// the client at once, but waits at most leaveTimeout in all for the
-// server to answer, so that a wedged server can't hold up exit.
+// leave says goodbye to the server: it closes the streams cleanup took
+// (all at once) with a normal close, which ends each on the server, and
+// then the connection with a close frame, so that the server ends the
+// client at once. It waits at most leaveTimeout in all for the server to
+// answer, so that a wedged server can't hold up exit: what hasn't closed
+// by then is abandoned. The connection's close starts once every stream
+// has closed, or after streamGrace if some haven't, so that a healthy
+// server ends the streams before the client.
 //
 // Two things it can't do. If the client is down (detached while
 // reconnecting), there is no connection to close, so the server keeps the
@@ -302,6 +394,14 @@ func (c *Client) cleanup() {
 func (c *Client) leave() {
 	t := time.NewTimer(leaveTimeout)
 	defer t.Stop()
+	streams := closeStreams(c.goodbye)
+	c.goodbye = nil
+	grace := time.NewTimer(streamGrace)
+	defer grace.Stop()
+	select {
+	case <-streams:
+	case <-grace.C:
+	}
 	if c.rc.attempting {
 		select {
 		case <-c.rc.attemptDone:
@@ -320,6 +420,21 @@ func (c *Client) leave() {
 	case <-done:
 	case <-t.C:
 	}
+}
+
+// closeStreams closes ss concurrently, off the caller's goroutine, and
+// returns a channel closed once every Close has returned.
+func closeStreams(ss []stream) <-chan struct{} {
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, s := range ss {
+		wg.Go(func() { s.Close() })
+	}
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	return done
 }
 
 // setSession installs s, closing the state it replaces: its pane modes,
@@ -371,21 +486,23 @@ func closePanes(s *sessionState) {
 	}
 }
 
-func (c *Client) run() error {
+// run sets up and runs the loop; stop delivers stop signals.
+func (c *Client) run(stop <-chan os.Signal) error {
 	winch := make(chan os.Signal, 1)
-	signal.Notify(winch, syscall.SIGWINCH)
-	defer signal.Stop(winch)
+	signals.Notify(winch, syscall.SIGWINCH)
+	defer signals.Stop(winch)
 	go c.readInput()
 
 	c.resize()
 	c.applyView()
-	return c.loop(winch)
+	return c.loop(winch, stop)
 }
 
 // loop runs the client until it quits. When it returns, everything off the
 // loop is told to stop (stopReconnect); cleanup then closes what the
-// client holds.
-func (c *Client) loop(winch <-chan os.Signal) error {
+// client holds. winch delivers SIGWINCH, and stop the stop signals, which
+// quit like a detach does, in any state.
+func (c *Client) loop(winch, stop <-chan os.Signal) error {
 	defer c.stopReconnect()
 	frame := time.NewTimer(time.Hour)
 	frame.Stop()
@@ -417,13 +534,21 @@ func (c *Client) loop(winch <-chan os.Signal) error {
 			c.resize()
 			c.retryFailed()
 			c.applyView()
+		case sig := <-stop:
+			log.Printf("%v: leaving", sig)
+			c.quit = &SignalError{Signal: sig}
 		case err := <-c.asyncErrs:
 			c.handleAsyncErr(err)
 		case <-frame.C:
 			armed = false
 			c.dirty = false
 			if err := c.draw(); err != nil {
-				return err
+				if !terminalGone(err) {
+					return err
+				}
+				// As for EOF on stdin: the outer terminal hung up.
+				log.Printf("draw: %v: detaching", err)
+				c.quit = errDetached
 			}
 		}
 	}

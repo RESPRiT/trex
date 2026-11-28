@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -116,28 +117,54 @@ func main() {
 // as tmux exits 0 when its last window closes.
 const exitedStatus = 0
 
+// signalStatus is trex's exit status when a stop signal ended it,
+// whether through Attach's return or its own exit (client.Options). A
+// SIGTERM or SIGINT exits with 128 plus the signal's number, as the shell
+// reports a process the signal killed. A SIGHUP is a detach, as in tmux.
+func signalStatus(sig os.Signal) int {
+	switch sig {
+	case syscall.SIGHUP:
+		return 0
+	case syscall.SIGTERM:
+		return 128 + 15
+	case syscall.SIGINT:
+		return 128 + 2
+	}
+	return 1
+}
+
 // attach runs the client. Attach closes conn once it has attached, so
 // conn isn't closed again here: a second Close would wait on the first.
 // On an error, trex exits, which closes it.
 func attach(conn *rex.Conn, id, prefix string, truecolor bool) {
-	err := client.Attach(conn, id, os.Stdin, os.Stdout, client.Options{Prefix: prefix, Truecolor: truecolor})
+	err := client.Attach(conn, id, os.Stdin, os.Stdout, client.Options{Prefix: prefix, Truecolor: truecolor, SignalStatus: signalStatus})
 	line, toStderr, status := attachResult(err)
 	w := os.Stdout
 	if toStderr {
 		w = os.Stderr
 	}
-	fmt.Fprintln(w, line)
+	if line != "" {
+		fmt.Fprintln(w, line) // after a SIGHUP, the terminal may be gone: ignore the error
+	}
 	os.Exit(status)
 }
 
-// attachResult is what trex says, whether on stderr, and its exit status,
-// for what client.Attach returned.
+// attachResult is what trex says ("" for nothing), whether on stderr,
+// and its exit status, for what client.Attach returned.
 func attachResult(err error) (line string, toStderr bool, status int) {
+	var sig *client.SignalError
 	switch {
 	case err == nil:
 		return "[detached]", false, 0
 	case errors.Is(err, client.ErrExited):
 		return "[exited]", false, exitedStatus
+	case errors.As(err, &sig):
+		switch sig.Signal {
+		case syscall.SIGHUP:
+			return "[detached]", false, signalStatus(sig.Signal)
+		case syscall.SIGTERM, syscall.SIGINT:
+			return "", false, signalStatus(sig.Signal)
+		}
 	}
 	return "trex: " + err.Error(), true, 1
 }

@@ -31,6 +31,9 @@ var (
 	// leaveTimeout bounds how long leaving waits for the server to answer
 	// the close frame, so that a wedged server can't hold up exit.
 	leaveTimeout = time.Second
+	// streamGrace is how long leave waits for the streams to close before
+	// it closes the connection anyway.
+	streamGrace = leaveTimeout / 2
 )
 
 // reconnState is the client's reconnection state. Loop only.

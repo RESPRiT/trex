@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/RESPRiT/trex/internal/client"
@@ -49,10 +50,25 @@ func TestAttachResult(t *testing.T) {
 		{client.ErrExited, "[exited]", false, 0},
 		{fmt.Errorf("wrapped: %w", client.ErrExited), "[exited]", false, 0},
 		{errors.New("lost connection to the Rex server: x"), "trex: lost connection to the Rex server: x", true, 1},
+		{&client.SignalError{Signal: syscall.SIGHUP}, "[detached]", false, 0},
+		{&client.SignalError{Signal: syscall.SIGTERM}, "", false, 143},
+		{&client.SignalError{Signal: syscall.SIGINT}, "", false, 130},
+		{fmt.Errorf("wrapped: %w", &client.SignalError{Signal: syscall.SIGTERM}), "", false, 143},
+		{&client.SignalError{Signal: syscall.SIGUSR1}, "trex: ended by signal: user defined signal 1", true, 1},
 	} {
 		line, toStderr, status := attachResult(tc.err)
 		if line != tc.line || toStderr != tc.toStderr || status != tc.status {
 			t.Errorf("attachResult(%v) = %q, %v, %d; want %q, %v, %d", tc.err, line, toStderr, status, tc.line, tc.toStderr, tc.status)
+		}
+	}
+}
+
+// The status for each stop signal, whether Attach returned or trex had
+// to exit by itself.
+func TestSignalStatus(t *testing.T) {
+	for sig, want := range map[os.Signal]int{syscall.SIGHUP: 0, syscall.SIGTERM: 143, syscall.SIGINT: 130, syscall.SIGUSR1: 1} {
+		if got := signalStatus(sig); got != want {
+			t.Errorf("signalStatus(%v) = %d, want %d", sig, got, want)
 		}
 	}
 }

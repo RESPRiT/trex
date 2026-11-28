@@ -45,8 +45,9 @@ type fakeLink struct {
 	unanswered  []string
 	lost        []string
 	// closeBlock, if set, holds Close until it is closed, like a wedged
-	// server.
+	// server. onClose, if set, is called first.
 	closeBlock chan struct{}
+	onClose    func()
 
 	events    chan rex.Event
 	asyncErrs chan error
@@ -160,6 +161,9 @@ func (l *fakeLink) end() bool {
 
 // Close leaves: the server ends the client.
 func (l *fakeLink) Close() error {
+	if l.onClose != nil {
+		l.onClose()
+	}
 	if l.closeBlock != nil {
 		<-l.closeBlock
 	}
@@ -183,6 +187,12 @@ func (l *fakeLink) Abandon() {
 }
 
 func (l *fakeLink) OpenTerminal(ctx context.Context, session, block string) (stream, uint64, error) {
+	if err := ctx.Err(); err != nil {
+		// An open started just before the loop stopped: the client's
+		// context ends before leave ends the link, so this isn't a use of
+		// a stale link.
+		return nil, 0, err
+	}
 	l.mu.Lock()
 	stale := l.stale("OpenTerminal " + block)
 	l.mu.Unlock()
@@ -351,6 +361,10 @@ type fakeRex struct {
 	spent     bool
 	// closeBlock, if set, holds Close on the connections dials make.
 	closeBlock chan struct{}
+	// streamHold and onStreamClose go to the streams opened from now on
+	// (fakeStream).
+	streamHold    chan struct{}
+	onStreamClose func()
 }
 
 func newFakeRex(t *testing.T, c *Client) *fakeRex {
@@ -665,6 +679,7 @@ func (f *fakeRex) open(ctx context.Context, block string) (stream, uint64, error
 	}
 	s := newFakeStream()
 	f.mu.Lock()
+	s.hold, s.onClose = f.streamHold, f.onStreamClose
 	f.streams[block] = append(f.streams[block], s)
 	f.mu.Unlock()
 	return s, 7, nil
@@ -726,6 +741,13 @@ type fakeStream struct {
 	end    chan error // a final error for Read
 	closed chan struct{}
 	once   sync.Once
+	// Close ends Read at once, like rex.Stream's cancel, and then calls
+	// onClose and waits for hold, if set, like a close handshake with a
+	// server that doesn't answer.
+	hold    chan struct{}
+	onClose func()
+	mu      sync.Mutex
+	closes  int
 }
 
 func newFakeStream() *fakeStream {
@@ -745,7 +767,23 @@ func (s *fakeStream) Read(context.Context) ([]byte, error) {
 
 func (s *fakeStream) Close() error {
 	s.once.Do(func() { close(s.closed) })
+	if s.onClose != nil {
+		s.onClose()
+	}
+	if s.hold != nil {
+		<-s.hold
+	}
+	s.mu.Lock()
+	s.closes++
+	s.mu.Unlock()
 	return nil
+}
+
+// closeCount is how many Closes have returned.
+func (s *fakeStream) closeCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closes
 }
 
 func (s *fakeStream) isClosed() bool {
@@ -785,9 +823,9 @@ func loopClient(t *testing.T, setup ...func(*fakeRex)) (*Client, *fakeRex, *fake
 }
 
 // startLoop runs c's loop. stop detaches if the loop is still running,
-// waits for it, and cleans up and leaves as Attach does; it returns what
-// the loop returned. finished reports whether the loop has returned,
-// without waiting.
+// waits for it, and cleans up (finish) and leaves as Attach does; it
+// returns what the loop returned. finished reports whether the loop has
+// returned, without waiting.
 func startLoop(t *testing.T, c *Client) (stop func() error, finished func() (error, bool)) {
 	t.Helper()
 	return startLoopWinch(t, c, nil)
@@ -797,14 +835,21 @@ func startLoop(t *testing.T, c *Client) (stop func() error, finished func() (err
 // c.out must be set for the loop's resize: /dev/null gives 80x24.
 func startLoopWinch(t *testing.T, c *Client, winch chan os.Signal) (stop func() error, finished func() (error, bool)) {
 	t.Helper()
+	return startLoopSignals(t, c, winch, nil)
+}
+
+// startLoopSignals is startLoop with channels standing in for SIGWINCH
+// and for the stop signals (SIGHUP, SIGTERM, SIGINT).
+func startLoopSignals(t *testing.T, c *Client, winch, sigs chan os.Signal) (stop func() error, finished func() (error, bool)) {
+	t.Helper()
 	done := make(chan error, 1)
 	c.post(c.applyView) // as run does before the loop
-	go func() { done <- c.loop(winch) }()
+	go func() { done <- c.loop(winch, sigs) }()
 	var result error
 	ended := false
 	end := func(err error) {
 		result, ended = err, true
-		c.cleanup()
+		c.finish(err)
 		c.leave()
 	}
 	finished = func() (error, bool) {
