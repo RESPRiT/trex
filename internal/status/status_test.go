@@ -9,7 +9,7 @@ import (
 )
 
 // row renders row y as text and as a style code per cell: '-' plain status,
-// 'B' active window, 'M' message/indicator. A wide character's text is
+// 'B' active window, 'I' window with a bell, 'M' message/indicator. A wide character's text is
 // followed by "|" for its spacer cell, whose style code is still written.
 func row(t *testing.T, f *render.Frame, y int) (text, styles string) {
 	t.Helper()
@@ -37,6 +37,8 @@ func row(t *testing.T, f *render.Frame, y int) (text, styles string) {
 			sb.WriteByte('-')
 		case styleActive:
 			sb.WriteByte('B')
+		case styleBell:
+			sb.WriteByte('I')
 		case styleRight:
 			sb.WriteByte('M')
 		default:
@@ -67,6 +69,41 @@ func TestDraw(t *testing.T) {
 			m:      Model{Session: "work", Windows: []Window{{Label: "vim"}, {Label: "sh", Active: true}, {Label: "logs"}}},
 			text:   "[work] 0:vim 1:sh* 2:logs     ",
 			styles: "-------------BBBBBB-----------",
+		},
+		{
+			name:   "a bell",
+			w:      30,
+			m:      Model{Session: "work", Windows: []Window{{Label: "vim"}, {Label: "b", Bell: true}, {Label: "sh", Active: true}}},
+			text:   "[work] 0:vim 1:b! 2:sh*       ",
+			styles: "-------------IIII-BBBBBB------",
+		},
+		{
+			name:   "the active window never shows a bell",
+			w:      20,
+			m:      Model{Session: "s", Windows: []Window{{Label: "a", Active: true, Bell: true}, {Label: "b", Bell: true}}},
+			text:   "[s] 0:a* 1:b!       ",
+			styles: "----BBBBBIIII-------",
+		},
+		{
+			name:   "a bell cut at the edge",
+			w:      15,
+			m:      Model{Session: "s", Windows: []Window{{Label: "a"}, {Label: "bb", Bell: true}}},
+			text:   "[s] 0:a 1:bb!  ",
+			styles: "--------IIIII--",
+		},
+		{
+			name:   "a bell flag cut at the edge",
+			w:      12,
+			m:      Model{Session: "s", Windows: []Window{{Label: "a"}, {Label: "bb", Bell: true}, {Label: "c"}}},
+			text:   "[s] 0:a 1:bb",
+			styles: "--------IIII",
+		},
+		{
+			name:   "a bell flag cut by indicators",
+			w:      15,
+			m:      Model{Session: "s", Windows: []Window{{Label: "a"}, {Label: "bb", Bell: true}}, Indicators: []string{"x"}},
+			text:   "[s] 0:a 1:bb x ",
+			styles: "--------IIIIMMM",
 		},
 		{
 			name:   "indicator",

@@ -24,7 +24,11 @@ type Renderer struct {
 	curX, curY int
 	style      Style
 	styleKnown bool
+	link       *Link // the hyperlink open in the outer terminal, or nil
 }
+
+// linkClose ends the hyperlink open in the outer terminal, if any.
+const linkClose = "\x1b]8;;\x1b\\"
 
 // New returns a renderer writing to out.
 func New(out io.Writer) *Renderer { return &Renderer{out: out} }
@@ -41,7 +45,7 @@ func (r *Renderer) Enter() error {
 
 // Leave restores the outer terminal.
 func (r *Renderer) Leave() error {
-	_, err := io.WriteString(r.out, "\x1b[<u\x1b[?1004l\x1b[?2004l\x1b[?7h\x1b[0m\x1b[0 q\x1b[?25h\x1b[?1049l")
+	_, err := io.WriteString(r.out, linkClose+"\x1b[<u\x1b[?1004l\x1b[?2004l\x1b[?7h\x1b[0m\x1b[0 q\x1b[?25h\x1b[?1049l")
 	return err
 }
 
@@ -54,7 +58,8 @@ func (r *Renderer) Invalidate() { r.prev = nil }
 // Draw: then it always falls between two frames, never inside a frame's
 // synchronized output. It changes none of the state the Renderer tracks
 // (the previous frame, the cursor, the style), so seq must not move the
-// cursor or change the style.
+// cursor or change the style. Frames end with no hyperlink open, so seq
+// never falls inside one.
 func (r *Renderer) Send(seq []byte) error {
 	_, err := r.out.Write(seq)
 	return err
@@ -85,18 +90,28 @@ func OSC52(sel string, data []byte) ([]byte, error) {
 }
 
 // Draw writes the differences between f and the previous frame.
+//
+// A cell's link is part of it: a cell whose link alone changed is
+// written again. An open hyperlink is terminal state, like the style,
+// that the terminal gives each cell written while it is open, so each
+// cell is written with its own link open, or none; a cursor move links
+// nothing, so a link may stay open across one. Every frame ends with no
+// link open. A full redraw first closes any link, whatever the previous
+// frame left (after Invalidate the terminal's state is unknown), so none
+// is open across the clear.
 func (r *Renderer) Draw(f *Frame) error {
 	b := &r.buf
 	b.Reset()
 	b.WriteString("\x1b[?2026h\x1b[?25l")
 	full := r.prev == nil || r.prev.W != f.W || r.prev.H != f.H
 	if full {
-		b.WriteString("\x1b[0m\x1b[H\x1b[2J")
+		b.WriteString(linkClose + "\x1b[0m\x1b[H\x1b[2J")
 		r.styleKnown = true
 		r.style = Style{}
 	} else {
 		r.styleKnown = false
 	}
+	r.link = nil // the previous frame closed its link
 	r.curX, r.curY = -1, -1
 
 	for y := 0; y < f.H; y++ {
@@ -120,6 +135,7 @@ func (r *Renderer) Draw(f *Frame) error {
 			}
 			r.moveTo(x, y)
 			r.setStyle(c.Style)
+			r.setLink(c.Link)
 			b.WriteString(c.Text)
 			r.curX += int(c.Width)
 			if len(c.Text) > 1 && utf8.RuneCountInString(c.Text) > 1 {
@@ -131,6 +147,7 @@ func (r *Renderer) Draw(f *Frame) error {
 		}
 	}
 
+	r.setLink(nil)
 	b.WriteString("\x1b[0m")
 	cur := f.Cursor
 	if cur.Visible && cur.X >= 0 && cur.Y >= 0 && cur.X < f.W && cur.Y < f.H {
@@ -161,6 +178,26 @@ func (r *Renderer) moveTo(x, y int) {
 	b.WriteString(strconv.Itoa(x + 1))
 	b.WriteByte('H')
 	r.curX, r.curY = x, y
+}
+
+// setLink opens l in the outer terminal, or closes the open link if l is
+// nil.
+func (r *Renderer) setLink(l *Link) {
+	if r.link == l {
+		return
+	}
+	b := &r.buf
+	if l == nil {
+		b.WriteString(linkClose)
+	} else {
+		// Opening a link ends the one open before it.
+		b.WriteString("\x1b]8;id=")
+		b.WriteString(l.id)
+		b.WriteByte(';')
+		b.WriteString(l.uri)
+		b.WriteString("\x1b\\")
+	}
+	r.link = l
 }
 
 func (r *Renderer) setStyle(s Style) {

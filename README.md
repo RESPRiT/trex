@@ -22,7 +22,9 @@ trex ls           # list sessions
 trex finds the server through `$REX_SERVER`, or the default socket
 (`$XDG_RUNTIME_DIR/rex/server.sock` on Linux). Pass `-S PATH` to use another.
 To use it remotely, ssh to the machine running the Rex server and run trex
-there, just as you would with tmux.
+there, just as you would with tmux. trex needs a UTF-8 terminal: in a
+Latin-1 one, the bytes 0x80 to 0x9F inside valid UTF-8 text, in panes as
+anywhere, act as C1 control characters.
 
 Keys go straight to the focused pane (through Rex, so `init.lua` bindings
 apply). trex's own commands follow tmux's defaults, after the prefix
@@ -191,6 +193,26 @@ Rex configuration, whose Lua bindings may act on it, say by switching
 windows; trex takes the panes it showed when you typed the key, and the
 window that key leads to only at your next use.
 
+Hyperlinks (OSC 8) that programs print in a pane, such as those from
+`ls --hyperlink`, are passed on to your terminal, in copy mode too, if
+their scheme is `http` or `https`, `mailto` with no `?` (no subject,
+body or other headers) and no encoded line break, or `file` with no host,
+`localhost`, or this machine's name (or its first part, `lilly` for
+`lilly.example.com`, but not `lilly.example.com` for `lilly`); any other link is shown as
+plain text, so a program can't hand your terminal a link to an arbitrary
+URL handler, nor a link to another machine's file, which your terminal
+would open as the local file of that name. So links from `ls
+--hyperlink` run on another machine, through ssh inside a pane, are not
+clickable. A `file` link with a backslash anywhere, or with `//`, `%2F`
+or `%5C` in its path (before any `?` or `#`), is plain text too, since
+some programs read those as naming another machine.
+trex drops a link's own parameters, its `id` among them, and gives each
+link its own id, the same for every link to one URL in one pane, so your
+terminal highlights them together. A URL longer than 2083 bytes (once
+bytes outside printable ASCII are percent-encoded) is shown as plain
+text, never cut short. On a screen with many links, or very long ones,
+links can appear a few frames after the text does.
+
 ## How it works
 
 | Piece | tmux equivalent | What it does |
@@ -198,7 +220,7 @@ window that key leads to only at your next use.
 | `internal/rex` | `client.c`, `proc.c` | Control WebSocket (`rex.control.v1`) and per-pane data streams (`rex.data.terminal.v1`) over the server's unix socket |
 | `internal/pane` | `input.c`, `screen.c`, `grid.c` | Restores the stream's Ghostty snapshot, then feeds VT output to libghostty and applies Rex's in-band messages |
 | `internal/layout` | `layout.c` (read side) | Turns Rex's fractional split tree into cell rectangles with one-cell borders |
-| `internal/render` | `screen-redraw.c`, `tty.c` | Composites panes, borders, and status into a frame; writes only changed cells, inside synchronized output |
+| `internal/render` | `screen-redraw.c`, `tty.c` | Composites panes, borders, and status into a frame; writes only changed cells, with their hyperlinks, inside synchronized output |
 | `internal/input` | `tty-keys.c` | Frames the bytes read from the terminal into whole sequences (reassembling ones split across reads, telling Escape from a sequence's start, collecting bracketed pastes) and decodes them into key, paste, mouse and focus events |
 | `internal/keys` | `key-string.c` | Turns decoded keys into Rex key events (W3C key codes, US layout), and names and parses keys in tmux's spelling |
 | `internal/command` | `cmd-parse.y`, `arguments.c`, `cmd.c`, `key-bindings.c` | Parses tmux command syntax and flags, looks up commands by name, alias, or prefix, fills in command-prompt templates, and holds the key tables |

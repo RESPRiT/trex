@@ -23,6 +23,11 @@ func (c *Client) draw() error {
 	if err != nil {
 		return err
 	}
+	// Rows left without their links get them in the next frame, paced
+	// by the frame timer like any redraw.
+	if c.pd != nil && c.pd.Pending() {
+		c.dirty = true
+	}
 	if err := c.flushOOB(time.Now()); err != nil {
 		return err
 	}
@@ -65,7 +70,7 @@ func (c *Client) frame() (*render.Frame, error) {
 				if err := ps.p.Render.Update(ps.p.Term); err != nil {
 					return nil, err
 				}
-				cur, err := c.pd.Draw(f, ps.p.Render, r.X, r.Y, r.W, r.H, focused)
+				cur, err := c.pd.Draw(f, ps.p.Render, r.X, r.Y, r.W, r.H, focused, render.Links{Term: ps.p.Term, Scope: lp.BlockID})
 				if err != nil {
 					return nil, err
 				}

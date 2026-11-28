@@ -376,7 +376,7 @@ func (m *copyMode) Draw(d PaneDraw) (render.Cursor, error) {
 	cur := m.v.Cursor()
 	x, y := cur.X, cur.Y-m.v.Top()
 	if r.W >= m.grid.sx && r.H >= m.grid.sy {
-		if _, err := d.PD.Draw(d.F, m.rs, r.X, r.Y, r.W, r.H, false); err != nil {
+		if _, err := d.PD.Draw(d.F, m.rs, r.X, r.Y, r.W, r.H, false, render.Links{Term: m.term, Scope: d.Block}); err != nil {
 			return render.Cursor{}, err
 		}
 		m.paint(d.F, r.X, r.Y)
@@ -399,8 +399,10 @@ func (m *copyMode) Draw(d PaneDraw) (render.Cursor, error) {
 		}
 		if x0 := r.X + r.W - len(s); len(s) <= r.W {
 			// Don't leave half a wide character left of it.
-			if x0 > r.X && d.F.At(x0-1, r.Y).Width == 2 {
-				d.F.Set(x0-1, r.Y, render.Cell{Text: " ", Width: 1, Style: d.F.At(x0-1, r.Y).Style})
+			if x0 > r.X {
+				if c := d.F.At(x0-1, r.Y); c.Width == 2 {
+					d.F.Set(x0-1, r.Y, render.Cell{Text: " ", Width: 1, Style: c.Style, Link: c.Link})
+				}
 			}
 			d.F.Text(x0, r.Y, s, stylePosition)
 		}
@@ -420,7 +422,7 @@ func (m *copyMode) drawWindow(d PaneDraw, off int) error {
 		m.scratch = render.NewFrame(m.grid.sx, m.grid.sy)
 	}
 	tmp := m.scratch // PD.Draw blanks it first
-	if _, err := d.PD.Draw(tmp, m.rs, 0, 0, tmp.W, tmp.H, false); err != nil {
+	if _, err := d.PD.Draw(tmp, m.rs, 0, 0, tmp.W, tmp.H, false, render.Links{Term: m.term, Scope: d.Block}); err != nil {
 		return err
 	}
 	m.paint(tmp, 0, 0)
@@ -433,7 +435,7 @@ func (m *copyMode) drawWindow(d PaneDraw, off int) error {
 			case c.Width == 0:
 				continue // the right half of a wide character, set with it
 			case c.Width == 2 && x+1 >= r.W:
-				c = render.Cell{Text: " ", Width: 1, Style: c.Style}
+				c = render.Cell{Text: " ", Width: 1, Style: c.Style, Link: c.Link}
 			}
 			d.F.Set(r.X+x, r.Y+y, c)
 		}

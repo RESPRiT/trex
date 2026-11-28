@@ -39,12 +39,21 @@ type Style struct {
 	Attrs  Attr
 }
 
+// Link is a hyperlink (OSC 8) over a run of cells. Only a PaneDrawer makes
+// one, and its id and URI are safe to write as they are. Cells of one link
+// share the *Link, so frames compare them by pointer.
+type Link struct {
+	id, uri string
+	used    uint64 // the PaneDrawer Draw that last drew it
+}
+
 // Cell is one cell of a frame. A wide character occupies its cell (Width 2)
 // and the next one, which holds a spacer (Width 0) that is never written.
 type Cell struct {
 	Text  string
 	Width uint8
 	Style Style
+	Link  *Link // the cell's hyperlink, or nil
 }
 
 var blank = Cell{Text: " ", Width: 1}
@@ -76,17 +85,17 @@ func NewFrame(w, h int) *Frame {
 }
 
 // Set stores c at (x, y), ignoring writes outside the frame. A wide cell
-// that doesn't fit is replaced by a space.
+// that doesn't fit is replaced by a space, with the same style and link.
 func (f *Frame) Set(x, y int, c Cell) {
 	if x < 0 || y < 0 || x >= f.W || y >= f.H {
 		return
 	}
 	if c.Width == 2 && x+1 >= f.W {
-		c = Cell{Text: " ", Width: 1, Style: c.Style}
+		c = Cell{Text: " ", Width: 1, Style: c.Style, Link: c.Link}
 	}
 	f.Cells[y*f.W+x] = c
 	if c.Width == 2 {
-		f.Cells[y*f.W+x+1] = Cell{Width: 0, Style: c.Style}
+		f.Cells[y*f.W+x+1] = Cell{Width: 0, Style: c.Style, Link: c.Link}
 	}
 }
 

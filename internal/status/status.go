@@ -21,6 +21,9 @@ import (
 var (
 	styleStatus = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 0}, Bg: render.Color{Kind: render.ColorPalette, V: 2}}
 	styleActive = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 0}, Bg: render.Color{Kind: render.ColorPalette, V: 2}, Attrs: render.AttrBold}
+	// styleBell is an inactive window's with a bell: the status style
+	// reversed, as tmux's window-status-bell-style reverse draws it.
+	styleBell = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 0}, Bg: render.Color{Kind: render.ColorPalette, V: 2}, Attrs: render.AttrInverse}
 	// styleRight is tmux's default message-style as it renders under
 	// theme terminal, for both a message and the indicators. stylePrompt
 	// in internal/client/prompt.go is the same value.
@@ -31,6 +34,7 @@ var (
 type Window struct {
 	Label  string
 	Active bool
+	Bell   bool // a bell rang in it since it was last active
 }
 
 // Model is what the status line shows.
@@ -59,6 +63,12 @@ type Model struct {
 // keeps status-right's) and lose their left, and a session wider than the
 // row is cut at its edge.
 //
+// A window shows as its index, ':', its label and its flag, then a space:
+// the flag is '*' for the active window and '!' for another in which a
+// bell rang, which is drawn in the bell style; the active window never
+// shows '!'. A window without a flag has none, so the space follows its
+// label.
+//
 // Text is cut on a character boundary, and once anything is cut nothing
 // more is drawn on that side, so a later window's index never appears
 // after a cut label.
@@ -83,13 +93,20 @@ func Draw(f *render.Frame, y int, m Model) {
 	left.text(m.Session, styleStatus)
 	left.text("] ", styleStatus)
 	for i, w := range m.Windows {
-		st, mark := styleStatus, " "
-		if w.Active {
-			st, mark = styleActive, "* "
+		// The space after a window is in the status style, as tmux's
+		// window-status-separator is, except after the active window,
+		// whose bold a space doesn't show.
+		st, flag, sep := styleStatus, "", styleStatus
+		switch {
+		case w.Active:
+			st, flag, sep = styleActive, "*", styleActive
+		case w.Bell:
+			st, flag = styleBell, "!"
 		}
 		left.text(strconv.Itoa(i)+":", st)
 		left.text(w.Label, st)
-		left.text(mark, st)
+		left.text(flag, st)
+		left.text(" ", sep)
 	}
 }
 
