@@ -1,0 +1,180 @@
+//go:build tmuxcompare
+
+// The tmux comparison: runs copyCases, and random command sequences,
+// through a real tmux and checks this package does the same. It generated
+// the expectations in copyCases. It needs tmux 3.8 on PATH and never runs
+// in the default make test:
+//
+//	go test -tags tmuxcompare -run TmuxCompare -timeout 30m ./internal/copymode
+//
+// tmux runs on a private socket (-L trex-compare-<pid>) with -f /dev/null,
+// never the default server; the server is killed and its socket file
+// removed after each run.
+
+package copymode
+
+import (
+	"context"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// socketPath is where tmux puts the socket for -L name.
+func socketPath(name string) string {
+	dir := os.Getenv("TMUX_TMPDIR")
+	if dir == "" {
+		dir = "/tmp"
+	}
+	return filepath.Join(dir, fmt.Sprintf("tmux-%d", os.Getuid()), name)
+}
+
+// tmuxState is copy mode's state as tmux reports it, or exited.
+type tmuxState struct {
+	want
+	hsize int
+}
+
+// tmuxRun prints text into a w×h pane, enters copy mode (with -e if
+// exitE), runs setup and then each command (a name, or "-N n name"), and
+// returns the state after each, the first being the state on entry. It
+// returns an error if tmux fails or hangs (tmux 3.8 can spin in panes of
+// two or three rows).
+func tmuxRun(t *testing.T, text string, w, h int, exitE bool, cmds []string) ([]tmuxState, error) {
+	t.Helper()
+	sock := fmt.Sprintf("trex-compare-%d", os.Getpid())
+	f, err := os.CreateTemp("", "trex-compare")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(f.Name())
+	f.WriteString(text)
+	f.Close()
+
+	tmux := func(args ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "tmux", append([]string{"-L", sock, "-f", "/dev/null"}, args...)...)
+		cmd.Env = append(os.Environ(), "LANG=en_US.UTF-8", "LC_ALL=en_US.UTF-8")
+		cmd.WaitDelay = time.Second
+		out, err := cmd.Output()
+		return strings.TrimSpace(string(out)), err
+	}
+	defer func() {
+		if _, err := tmux("kill-server"); err != nil {
+			// A hung server ignores kill-server. Match only this run's
+			// server: its command line starts "tmux -L <sock> ".
+			exec.Command("pkill", "-9", "-f", "^tmux -L "+sock+" ").Run()
+		}
+		os.Remove(socketPath(sock))
+	}()
+	if _, err := tmux("new-session", "-d", "-x", fmt.Sprint(w), "-y", fmt.Sprint(h), "cat "+f.Name()+"; exec sleep 1000",
+		";", "set", "-g", "status", "off", ";", "set", "-g", "history-limit", "100000", ";", "set", "-g", "mode-keys", "vi"); err != nil {
+		return nil, fmt.Errorf("new-session: %w", err)
+	}
+	time.Sleep(300 * time.Millisecond) // for cat
+	enter := []string{"copy-mode"}
+	if exitE {
+		enter = append(enter, "-e")
+	}
+	if _, err := tmux(enter...); err != nil {
+		return nil, fmt.Errorf("copy-mode: %w", err)
+	}
+	state := func() (tmuxState, error) {
+		out, err := tmux("display", "-p", "#{pane_in_mode} #{copy_cursor_x} #{copy_cursor_y} #{scroll_position} #{history_size}")
+		if err != nil {
+			return tmuxState{}, err
+		}
+		var in int
+		var s tmuxState
+		if n, _ := fmt.Sscan(out, &in, &s.X, &s.Y, &s.OY, &s.hsize); n < 1 || in == 0 {
+			return tmuxState{want: want{Exit: true}}, nil
+		}
+		return s, nil
+	}
+	var states []tmuxState
+	s, err := state()
+	if err != nil {
+		return nil, err
+	}
+	states = append(states, s)
+	for _, c := range cmds {
+		args := append([]string{"send-keys", "-X"}, strings.Fields(c)...)
+		if _, err := tmux(args...); err != nil {
+			return nil, fmt.Errorf("%s: %w", c, err)
+		}
+		if s, err = state(); err != nil {
+			return nil, err
+		}
+		states = append(states, s)
+	}
+	return states, nil
+}
+
+// TestTmuxCompareCases checks copyCases against tmux, and prints a case
+// line for each so the table can be regenerated.
+func TestTmuxCompareCases(t *testing.T) {
+	for _, tc := range copyCases {
+		cmds := append([]string{}, tc.setup...)
+		if tc.cmd != "" {
+			cmds = append(cmds, fmt.Sprintf("-N %d %s", max(tc.n, 1), tc.cmd))
+		}
+		states, err := tmuxRun(t, tc.text, tc.w, tc.h, tc.exitE, cmds)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		got := states[len(states)-1].want
+		if got != tc.want {
+			t.Errorf("%s: tmux %+v, table %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestTmuxCompareRandom runs random command sequences through tmux and
+// this package and reports the first difference in each. Panes have at
+// least 4 rows: with fewer, tmux's scroll_to leaves the cursor below the
+// view, which View deliberately doesn't (see View.scrollTo).
+func TestTmuxCompareRandom(t *testing.T) {
+	texts := []string{textA, textB, textC,
+		"word\n\n\npara two line one\npara two line two\n\n   \nthird para\nwith/slashes/and.dots\n\nend\n",
+		"$ ls -la /usr/local/bin\ntotal 42\ndrwxr-xr-x  2 root root 4096 Jan  1 00:00 .\n$ echo \"hello, world!\"\nhello, world!\n$ \n",
+	}
+	names := []string{"cursor-left", "cursor-right", "cursor-up", "cursor-down", "start-of-line", "end-of-line",
+		"back-to-indentation", "next-word", "previous-word", "next-word-end", "next-space", "previous-space",
+		"next-space-end", "top-line", "middle-line", "bottom-line", "history-top", "history-bottom", "page-up",
+		"page-down", "halfpage-up", "halfpage-down", "scroll-up", "scroll-down", "scroll-middle",
+		"previous-paragraph", "next-paragraph"}
+	rng := rand.New(rand.NewPCG(1, 1))
+	for ti, text := range texts {
+		for trial := range 4 {
+			w, h := []int{20, 10, 13}[trial%3], []int{4, 5, 6, 8}[trial]
+			var cmds []string
+			for range 60 {
+				cmds = append(cmds, names[rng.IntN(len(names))])
+			}
+			states, err := tmuxRun(t, text, w, h, false, cmds)
+			if err != nil {
+				t.Errorf("text %d trial %d: %v", ti, trial, err)
+				continue
+			}
+			v := start(text, w, h)
+			for i, s := range states {
+				if i > 0 {
+					v.Do(cmds[i-1], 1)
+				}
+				oy, hsize := v.Position()
+				got := tmuxState{want: want{X: v.cx, Y: v.cy, OY: oy}, hsize: hsize}
+				if got != s {
+					t.Errorf("text %d trial %d (%dx%d) step %d %v: tmux %+v, here %+v", ti, trial, w, h, i, cmds[:i], s, got)
+					break
+				}
+			}
+		}
+	}
+}

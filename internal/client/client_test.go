@@ -226,7 +226,7 @@ func TestDetach(t *testing.T) {
 
 func TestUnknownPrefixKey(t *testing.T) {
 	// The message keeps uv's spelling of the key, as before.
-	for k, msg := range map[string]string{"q": "unknown command: q", "PPage": "unknown command: pgup", "M-x": "unknown command: alt+x"} {
+	for k, msg := range map[string]string{"q": "unknown command: q", "F5": "unknown command: f5", "M-x": "unknown command: alt+x"} {
 		c, rec := testClient(t, "ctrl+b")
 		press(c, "ctrl+b", k)
 		if c.message != msg || len(rec.calls) != 0 || c.table != "root" {
@@ -386,6 +386,7 @@ func TestDefaultBindings(t *testing.T) {
 		"%": "split-window -h", `"`: "split-window -v", "o": "select-pane -t :.+",
 		"Up": "select-pane -U", "Down": "select-pane -D", "Left": "select-pane -L", "Right": "select-pane -R",
 		"z": "resize-pane -Z", "x": "kill-pane", "r": "refresh-client", "C-b": "send-prefix",
+		"[": "copy-mode", "PPage": "copy-mode -u",
 	}
 	for i := range 10 {
 		want[strconv.Itoa(i)] = "select-window -t " + strconv.Itoa(i)

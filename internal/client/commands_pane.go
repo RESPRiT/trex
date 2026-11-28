@@ -2,6 +2,8 @@ package client
 
 import (
 	"errors"
+	"strconv"
+	"strings"
 
 	"github.com/RESPRiT/trex/internal/command"
 )
@@ -11,6 +13,8 @@ func init() {
 	commands.Register(command.Spec{Name: "select-pane", Alias: "selectp", Flags: "DLRUt:", Usage: "[-DLRU] [-t target-pane]"}, cmdSelectPane)
 	commands.Register(command.Spec{Name: "resize-pane", Alias: "resizep", Flags: "Z", Usage: "[-Z]"}, cmdResizePane)
 	commands.Register(command.Spec{Name: "kill-pane", Alias: "killp"}, cmdKillPane)
+	commands.Register(command.Spec{Name: "send-keys", Alias: "send", Flags: "XN:t:", MaxArgs: -1,
+		Usage: "-X [-N repeat-count] [-t target-pane] command [argument ...]"}, cmdSendKeys)
 
 	bindDefault("prefix", "%", "split-window -h", "Split window horizontally")
 	bindDefault("prefix", `"`, "split-window -v", "Split window vertically")
@@ -96,4 +100,39 @@ func cmdKillPane(x *Ctx, a *command.Args) error {
 	}
 	x.c.call.Go("block.close", map[string]any{"session_id": x.c.session, "block_id": block, "undoable": true})
 	return nil
+}
+
+// cmdSendKeys runs a command in a pane's mode, as tmux's send-keys -X,
+// through the mode's ModeCommander. Sending keys to the program isn't
+// supported yet.
+func cmdSendKeys(x *Ctx, a *command.Args) error {
+	if !a.Has('X') {
+		return errors.New("send-keys: only -X is supported")
+	}
+	n := 1
+	if s, ok := a.Get('N'); ok {
+		var err error
+		n, err = strconv.Atoi(s)
+		// tmux's wording (args_strtonum).
+		switch {
+		case errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(s, "-"):
+			return errors.New("send-keys: repeat count too large")
+		case errors.Is(err, strconv.ErrRange) || err == nil && n < 1:
+			return errors.New("send-keys: repeat count too small")
+		case err != nil:
+			return errors.New("send-keys: repeat count invalid")
+		}
+	}
+	if len(a.Positional) == 0 {
+		return errors.New("send-keys: no command given")
+	}
+	block, err := x.Pane(a)
+	if err != nil {
+		return err
+	}
+	mc, ok := x.c.paneModes[block].(ModeCommander)
+	if !ok {
+		return errors.New("send-keys: not in a mode")
+	}
+	return mc.Command(x, a.Positional[0], a.Positional[1:], n)
 }

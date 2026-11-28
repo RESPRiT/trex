@@ -44,6 +44,17 @@ type PaneMode interface {
 	Close()
 }
 
+// ModeCommander is a PaneMode that runs commands sent to it with
+// send-keys -X, like tmux's window_mode command callback (copy mode's
+// cursor-up, page-down…). n is the repeat count from -N, at least 1. The
+// mode may exit itself with exitPaneMode. It marks the frame dirty itself
+// when it changes what shows, since a prompt or the mouse may call it as
+// well as a key binding.
+type ModeCommander interface {
+	PaneMode
+	Command(x *Ctx, cmd string, args []string, n int) error
+}
+
 // PaneDraw is what a pane mode draws with.
 type PaneDraw struct {
 	F     *render.Frame

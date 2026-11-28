@@ -6,6 +6,7 @@ package pane
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -82,6 +83,11 @@ func (p *Pane) decodeSnapshot(snap []byte) error {
 		return fmt.Errorf("snapshot decoder: %w", err)
 	}
 	defer dec.Close()
+	// Keep tracking the parser's unfinished input, so the terminal can be
+	// snapshotted (Clone) when output stops mid-sequence, as any chunk can.
+	if err := dec.SetRetainContinuation(true); err != nil {
+		return fmt.Errorf("snapshot decoder: %w", err)
+	}
 	term, err := dec.Decode()
 	if err != nil {
 		return fmt.Errorf("decoding snapshot (%d bytes): %w", len(snap), err)
@@ -94,6 +100,42 @@ func (p *Pane) decodeSnapshot(snap []byte) error {
 		p.Rows = int(r)
 	}
 	return nil
+}
+
+// ErrMidSequence is Clone's error when the terminal is inside an escape
+// sequence longer than the continuation it keeps (an unterminated OSC, say),
+// so it can't be snapshotted until the sequence ends.
+var ErrMidSequence = errors.New("pane is mid-sequence; try again")
+
+// Clone returns an independent copy of the terminal, history included,
+// for a view that must not change as output arrives (copy mode). Its
+// scrollback is stored compressed. The caller closes it.
+func (p *Pane) Clone() (*libghostty.Terminal, error) {
+	if p.Term == nil {
+		return nil, errors.New("pane not ready")
+	}
+	snap, err := p.Term.Snapshot()
+	if errors.Is(err, libghostty.ErrInvalidValue) {
+		if g, _ := p.Term.VTGround(); !g {
+			return nil, ErrMidSequence
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("snapshot: %w", err)
+	}
+	dec, err := libghostty.NewSnapshotDecoderBytes(snap)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot decoder: %w", err)
+	}
+	defer dec.Close()
+	if err := dec.SetCompressHistory(true); err != nil {
+		return nil, fmt.Errorf("snapshot decoder: %w", err)
+	}
+	t, err := dec.Decode()
+	if err != nil {
+		return nil, fmt.Errorf("decoding snapshot: %w", err)
+	}
+	return t, nil
 }
 
 // consume feeds program output to the terminal and applies Rex messages,

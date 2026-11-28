@@ -1,6 +1,8 @@
 package pane
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -99,6 +101,157 @@ func TestPartialPrefix(t *testing.T) {
 	for in, want := range cases {
 		if got := partialPrefix([]byte(in), prefix); got != want {
 			t.Errorf("partialPrefix(%q) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+// feedReady feeds a stream of src's snapshot and returns the ready pane.
+func feedReady(t *testing.T, src *libghostty.Terminal, after string) *Pane {
+	t.Helper()
+	p, err := New("block:test", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	if err := p.Feed(stream(t, "5", src, after)); err != nil || !p.Ready() {
+		t.Fatalf("pane not ready: %v", err)
+	}
+	return p
+}
+
+// Output arrives in arbitrary chunks, so the terminal is often left in the
+// middle of an escape sequence or a UTF-8 character. It must still clone.
+func TestCloneMidSequence(t *testing.T) {
+	src, _ := libghostty.NewTerminal(libghostty.WithSize(20, 5))
+	defer src.Close()
+	src.VTWrite([]byte("before\r\n"))
+	p := feedReady(t, src, "")
+
+	for _, chunk := range []string{"hello\x1b[3", "1mred\x1b[0m \xe6\xbc"} {
+		if err := p.Feed([]byte(chunk)); err != nil {
+			t.Fatal(err)
+		}
+		if g, _ := p.Term.VTGround(); g {
+			t.Fatalf("after %q the parser is at ground; the test needs it mid-sequence", chunk)
+		}
+		c, err := p.Clone()
+		if err != nil {
+			t.Fatalf("clone after %q: %v", chunk, err)
+		}
+		c.Close()
+	}
+	if err := p.Feed([]byte("\xa2!")); err != nil {
+		t.Fatal(err)
+	}
+	if got := screenText(t, p); !strings.Contains(got, "hellored 漢!") {
+		t.Errorf("screen after finishing the sequences:\n%s", got)
+	}
+}
+
+// Inside a sequence longer than the continuation kept, the terminal can't
+// be snapshotted; Clone says so in words a user can act on.
+func TestCloneOverlongSequence(t *testing.T) {
+	src, _ := libghostty.NewTerminal(libghostty.WithSize(20, 5))
+	defer src.Close()
+	p := feedReady(t, src, "")
+	if err := p.Term.SetContinuationMaxBytes(16); err != nil {
+		t.Fatal(err)
+	}
+	p.Feed([]byte("\x1b]0;" + strings.Repeat("t", 100)))
+	if _, err := p.Clone(); !errors.Is(err, ErrMidSequence) {
+		t.Fatalf("clone: %v", err)
+	}
+	p.Feed([]byte("\x07"))
+	c, err := p.Clone()
+	if err != nil {
+		t.Fatalf("after the sequence ends: %v", err)
+	}
+	c.Close()
+}
+
+func rowOf(t *testing.T, term *libghostty.Terminal, y uint32) (string, bool) {
+	t.Helper()
+	cols, _ := term.Cols()
+	var b strings.Builder
+	for x := uint16(0); x < cols; x++ {
+		ref, err := term.GridRef(libghostty.Point{Tag: libghostty.PointTagScreen, X: x, Y: y})
+		if err != nil {
+			t.Fatalf("row %d: %v", y, err)
+		}
+		g, _ := ref.Graphemes()
+		if len(g) == 0 {
+			b.WriteByte(' ')
+		}
+		for _, cp := range g {
+			b.WriteRune(rune(cp))
+		}
+	}
+	ref, _ := term.GridRef(libghostty.Point{Tag: libghostty.PointTagScreen, Y: y})
+	row, _ := ref.Row()
+	wrap, _ := row.Wrap()
+	return strings.TrimRight(b.String(), " "), wrap
+}
+
+func TestClone(t *testing.T) {
+	if _, err := (&Pane{}).Clone(); err == nil {
+		t.Error("cloning a pane that isn't ready succeeded")
+	}
+
+	src, _ := libghostty.NewTerminal(libghostty.WithSize(20, 5), libghostty.WithMaxScrollbackBytes(1<<20))
+	defer src.Close()
+	for i := range 100 {
+		fmt.Fprintf(src, "line %03d\r\n", i)
+	}
+	src.VTWrite([]byte(strings.Repeat("w", 30) + "\r\n"))
+	p := feedReady(t, src, "live\r\n")
+
+	c, err := p.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	type state struct {
+		cols, rows    uint16
+		total, scroll uint
+	}
+	get := func(term *libghostty.Terminal) state {
+		var s state
+		s.cols, _ = term.Cols()
+		s.rows, _ = term.Rows()
+		s.total, _ = term.TotalRows()
+		s.scroll, _ = term.ScrollbackRows()
+		return s
+	}
+	want := get(p.Term)
+	if got := get(c); got != want || want.scroll < 99 {
+		t.Fatalf("clone %+v, pane %+v", got, want)
+	}
+	rows := map[uint32]string{}
+	for y := range uint32(want.total) {
+		pt, pw := rowOf(t, p.Term, y)
+		ct, cw := rowOf(t, c, y)
+		if pt != ct || pw != cw {
+			t.Errorf("row %d: clone %q wrap %v, pane %q wrap %v", y, ct, cw, pt, pw)
+		}
+		rows[y] = ct
+	}
+	if got := rows[0]; got != "line 000" {
+		t.Errorf("history row 0 = %q", got)
+	}
+	if _, w := rowOf(t, c, 100); !w {
+		t.Error("the wrapped line lost its wrap flag")
+	}
+
+	// Later output to the pane leaves the clone alone.
+	for i := range 50 {
+		fmt.Fprintf(p.Term, "more %03d\r\n", i)
+	}
+	if got := get(c); got != want {
+		t.Errorf("clone changed to %+v", got)
+	}
+	for y, s := range rows {
+		if got, _ := rowOf(t, c, y); got != s {
+			t.Errorf("clone row %d changed to %q", y, got)
 		}
 	}
 }
