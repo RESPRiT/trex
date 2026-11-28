@@ -205,7 +205,9 @@ func (c *Client) handleAttempt(a attempt) {
 	case a.err == nil:
 		c.reattach(a)
 	case a.gone:
-		go a.link.Close() // leave: there is nothing to come back to
+		// Installed only so that leave closes it, with a close frame:
+		// there is nothing to come back to.
+		c.setLink(a.link, "")
 		c.sessionGone()
 	case a.final:
 		c.quit = fmt.Errorf("lost connection to the Rex server: %v", a.err)
@@ -277,9 +279,10 @@ const msgLost = "a command may not have run: lost connection to the Rex server"
 
 // sessionGone ends the client because its session no longer exists: it
 // was destroyed while attached, or wasn't there after a reconnect. It
-// leaves like detach does, through quit.
+// leaves like detach does, through quit, and Attach returns ErrExited.
 func (c *Client) sessionGone() {
-	c.quit = fmt.Errorf("session %s was destroyed", c.view.Label)
+	log.Printf("session %s (%s) ended", c.view.Label, c.session)
+	c.quit = ErrExited
 }
 
 // stopReconnect runs when the loop returns: it cancels everything off the

@@ -57,6 +57,7 @@ type fakeServer struct {
 	badWelcome        atomic.Bool  // answer the hello with a welcome for the wrong protocol
 	dropBeforeWelcome atomic.Int32 // drop this many control connections after their hello
 	silentMethod      atomic.Value // a method (string) the server never answers
+	deaf              atomic.Bool  // take control pings but never answer them, keeping the connection
 
 	// plan, if set, picks how to treat each data connection once its
 	// handshake arrives: dial is the 0-based count of data dials, typ the
@@ -95,6 +96,13 @@ type fakeServer struct {
 	helloTokens    []string          // the reconnect_token of every hello, "" if none
 	issued         []string          // every reconnect token a welcome carried
 	nextClient     int
+
+	pings         []time.Time // when each control ping arrived
+	controlFrames int         // control connections the client closed with any close frame
+	// controlStall, if set before the dial, stops the server reading a
+	// control connection after its welcome until it is closed, so the
+	// client's writes block on the in-memory network.
+	controlStall chan struct{}
 }
 
 type fakeStream struct {
@@ -233,7 +241,15 @@ func (f *fakeServer) budget() bool {
 }
 
 func (f *fakeServer) control(w http.ResponseWriter, r *http.Request) {
-	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"rex.control.v1"}})
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		Subprotocols: []string{"rex.control.v1"},
+		OnPingReceived: func(context.Context, []byte) bool {
+			f.mu.Lock()
+			f.pings = append(f.pings, time.Now())
+			f.mu.Unlock()
+			return !f.deaf.Load()
+		},
+	})
 	if err != nil {
 		return
 	}
@@ -256,14 +272,22 @@ func (f *fakeServer) control(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.Write(ctx, websocket.MessageText, welcome)
+	if f.controlStall != nil {
+		<-f.controlStall
+	}
 	for {
 		_, data, err := c.Read(ctx)
 		if err != nil {
-			if websocket.CloseStatus(err) == websocket.StatusNormalClosure {
-				f.mu.Lock()
+			f.mu.Lock()
+			switch websocket.CloseStatus(err) {
+			case -1: // no close frame
+			case websocket.StatusNormalClosure:
 				f.controlNormal++
-				f.mu.Unlock()
+				f.controlFrames++
+			default:
+				f.controlFrames++
 			}
+			f.mu.Unlock()
 			return
 		}
 		var req struct {

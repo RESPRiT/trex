@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -111,15 +112,34 @@ func main() {
 	}
 }
 
+// exitedStatus is trex's exit status when the session ended under it,
+// as tmux exits 0 when its last window closes.
+const exitedStatus = 0
+
 // attach runs the client. Attach closes conn once it has attached, so
 // conn isn't closed again here: a second Close would wait on the first.
-// On an error, fatal exits, which closes it.
+// On an error, trex exits, which closes it.
 func attach(conn *rex.Conn, id, prefix string, truecolor bool) {
 	err := client.Attach(conn, id, os.Stdin, os.Stdout, client.Options{Prefix: prefix, Truecolor: truecolor})
-	if err != nil {
-		fatal(err)
+	line, toStderr, status := attachResult(err)
+	w := os.Stdout
+	if toStderr {
+		w = os.Stderr
 	}
-	fmt.Println("[detached]")
+	fmt.Fprintln(w, line)
+	os.Exit(status)
+}
+
+// attachResult is what trex says, whether on stderr, and its exit status,
+// for what client.Attach returned.
+func attachResult(err error) (line string, toStderr bool, status int) {
+	switch {
+	case err == nil:
+		return "[detached]", false, 0
+	case errors.Is(err, client.ErrExited):
+		return "[exited]", false, exitedStatus
+	}
+	return "trex: " + err.Error(), true, 1
 }
 
 func list(conn *rex.Conn) ([]rex.SessionInfo, error) {

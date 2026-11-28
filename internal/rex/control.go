@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -129,6 +130,10 @@ type Conn struct {
 
 	errMu sync.Mutex
 	err   error
+
+	// stopPing stops pingLoop. readLoop calls it when the connection
+	// ends, however it ends.
+	stopPing context.CancelFunc
 
 	// dial opens a connection to the server, for the control connection
 	// and every data connection. Tests use an in-memory network.
@@ -265,8 +270,73 @@ func dial(ctx context.Context, socket, version string, d dialFunc, token string)
 	if w.Client != nil {
 		c.ClientID, c.token, c.Resumed = w.Client.ID, w.Client.ReconnectToken, w.Client.Resumed
 	}
+	pctx, stop := context.WithCancel(context.Background())
+	c.stopPing = stop
 	go c.readLoop()
+	go c.pingLoop(pctx)
 	return c, nil
+}
+
+// Keepalive. The server pings the client every 120 seconds and waits up
+// to 60 seconds for each answer (it drops the client after 3 unanswered
+// in a row); a client should "ping the server on the same schedule, so
+// that your client notices when the server is gone too" (llms.txt,
+// "Staying Connected"). trex pings as often and waits as long, but drops
+// the connection after one unanswered ping, so that a hung server is
+// noticed within three minutes.
+const (
+	pingInterval = 120 * time.Second
+	pingTimeout  = 60 * time.Second
+)
+
+// errPingTimeout is Err for a connection that pingLoop ended. Its text is
+// what the client logs as the reason it lost the connection.
+var errPingTimeout = fmt.Errorf("no answer to a ping within %v (pinging every %v): treating the Rex server as gone", pingTimeout, pingInterval)
+
+// pingLoop pings the server every pingInterval until ctx ends, which
+// readLoop does when the connection ends however it ends. A ping that
+// misses ends the connection without a close frame, so the server keeps
+// the client and Reconnect can continue it; readLoop then fails the
+// pending calls and closes Events as for any loss.
+//
+// A ping misses when Ping fails with context.DeadlineExceeded and the
+// connection hasn't ended meanwhile. That happens when no pong arrives
+// within pingTimeout, and also when the ping frame can't be written
+// within the library's 5-second limit on control writes (another write
+// holds the connection, or the write itself is stuck against a hung
+// server). In the second case, if the write itself was stuck, the
+// library closes the socket itself, and Err may then be a read error
+// rather than errPingTimeout, depending on which goroutine sees the end
+// first. Any other Ping error means the connection is already ending.
+//
+// Pongs are processed only while readLoop is reading. Events is
+// buffered (1024 events), so readLoop blocks only once a client that has
+// stopped draining it lets it fill; from then on pongs go unread, and the
+// next ping misses: the client is dropped as if the server were gone, at
+// that ping plus pingTimeout, up to pingInterval + pingTimeout after
+// readLoop blocked. Its pending Calls then fail only once readLoop gets
+// past the blocked event, when Events drains (or the Conn is abandoned).
+func (c *Conn) pingLoop(ctx context.Context) {
+	t := time.NewTicker(pingInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			return
+		}
+		pctx, cancel := context.WithTimeout(ctx, pingTimeout)
+		err := c.ws.Ping(pctx)
+		cancel()
+		if ctx.Err() != nil {
+			return // the connection ended meanwhile
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			c.setErr(errPingTimeout)
+			c.ws.CloseNow()
+			return
+		}
+	}
 }
 
 func (c *Conn) setErr(err error) {
@@ -286,6 +356,7 @@ func (c *Conn) Err() error {
 
 func (c *Conn) readLoop() {
 	defer func() {
+		c.stopPing()
 		// Release the socket. CloseNow sends nothing, so a client whose
 		// connection dropped stays resumable; the library doesn't close
 		// the socket by itself when a read fails.

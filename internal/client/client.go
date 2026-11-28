@@ -164,6 +164,13 @@ type Client struct {
 
 var errDetached = errors.New("detached")
 
+// ErrExited is what Attach returns when the session ended under the
+// client: it was destroyed while attached, or was gone when the client
+// reconnected. Attach has restored the terminal and left the connection,
+// as on a detach; the caller says "[exited]", as tmux does when its last
+// window closes.
+var ErrExited = errors.New("session ended")
+
 // newClient returns a client with no session, connection, or terminal.
 func newClient(opts Options) (*Client, error) {
 	if opts.Prefix == "" {
@@ -196,7 +203,8 @@ func newClient(opts Options) (*Client, error) {
 
 // Attach attaches to session over conn and runs until detach. It takes over
 // the terminal on in/out. If conn drops, it reconnects and attaches again,
-// showing "reconnecting…" meanwhile.
+// showing "reconnecting…" meanwhile. It returns nil on detach, ErrExited
+// if the session ended, and otherwise the error that ended it.
 //
 // Once session.attach on conn has succeeded, Attach owns conn, and the
 // caller must not close it: on every return after that, Attach has
@@ -260,6 +268,12 @@ func attach(l link, clientID, session string, in, out *os.File, opts Options) er
 
 	err = c.run()
 	c.cleanup()
+	return outcome(err)
+}
+
+// outcome is what Attach returns for the error the loop ended with: nil
+// for a detach, ErrExited when the session ended, or the error.
+func outcome(err error) error {
 	if errors.Is(err, errDetached) {
 		return nil
 	}
@@ -429,9 +443,47 @@ func (c *Client) flashErr(err error) {
 
 // handleAsyncErr shows the server's refusal of a call made with Go.
 // Calls the connection lost don't come here: connLost counts them.
+//
+// While the session has no windows (the server keeps a session whose
+// last window closed), the server refuses the focus and navigation calls
+// with conflict ("the session has no windows"): those refusals show as
+// one short hint instead (msgNoWindows). Every other refusal shows as
+// the server put it, including a conflict for session.new_window, which
+// means a limit was reached.
 func (c *Client) handleAsyncErr(err error) {
 	log.Printf("async: %v", err)
+	var ce *rex.CallError
+	var apiErr *rex.APIError
+	if len(c.view.Windows) == 0 && errors.As(err, &ce) && noWindowMethods[ce.Method] &&
+		errors.As(err, &apiErr) && apiErr.Code == "conflict" {
+		c.flash(c.msgNoWindows())
+		return
+	}
 	c.flash(err.Error())
+}
+
+// noWindowMethods are the calls trex sends that the server refuses with
+// conflict when the session has no windows (llms.txt, each method's
+// notes).
+var noWindowMethods = map[string]bool{
+	"session.focus_direction":       true,
+	"session.focus_next_pane":       true,
+	"session.focus_previous_pane":   true,
+	"session.focus_next_window":     true,
+	"session.focus_previous_window": true,
+}
+
+// msgNoWindows tells the user the session has no windows, and how to
+// make one: the prefix key bound to new-window, if there is one.
+func (c *Client) msgNoWindows() string {
+	if t := c.tables.Find("prefix"); t != nil {
+		for _, b := range t.List() {
+			if len(b.Cmds) == 1 && b.Cmds[0].Spec.Name == "new-window" {
+				return "no windows: " + c.opts.Prefix + " " + b.Key + " creates one"
+			}
+		}
+	}
+	return "no windows: new-window creates one"
 }
 
 // quietMethods are the methods trex sends for keys, pastes, sizes, and

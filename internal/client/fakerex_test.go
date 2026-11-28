@@ -228,14 +228,17 @@ func (l *fakeLink) Reconnect(ctx context.Context) (link, error) {
 
 // drop ends the connection, as a dropped control connection does: Go
 // calls still unanswered become LostCalls, then Events closes.
-func (l *fakeLink) drop() {
+func (l *fakeLink) drop() { l.dropWith(errors.New("dropped")) }
+
+// dropWith is drop with err as the reason.
+func (l *fakeLink) dropWith(err error) {
 	l.mu.Lock()
 	if l.ended {
 		l.mu.Unlock()
 		panic("drop of an ended link")
 	}
 	l.ended = true
-	l.err = errors.New("dropped")
+	l.err = err
 	l.lost, l.unanswered = l.unanswered, nil
 	close(l.events)
 	l.mu.Unlock()
@@ -410,7 +413,9 @@ func (f *fakeRex) view() rex.View {
 	b, _ := json.Marshal(f.layout)
 	json.Unmarshal(b, &v)
 	v.Revision = f.rev
-	v.Windows[0].Label = fmt.Sprintf("one-%d", f.rev)
+	if len(v.Windows) > 0 {
+		v.Windows[0].Label = fmt.Sprintf("one-%d", f.rev)
+	}
 	for wi := range v.Windows {
 		for li := range v.Windows[wi].Layers {
 			bs := v.Windows[wi].Layers[li].Blocks
@@ -472,6 +477,27 @@ func (f *fakeRex) setOwner(block, owner string) {
 func (f *fakeRex) setActive(window string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.layout.ActiveWindowID = window
+	f.changed()
+}
+
+// closeWindows closes every window, as closing the last pane of each
+// does: the session stays, empty.
+func (f *fakeRex) closeWindows() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.layout.Windows, f.layout.ActiveWindowID = nil, ""
+	f.changed()
+}
+
+// addWindow adds a window holding one new block, and makes it active, as
+// new-window does, from this client or another.
+func (f *fakeRex) addWindow(window, block string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.layout.Windows = append(f.layout.Windows, rex.Window{WindowID: window, FocusedBlockID: block, Layers: []rex.Layer{{
+		Kind: "tiled", Layout: &rex.Node{BlockID: block}, Blocks: []rex.Block{{BlockID: block}},
+	}}})
 	f.layout.ActiveWindowID = window
 	f.changed()
 }

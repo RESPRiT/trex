@@ -1,11 +1,15 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/RESPRiT/trex/internal/client"
 )
 
 func TestMain(m *testing.M) {
@@ -29,5 +33,26 @@ func TestBadPrefixBeforeServer(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(out)); got != "trex: prefix: unknown key: junk" {
 		t.Errorf("output %q", got)
+	}
+}
+
+// What trex prints, where, and its exit status, for each way Attach can
+// end.
+func TestAttachResult(t *testing.T) {
+	for _, tc := range []struct {
+		err      error
+		line     string
+		toStderr bool
+		status   int
+	}{
+		{nil, "[detached]", false, 0},
+		{client.ErrExited, "[exited]", false, 0},
+		{fmt.Errorf("wrapped: %w", client.ErrExited), "[exited]", false, 0},
+		{errors.New("lost connection to the Rex server: x"), "trex: lost connection to the Rex server: x", true, 1},
+	} {
+		line, toStderr, status := attachResult(tc.err)
+		if line != tc.line || toStderr != tc.toStderr || status != tc.status {
+			t.Errorf("attachResult(%v) = %q, %v, %d; want %q, %v, %d", tc.err, line, toStderr, status, tc.line, tc.toStderr, tc.status)
+		}
 	}
 }

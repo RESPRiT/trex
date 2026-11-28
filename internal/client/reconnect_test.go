@@ -1,12 +1,15 @@
 package client
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -468,37 +471,196 @@ func TestHungAttempt(t *testing.T) {
 	}
 }
 
-// The server back without the session ends the client like a destroyed
-// session, leaving with a close frame; an unreachable server doesn't.
-func TestReconnectSessionGone(t *testing.T) {
+// logLines captures the log for the rest of the test.
+type logLines struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (w *logLines) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Write(p)
+}
+
+func captureLog(t *testing.T) *logLines {
+	w := &logLines{}
+	out, flags := log.Writer(), log.Flags()
+	log.SetOutput(w)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(out); log.SetFlags(flags) })
+	return w
+}
+
+// matching returns the captured lines that contain s.
+func (w *logLines) matching(s string) []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var m []string
+	for _, l := range strings.Split(w.buf.String(), "\n") {
+		if strings.Contains(l, s) {
+			m = append(m, l)
+		}
+	}
+	return m
+}
+
+// A false positive: one pong missed on an otherwise healthy server. rex
+// ends the link with its ping-timeout error (errPingTimeout's text) and
+// no close frame; the client logs that once, makes exactly one attempt,
+// at once after a stable connection, and the server resumes it. The
+// streams and the copy mode are untouched, and typing works.
+func TestPingFalsePositiveResumes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, f, l := loopClient(t)
+		addDrawer(t, c)
+		startLoop(t, c)
+		synctest.Wait()
+		s0, s2 := f.mustStream(t, "b0", 0), f.mustStream(t, "b2", 0)
+		s0.data <- historySnapshot(t, 30)
+		synctest.Wait()
+		send(t, c, "ctrl+b", "[")
+		var m *copyMode
+		onLoop(t, c, func() { m, _ = c.paneModes["b0"].(*copyMode) })
+		if m == nil {
+			t.Fatal("not in copy mode")
+		}
+		settle(redialStable)
+		logs := captureLog(t)
+		pingErr := errors.New("no answer to a ping within 1m0s (pinging every 2m0s): treating the Rex server as gone")
+		t0 := time.Now()
+		l.dropWith(pingErr)
+		settle(time.Minute)
+
+		dials, opens, _ := f.state()
+		if got := offsets(dials, t0); !slices.Equal(got, ms(0)) {
+			t.Errorf("dials at %v, want [0s]", got)
+		}
+		if opens["b0"] != 1 || opens["b2"] != 1 {
+			t.Errorf("opens %v: streams reopened", opens)
+		}
+		if closes, abandons := l.closed(); closes != 0 || abandons != 0 {
+			t.Errorf("the old connection: %d close frames, %d abandoned", closes, abandons)
+		}
+		want := "lost connection to the Rex server: " + pingErr.Error()
+		if got := logs.matching("ping"); len(got) != 1 || got[0] != want {
+			t.Errorf("log lines about the ping: %q, want [%q]", got, want)
+		}
+		var before viewState
+		onLoop(t, c, func() {
+			if c.rc.down || c.link != f.newest() || !c.link.Resumed() || c.clientID != "me" {
+				t.Errorf("down %v, resumed %v, client %q", c.rc.down, c.link.Resumed(), c.clientID)
+			}
+			if c.paneModes["b0"] != m {
+				t.Errorf("copy mode replaced")
+			}
+			if c.panes["b0"].stream != s0 || c.panes["b2"].stream != s2 || s0.isClosed() || s2.isClosed() {
+				t.Errorf("streams replaced or closed")
+			}
+			before = m.viewState()
+		})
+		send(t, c, "k")
+		onLoop(t, c, func() {
+			if m.viewState() == before {
+				t.Errorf("copy mode didn't move")
+			}
+		})
+		send(t, c, "q", "a")
+		if got := methods(f.newest().sent()); !slices.Contains(got, "client.key") {
+			t.Errorf("typing sent %v", got)
+		}
+	})
+}
+
+// sessionEnded checks how a client ended because its session did: the
+// loop returned ErrExited, which Attach passes on (outcome), and cleanup
+// and leave, which finished() ran once, closed the mode, the overlay, and
+// every stream, and left left with a close frame.
+func sessionEnded(t *testing.T, f *fakeRex, finished func() (error, bool), m *fakePaneMode, o *fakeOverlay, left *fakeLink) {
+	t.Helper()
+	err, ended := finished()
+	if !ended || err != ErrExited || outcome(err) != ErrExited {
+		t.Fatalf("ended %v with %v", ended, err)
+	}
+	if m.closes != 1 || o.closes != 1 {
+		t.Errorf("closes: mode %d, overlay %d", m.closes, o.closes)
+	}
+	f.mu.Lock()
+	for b, ss := range f.streams {
+		for i, s := range ss {
+			if !s.isClosed() {
+				t.Errorf("stream %d of %s left open", i, b)
+			}
+		}
+	}
+	f.mu.Unlock()
+	if closes, abandons := left.closed(); closes != 1 || abandons != 0 {
+		t.Errorf("the connection left: %d close frames, %d abandoned", closes, abandons)
+	}
+}
+
+// The server back without the session ends the client like a destroyed
+// session; an unreachable server doesn't. The attempt's connection is
+// installed for leave to close: leave waits for its Close (held here by
+// a gate) and returns once it is done, with a close frame.
+func TestReconnectSessionGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		c, f, l := loopClient(t, func(f *fakeRex) { f.closeBlock = gate })
 		f.setPlan(dialStep{gone: true}, dialStep{err: errRefused}, dialStep{err: errRefused})
 		_, finished := startLoop(t, c)
+		m, o := &fakePaneMode{}, &fakeOverlay{}
+		onLoop(t, c, func() {
+			c.setPaneMode("b0", m)
+			c.setOverlay(o)
+		})
 		synctest.Wait()
 		l.drop()
 		settle(time.Second)
 		if _, ended := finished(); ended {
+			close(gate)
 			t.Fatal("quit while the server was unreachable")
 		}
 		settle(5 * time.Second)
-		err, ended := finished()
-		if !ended || err == nil || err.Error() != "session work was destroyed" {
-			t.Fatalf("ended %v with %v", ended, err)
+		if dials, _, _ := f.state(); len(dials) != 3 {
+			t.Errorf("%d dials, want 3", len(dials))
 		}
+		// The loop has returned; finished runs cleanup and leave.
+		t0 := time.Now()
+		left := make(chan struct{})
+		go func() { finished(); close(left) }()
 		synctest.Wait()
-		if closes, abandons := f.newest().closed(); closes != 1 || abandons != 0 {
-			t.Errorf("the attempt's connection: %d close frames, %d abandoned", closes, abandons)
+		select {
+		case <-left:
+			t.Errorf("leave returned without waiting for the attempt's connection to close")
+		default:
+		}
+		if closes, _ := f.newest().closed(); closes != 0 {
+			t.Errorf("the attempt's connection closed %d times before leave", closes)
+		}
+		close(gate)
+		synctest.Wait()
+		select {
+		case <-left:
+		default:
+			t.Fatal("leave still waiting after the close finished")
+		}
+		if d := time.Since(t0); d != 0 {
+			t.Errorf("leave took %v", d)
+		}
+		sessionEnded(t, f, finished, m, o, f.newest())
+		if closes, _ := l.closed(); closes != 0 {
+			t.Errorf("the dropped connection closed %d times", closes)
 		}
 	})
 }
 
 // session_destroyed for another session is ignored; for this one it
 // leaves through quit, and cleanup and leave close the overlay, the
-// modes, and the connection once.
+// modes, the streams, and the connection once.
 func TestSessionDestroyedEvent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t)
+		c, f, l := loopClient(t)
 		_, finished := startLoop(t, c)
 		m, o := &fakePaneMode{}, &fakeOverlay{}
 		onLoop(t, c, func() {
@@ -510,16 +672,189 @@ func TestSessionDestroyedEvent(t *testing.T) {
 		if _, ended := finished(); ended {
 			t.Fatal("quit for another session's session_destroyed")
 		}
+		if _, opens, _ := f.state(); opens["b0"] != 1 || opens["b2"] != 1 {
+			t.Fatalf("opens %v", opens)
+		}
 		l.events <- rex.Event{Type: "session_destroyed", Payload: json.RawMessage(`{"session_id":"sess"}`)}
 		synctest.Wait()
-		err, ended := finished()
-		if !ended || err == nil || err.Error() != "session work was destroyed" {
-			t.Fatalf("ended %v with %v", ended, err)
-		}
-		if closes, _ := l.closed(); m.closes != 1 || o.closes != 1 || closes != 1 {
-			t.Errorf("closes: mode %d, overlay %d, connection %d", m.closes, o.closes, closes)
+		sessionEnded(t, f, finished, m, o, l)
+		if dials, _, _ := f.state(); len(dials) != 0 {
+			t.Errorf("%d dials after the session ended", len(dials))
 		}
 	})
+}
+
+// Closing the last pane (here with kill-pane) or the last window leaves
+// the session on the server, empty: there is no session_destroyed, so
+// the client stays, showing only the status line, and keys and detach
+// still work.
+func TestLastWindowClosed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, f, l := loopClient(t)
+		_, finished := startLoop(t, c)
+		synctest.Wait()
+		l.sent()
+		send(t, c, "ctrl+b", "x")
+		if got := l.sent(); len(got) != 1 || got[0].Method != "block.close" {
+			t.Fatalf("kill-pane sent %v", got)
+		}
+		f.closeWindows()
+		settle(time.Second)
+		if _, ended := finished(); ended {
+			t.Fatal("quit when the session became empty")
+		}
+		onLoop(t, c, func() {
+			if len(c.view.Windows) != 0 || c.lay != nil {
+				t.Errorf("windows %v, layout %v", c.view.Windows, c.lay)
+			}
+			fr, err := c.frame()
+			if err != nil {
+				t.Errorf("frame: %v", err)
+				return
+			}
+			for y := range c.h - 1 {
+				if got := strings.TrimSpace(rowText(fr, y)); got != "" {
+					t.Errorf("row %d: %q", y, got)
+				}
+			}
+			if got := strings.TrimSpace(rowText(fr, c.h-1)); got != "[work]" {
+				t.Errorf("status line %q", got)
+			}
+		})
+		send(t, c, "a", "ctrl+b", "d")
+		err, ended := finished()
+		if !ended || err != errDetached || outcome(err) != nil {
+			t.Fatalf("ended %v with %v", ended, err)
+		}
+		if closes, abandons := l.closed(); closes != 1 || abandons != 0 {
+			t.Errorf("the connection: %d close frames, %d abandoned", closes, abandons)
+		}
+	})
+}
+
+// With no windows, the commands that act on a pane do nothing and send
+// nothing, and a typed key is sent as usual (the server answers it with
+// handled false, never an error). The server's conflict for a focus or
+// navigation call shows as one short hint; any other refusal shows as
+// it is: another error for those calls, and a conflict for new-window
+// (a limit). With a window, the navigation conflict shows as it is too.
+// new-window still works, and the client is usable again once the view
+// has a window, whichever client made it.
+func TestNoWindows(t *testing.T) {
+	for _, ours := range []bool{true, false} {
+		t.Run(fmt.Sprintf("new-window from us=%v", ours), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, f, l := loopClient(t)
+				startLoop(t, c)
+				synctest.Wait()
+				f.closeWindows()
+				settle(time.Second)
+				l.sent()
+				send(t, c, "ctrl+b", "x", "ctrl+b", "%", "ctrl+b", `"`, "ctrl+b", "z", "ctrl+b", "[")
+				if got := l.sent(); len(got) != 0 {
+					t.Errorf("pane commands sent %v", got)
+				}
+				onLoop(t, c, func() {
+					if c.message != "" || len(c.paneModes) != 0 {
+						t.Errorf("message %q, modes %v", c.message, c.paneModes)
+					}
+				})
+				refuseWith := func(method, code string) string {
+					onLoop(t, c, func() { c.message = "" })
+					l.asyncErrs <- &rex.CallError{Method: method, Err: &rex.APIError{Code: code, Message: "no", Status: 409}}
+					synctest.Wait()
+					var msg string
+					onLoop(t, c, func() { msg = c.message })
+					return msg
+				}
+				refuse := func(method string) string { return refuseWith(method, "conflict") }
+				for _, k := range []struct{ key, method string }{
+					{"o", "session.focus_next_pane"},
+					{"Up", "session.focus_direction"},
+					{"n", "session.focus_next_window"},
+					{"p", "session.focus_previous_window"},
+				} {
+					send(t, c, "ctrl+b", k.key)
+					if got := methods(l.sent()); !slices.Equal(got, []string{k.method}) {
+						t.Errorf("prefix %s sent %v", k.key, got)
+					}
+					if msg := refuse(k.method); msg != "no windows: ctrl+b c creates one" {
+						t.Errorf("prefix %s: message %q", k.key, msg)
+					}
+				}
+				if msg := refuseWith("session.focus_next_pane", "internal"); msg != "session.focus_next_pane: internal: no" {
+					t.Errorf("another error: message %q", msg)
+				}
+				if msg := refuse("session.new_window"); msg != "session.new_window: conflict: no" {
+					t.Errorf("new-window at a limit: message %q", msg)
+				}
+				send(t, c, "a")
+				if ours {
+					send(t, c, "ctrl+b", "c")
+					if got := methods(l.sent()); !slices.Equal(got, []string{"client.key", "session.new_window"}) {
+						t.Errorf("sent %v", got)
+					}
+				}
+				f.addWindow("w9", "b9")
+				settle(time.Second)
+				_, opens, _ := f.state()
+				if opens["b9"] != 1 {
+					t.Errorf("opens %v", opens)
+				}
+				if got := l.sent(); !slices.Contains(got, take("b9")) {
+					t.Errorf("sent %v, want a claim of b9", got)
+				}
+				onLoop(t, c, func() {
+					if c.lay == nil || c.focused() != "b9" {
+						t.Errorf("layout %v, focused %q", c.lay, c.focused())
+					}
+				})
+				if msg := refuse("session.focus_next_pane"); msg != "session.focus_next_pane: conflict: no" {
+					t.Errorf("with a window: message %q", msg)
+				}
+				send(t, c, "a")
+				if got := methods(l.sent()); !slices.Equal(got, []string{"client.key"}) {
+					t.Errorf("typing sent %v", got)
+				}
+			})
+		})
+	}
+}
+
+// The hint names the prefix key bound to new-window, wherever it is,
+// and only the command when no prefix key is.
+func TestMsgNoWindows(t *testing.T) {
+	c, _ := testClient(t, "ctrl+a")
+	if got := c.msgNoWindows(); got != "no windows: ctrl+a c creates one" {
+		t.Errorf("default: %q", got)
+	}
+	pt := c.tables.Table("prefix")
+	b := *pt.Lookup("c")
+	pt.Unbind("c")
+	b.Key = "w"
+	pt.Bind(b)
+	if got := c.msgNoWindows(); got != "no windows: ctrl+a w creates one" {
+		t.Errorf("rebound: %q", got)
+	}
+	pt.Unbind("w")
+	if got := c.msgNoWindows(); got != "no windows: new-window creates one" {
+		t.Errorf("unbound: %q", got)
+	}
+}
+
+// Attach tells its caller how the client ended: nil for a detach,
+// ErrExited when the session ended, and any other error as it is.
+func TestOutcome(t *testing.T) {
+	other := errors.New("lost connection to the Rex server: x")
+	for _, tc := range []struct{ loop, want error }{
+		{errDetached, nil},
+		{ErrExited, ErrExited},
+		{other, other},
+	} {
+		if got := outcome(tc.loop); got != tc.want {
+			t.Errorf("outcome(%v) = %v, want %v", tc.loop, got, tc.want)
+		}
+	}
 }
 
 // A server that refuses the handshake for good ends the client; one that
