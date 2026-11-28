@@ -19,14 +19,24 @@ type call struct {
 	Payload string // JSON, as Rex receives it
 }
 
-// fakeScreen records frames and invalidations.
+// fakeScreen records frames, invalidations, and sequences sent; with
+// sendErr set, Send fails with it instead.
 type fakeScreen struct {
 	frames      []*render.Frame
 	invalidated int
+	sent        [][]byte
+	sendErr     error
 }
 
 func (s *fakeScreen) Draw(f *render.Frame) error { s.frames = append(s.frames, f); return nil }
 func (s *fakeScreen) Invalidate()                { s.invalidated++ }
+func (s *fakeScreen) Send(seq []byte) error {
+	if s.sendErr != nil {
+		return s.sendErr
+	}
+	s.sent = append(s.sent, seq)
+	return nil
+}
 
 // testView has window w0 split into b0 | b2, and w1 with b1 zoomed. All
 // blocks are owned by "me", the test client.

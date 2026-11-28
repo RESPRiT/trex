@@ -254,14 +254,14 @@ func TestSendKeys(t *testing.T) {
 		"send-keys -X cursor-up":                    "send-keys: not in a mode",
 		"send-keys -X":                              "send-keys: no command given",
 		"send-keys -X -N 0 cursor-up":               "send-keys: repeat count too small",
-		"send-keys -X begin-selection":              "send-keys: unknown copy-mode command: begin-selection",
+		"send-keys -X select-word":                  "send-keys: unknown copy-mode command: select-word",
 		"send -X -N x cursor-up":                    "send-keys: repeat count invalid",
 		"send -X -N -3 cursor-up":                   "send-keys: repeat count too small",
 		"send -X -N 99999999999999999999 cursor-up": "send-keys: repeat count too large",
 		"copy-mode -t 1":                            "can't find pane: 1",
 		"send-keys -t 1 -X cursor-left":             "can't find pane: 1",
 	} {
-		if line == "send-keys -X begin-selection" {
+		if line == "send-keys -X select-word" {
 			if err := run(t, c, "copy-mode"); err != nil {
 				t.Fatal(err)
 			}

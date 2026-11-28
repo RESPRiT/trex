@@ -108,10 +108,12 @@ func newSessionState(session string, view *rex.View) *sessionState {
 	}
 }
 
-// screen is the outer terminal as the loop draws to it.
+// screen is the outer terminal as the loop draws to it. Send writes an
+// out-of-band sequence (render.Renderer.Send), on the loop only.
 type screen interface {
 	Draw(f *render.Frame) error
 	Invalidate()
+	Send(seq []byte) error
 }
 
 // Client is an attached client.

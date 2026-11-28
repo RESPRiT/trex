@@ -229,9 +229,10 @@ func TestStopSignalPromptAndCopyMode(t *testing.T) {
 
 // failScreen is an outer terminal that has gone away: every write fails.
 // beforeFail, if set, runs first in each Draw.
-// err, if set, is what Draw returns instead of EIO.
+// err, if set, is what Draw and Send return instead of EIO.
 type failScreen struct {
 	draws      int
+	sends      int
 	beforeFail func()
 	err        error
 }
@@ -247,6 +248,13 @@ func (s *failScreen) Draw(*render.Frame) error {
 	return syscall.EIO
 }
 func (s *failScreen) Invalidate() {}
+func (s *failScreen) Send([]byte) error {
+	s.sends++
+	if s.err != nil {
+		return s.err
+	}
+	return syscall.EIO
+}
 
 // A SIGHUP when the terminal is gone ends the loop without drawing into
 // it, alone or together with stdin's EOF: one exit, which Attach reports
@@ -557,6 +565,7 @@ type fakeTerm struct {
 	drawHold  chan struct{}
 	leaveHold chan struct{}
 	drawErr   error // what Draw returns
+	sent      [][]byte
 }
 
 func (s *fakeTerm) Enter() error { return nil }
@@ -575,6 +584,11 @@ func (s *fakeTerm) Draw(*render.Frame) error {
 	return s.drawErr
 }
 func (s *fakeTerm) Invalidate() {}
+func (s *fakeTerm) Send(seq []byte) error {
+	s.log.add("send")
+	s.sent = append(s.sent, seq)
+	return nil
+}
 
 // attachEnv runs attach itself, in a synctest bubble, over a fakeRex
 // link, with every seam faked: no terminal, no real signals, no exit.

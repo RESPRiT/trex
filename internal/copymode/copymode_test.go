@@ -187,6 +187,11 @@ func TestEveryCommandChecked(t *testing.T) {
 	for _, tc := range copyCases {
 		inTable[tc.cmd] = true
 	}
+	for _, tc := range selectionCases {
+		for _, c := range tc.cmds {
+			inTable[strings.Fields(c)[len(strings.Fields(c))-1]] = true
+		}
+	}
 	for _, n := range Commands() {
 		if !inTable[n] {
 			t.Errorf("%s isn't in the table", n)
@@ -196,7 +201,7 @@ func TestEveryCommandChecked(t *testing.T) {
 
 func TestDo(t *testing.T) {
 	v := start(textA, 10, 4)
-	if _, err := v.Do("begin-selection", 1); !errors.Is(err, ErrUnknownCommand) {
+	if _, err := v.Do("select-word", 1); !errors.Is(err, ErrUnknownCommand) {
 		t.Errorf("unknown command: %v", err)
 	}
 	// Counts below 1 are 1.
@@ -213,8 +218,8 @@ func TestDo(t *testing.T) {
 	if v.HidePosition {
 		t.Error("toggle-position didn't toggle back")
 	}
-	before := *v
-	if r, err := v.Do("clear-selection", 1); err != nil || r.Exit || *v != before {
+	before := v.state()
+	if r, err := v.Do("clear-selection", 1); err != nil || r.Exit || v.state() != before || v.HasSelection() {
 		t.Errorf("clear-selection: %v %v", r, err)
 	}
 	if oy, hsize := v.Position(); oy != 0 || hsize != 4 || v.Top() != 4 {
@@ -222,16 +227,16 @@ func TestDo(t *testing.T) {
 	}
 	names := Commands()
 	slices.Sort(names)
-	if len(names) != len(commands) || names[0] != "back-to-indentation" {
+	if len(names) != len(commands) || names[0] != "append-selection" {
 		t.Errorf("Commands() = %v", names)
 	}
 }
 
 func TestLineHelpers(t *testing.T) {
 	g := &testGrid{cols: 6, lines: []Line{
-		{Cells: []Cell{{"a", 1}, {" ", 1}, {"", 1}}},
-		{Cells: []Cell{{"漢", 2}, {"", 0}, {"　", 2}, {"", 0}, {"b", 1}}},
-		{Cells: []Cell{{"x", 1}, {"漢", 2}, {"", 0}}},
+		{Cells: []Cell{{Text: "a", Width: 1}, {Text: " ", Width: 1}, {Text: "", Width: 1}}},
+		{Cells: []Cell{{Text: "漢", Width: 2}, {Text: "", Width: 0}, {Text: "　", Width: 2}, {Text: "", Width: 0}, {Text: "b", Width: 1}}},
+		{Cells: []Cell{{Text: "x", Width: 1}, {Text: "漢", Width: 2}, {Text: "", Width: 0}}},
 		{},
 	}}
 	v := New(g, 4, 0, 0)
@@ -323,8 +328,8 @@ func TestRefresh(t *testing.T) {
 func TestAcquireAboveView(t *testing.T) {
 	pad := Cell{Width: 0}
 	for _, lines := range [][]Line{
-		{{Cells: []Cell{{"a", 1}, {"漢", 2}}, Wrapped: true}, {Cells: []Cell{{".", 1}, pad}, Wrapped: true}},
-		{{Cells: []Cell{{"\u3000", 2}, pad}}, {Cells: []Cell{{".", 1}, pad}, Wrapped: true}, {Cells: []Cell{pad}}},
+		{{Cells: []Cell{{Text: "a", Width: 1}, {Text: "漢", Width: 2}}, Wrapped: true}, {Cells: []Cell{{Text: ".", Width: 1}, pad}, Wrapped: true}},
+		{{Cells: []Cell{{Text: "\u3000", Width: 2}, pad}}, {Cells: []Cell{{Text: ".", Width: 1}, pad}, Wrapped: true}, {Cells: []Cell{pad}}},
 	} {
 		g := &testGrid{cols: 2, lines: lines}
 		v := New(g, 1, 0, 0)
@@ -339,7 +344,7 @@ func TestAcquireAboveView(t *testing.T) {
 // randomGrid is a grid of random cells, wide characters, padding (even in
 // odd places) and wrap flags.
 func randomGrid(rng *rand.Rand, cols, rows int) *testGrid {
-	alpha := [][]Cell{{{"a", 1}}, {{"b", 1}}, {{" ", 1}}, {{".", 1}}, {{"漢", 2}, {"", 0}}, {{"\u3000", 2}, {"", 0}}, {{"", 0}}, {{"", 1}}}
+	alpha := [][]Cell{{{Text: "a", Width: 1}}, {{Text: "b", Width: 1}}, {{Text: " ", Width: 1}}, {{Text: ".", Width: 1}}, {{Text: "漢", Width: 2}, {Text: "", Width: 0}}, {{Text: "\u3000", Width: 2}, {Text: "", Width: 0}}, {{Text: "", Width: 0}}, {{Text: "", Width: 1}}}
 	g := &testGrid{cols: cols}
 	for range rows {
 		var l Line
@@ -397,8 +402,9 @@ func TestInvariants(t *testing.T) {
 						if name == "cancel" {
 							continue
 						}
+						pre := fmt.Sprintf("%+v rect %v sel %+v", v.state(), v.rect, v.sel)
 						v.Do(name, n)
-						checkBounds(t, v, fmt.Sprintf("grid %d %dx%d step %d %s -N %d", i, w, h, step, name, n))
+						checkBounds(t, v, fmt.Sprintf("grid %d %dx%d step %d %s -N %d (before %s)", i, w, h, step, name, n, pre))
 					}
 				}
 			}

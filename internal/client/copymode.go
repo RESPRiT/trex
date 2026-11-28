@@ -40,8 +40,8 @@ func init() {
 
 // copyModeViKeys are tmux 3.8's default copy-mode-vi bindings for the
 // commands copy mode has so far, following its key-bindings.c (list-keys
-// -T copy-mode-vi on a server started with -f /dev/null). The notes are
-// trex's: tmux has none for this table.
+// -T copy-mode-vi on a server started with -f /dev/null), and v and y as
+// noted. The notes are trex's: tmux has none for this table.
 var copyModeViKeys = []struct{ key, cmd, note string }{
 	{"h", "cursor-left", "Cursor left"},
 	{"Left", "cursor-left", "Cursor left"},
@@ -90,22 +90,39 @@ var copyModeViKeys = []struct{ key, cmd, note string }{
 	{"r", "refresh-now", "Refresh from the pane"},
 	{"q", "cancel", "Exit copy mode"},
 	{"C-c", "cancel", "Exit copy mode"},
+	{"Space", "begin-selection", "Begin a selection"},
+	{"V", "select-line", "Select the line"},
+	{"C-v", "rectangle-toggle", "Toggle rectangle selection"},
+	{"o", "other-end", "Go to the selection's other end"},
 	{"Escape", "clear-selection", "Clear the selection"},
 	{"C-[", "clear-selection", "Clear the selection"},
-	// tmux binds these to copy-pipe-and-cancel, which with no selection
-	// just exits; #6 (selection and copy) replaces them.
-	{"Enter", "cancel", "Exit copy mode"},
-	{"C-j", "cancel", "Exit copy mode"},
+	{"Enter", "copy-pipe-and-cancel", "Copy the selection and exit"},
+	{"C-j", "copy-pipe-and-cancel", "Copy the selection and exit"},
+	{"A", "append-selection-and-cancel", "Copy the selection and exit"},
+	{"D", "copy-pipe-end-of-line-and-cancel", "Copy to the end of the line and exit"},
+	// Not tmux's defaults (v is rectangle-toggle there, y unbound): the
+	// usual vi-style tmux.conf lines, so v, V and C-v select and y copies.
+	{"v", "begin-selection", "Begin a selection"},
+	{"y", "copy-selection-and-cancel", "Copy the selection and exit"},
 }
 
 var (
-	// stylePosition is tmux's default mode-style, which the position
-	// indicator uses.
+	// stylePosition is tmux 3.8's default mode-style
+	// (bg=themeyellow,fg=themeblack) in its terminal-palette form:
+	// palette 3 and 0, the theme slots' terminal colours. tmux draws a
+	// client's theme colours instead, RGB from its dark-theme-* or
+	// light-theme-* options (184,134,11 on 13,13,13 when dark). The
+	// position indicator uses it.
 	stylePosition = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 0}, Bg: render.Color{Kind: render.ColorPalette, V: 3}}
 	// styleMatch and styleCurrentMatch are tmux's default
-	// copy-mode-match-style and copy-mode-current-match-style.
+	// copy-mode-match-style and copy-mode-current-match-style, in the
+	// same terminal-palette form.
 	styleMatch        = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 0}, Bg: render.Color{Kind: render.ColorPalette, V: 6}}
 	styleCurrentMatch = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 0}, Bg: render.Color{Kind: render.ColorPalette, V: 5}}
+	// styleSelection is tmux's default copy-mode-selection-style,
+	// #{E:mode-style}, so stylePosition. Its noattr replaces a selected
+	// cell's attributes.
+	styleSelection = stylePosition
 )
 
 // cmdCopyMode puts a pane in copy mode, as tmux's copy-mode: -u pages up
@@ -154,6 +171,9 @@ type copyMode struct {
 	grid   *termGrid
 	v      *copymode.View
 	closed bool // after Close, nothing may touch term or rs
+	// refused is the message of the last copy that couldn't be made, so
+	// a copy that then works can take it off the status line.
+	refused string
 	// scratch is the frame a rect smaller than the copy is drawn through.
 	scratch *render.Frame
 
@@ -244,10 +264,13 @@ type viewState struct {
 	cur    copymode.Pos
 	top    int
 	hidden bool
+	sel    copymode.Region
+	hasSel bool
 }
 
 func (m *copyMode) viewState() viewState {
-	return viewState{m.v.Cursor(), m.v.Top(), m.v.HidePosition}
+	r, ok := m.v.Selection()
+	return viewState{m.v.Cursor(), m.v.Top(), m.v.HidePosition, r, ok}
 }
 
 // Command runs a copy-mode command, redrawing if it changed anything.
@@ -259,8 +282,10 @@ func (m *copyMode) Command(x *Ctx, cmd string, args []string, n int) error {
 	}
 	defer m.recompress()
 	// tmux parses a copy-mode command's arguments with getopt, where --
-	// ends the flags; none of these commands has a flag.
-	if len(args) > 0 && args[0] == "--" {
+	// ends the flags. Only the copy commands have flags; copyArgs reads
+	// theirs, and their --.
+	isCopy, pipe := copymode.CopyCommand(cmd)
+	if !isCopy && len(args) > 0 && args[0] == "--" {
 		args = args[1:]
 	}
 	if copymode.IsSearchCommand(cmd) {
@@ -280,13 +305,39 @@ func (m *copyMode) Command(x *Ctx, cmd string, args []string, n int) error {
 		x.c.dirty = true
 		return nil
 	}
+	noClip := false
+	if isCopy {
+		var err error
+		if noClip, err = copyArgs(m.block, cmd, args, pipe); err != nil {
+			return err
+		}
+	}
 	before := m.viewState()
+	saved := m.v.Save()
 	r, err := m.v.Do(cmd, n)
 	if errors.Is(err, copymode.ErrUnknownCommand) {
 		return fmt.Errorf("send-keys: unknown copy-mode command: %s", cmd)
 	}
 	if err != nil {
 		return err
+	}
+	if r.Copied && !noClip {
+		// Before the mode can exit, while the search is still marked. A
+		// copy that couldn't be made changes nothing: the selection, the
+		// view and the mode stay as they were, so nothing is lost.
+		// The command fails, so the rest of a command list doesn't run
+		// as if it had copied; its caller shows the error.
+		if err := m.copy(x.c, r, saved); err != nil {
+			m.v.Restore(saved)
+			m.refused = printable(err.Error())
+			return err
+		}
+		// A refusal still showing is out of date now.
+		if m.refused != "" && x.c.message == m.refused {
+			x.c.message = ""
+			x.c.dirty = true
+		}
+		m.refused = ""
 	}
 	if r.Exit {
 		x.c.exitPaneMode(m.block)
@@ -325,7 +376,7 @@ func (m *copyMode) Draw(d PaneDraw) (render.Cursor, error) {
 		if _, err := d.PD.Draw(d.F, m.rs, r.X, r.Y, r.W, r.H, false); err != nil {
 			return render.Cursor{}, err
 		}
-		m.paintMatches(d.F, r.X, r.Y)
+		m.paint(d.F, r.X, r.Y)
 	} else {
 		// The rect is smaller than the copy (another client has the
 		// size, or a resize hasn't arrived yet): draw the part of the
@@ -369,7 +420,7 @@ func (m *copyMode) drawWindow(d PaneDraw, off int) error {
 	if _, err := d.PD.Draw(tmp, m.rs, 0, 0, tmp.W, tmp.H, false); err != nil {
 		return err
 	}
-	m.paintMatches(tmp, 0, 0)
+	m.paint(tmp, 0, 0)
 	r := d.Rect
 	d.F.Fill(r.X, r.Y, r.W, r.H, render.Cell{Text: " ", Width: 1})
 	for y := 0; y < r.H && y+off < tmp.H; y++ {
@@ -395,27 +446,92 @@ func (m *copyMode) follow(cols, rows int) {
 		return
 	}
 	cur, top := m.v.Cursor(), m.v.Top()
-	curRef := m.track(min(cur.X, m.grid.sx-1), cur.Y)
+	curRef := m.trackPos(cur)
 	topRef := m.track(0, top)
-	defer curRef.Close()
+	defer curRef.close()
 	defer topRef.Close()
+	// The selection's positions go through the reflow as the cursor's
+	// does (tmux clears the selection instead: see
+	// copymode.View.SetSelectionPoints).
+	selPts := m.v.SelectionPoints()
+	selRefs := make([]posRef, len(selPts))
+	for i, p := range selPts {
+		selRefs[i] = m.trackPos(p)
+		defer selRefs[i].close()
+	}
 	if err := m.term.Resize(uint16(cols), uint16(rows), 0, 0); err != nil {
 		log.Printf("copy-mode %s: resize: %v", m.block, err)
 		return
 	}
 	m.grid = newTermGrid(m.term)
 	m.dropText()
-	if p, ok := trackedPoint(curRef); ok {
-		cur = copymode.Pos{Y: int(p.Y), X: int(p.X)}
-	}
+	cur = curRef.pos(cur, m.grid)
 	if p, ok := trackedPoint(topRef); ok {
 		top = int(p.Y)
 	}
 	m.v.Resize(m.grid, m.grid.sy, cur, top)
+	if selPts != nil {
+		for i, ref := range selRefs {
+			selPts[i] = ref.pos(selPts[i], m.grid)
+		}
+		m.v.SetSelectionPoints(selPts)
+	}
 	m.recountLater()
 	m.grid.touched = recompressAfter // a reflow rewrites every page
 	m.recompress()
 }
+
+// posRef is a position carried through a reflow: a tracked character and
+// how far past its first cell the position is. A position past its row's
+// text (the cursor at the end of a line, a selection's end there, one
+// past a full row; see copymode.View.TextEnd) is attached to the last
+// character, so it stays just past the same text rather than landing on
+// a blank that the reflow moves elsewhere or a character it didn't mean.
+// A position on a wide character's right half is attached to the
+// character.
+type posRef struct {
+	ref *libghostty.TrackedGridRef
+	off int
+}
+
+// trackPos tracks p (see posRef).
+func (m *copyMode) trackPos(p copymode.Pos) posRef {
+	x, off := p.X, 0
+	if end := m.v.TextEnd(p.Y); x >= end {
+		x, off = max(end-1, 0), x-max(end-1, 0)
+	}
+	x = min(x, m.grid.sx-1)
+	// Off a wide character's right half, onto the character: each step
+	// goes a column left, so at most sx of them.
+	for cl := m.grid.Line(p.Y).Cells; x > 0 && x < len(cl) && cl[x].Width == 0; x-- {
+		off++
+	}
+	return posRef{ref: m.track(x, p.Y), off: off}
+}
+
+// pos is where the position went in g, no further right than one past
+// the last column, or old if the character wasn't tracked. A character
+// that the reflow moved to the next row (a wide one that no longer fit)
+// can leave the tracked cell on the spacer it left behind: the position
+// is then the next row's first cell, where the character went, so it
+// never rests on a spacer.
+func (r posRef) pos(old copymode.Pos, g *termGrid) copymode.Pos {
+	p, ok := trackedPoint(r.ref)
+	if !ok {
+		return old
+	}
+	y, x := int(p.Y), int(p.X)
+	cl := g.Line(y).Cells
+	if x < len(cl) && cl[x].Spacer && y+1 < g.rows {
+		y, x = y+1, 0
+	}
+	// Off a right half, onto its character (at most sx steps).
+	for cl = g.Line(y).Cells; x > 0 && x < len(cl) && cl[x].Width == 0; x-- {
+	}
+	return copymode.Pos{Y: y, X: min(x+r.off, g.sx)}
+}
+
+func (r posRef) close() { r.ref.Close() }
 
 // track returns a tracked reference to (x, y) of the clone's screen, or
 // nil.
@@ -542,6 +658,19 @@ func (g *termGrid) RowTail(y int) int {
 	return n
 }
 
+// ASCIIRow implements copymode.ASCIIRower from the text pass: the row's
+// text, when it is printable ASCII and the row has no grapheme clusters
+// (whose cells the text can't be trusted for).
+func (g *termGrid) ASCIIRow(y int) ([]byte, bool) {
+	if y < 0 || y >= g.rows {
+		return nil, false
+	}
+	if g.scan(); g.starts == nil || g.graphemes(y) {
+		return nil, false
+	}
+	return g.simpleText(y)
+}
+
 // RowWrapped implements copymode.RowTexter.
 func (g *termGrid) RowWrapped(y int) bool {
 	if y < 0 || y >= g.rows {
@@ -646,7 +775,9 @@ func (g *termGrid) readLine(y int) copymode.Line {
 		g.scan()
 	}
 	if g.starts != nil && !graphemes {
-		if text, ok := g.simpleText(y); ok {
+		// A wrapped row's text doesn't say whether its blank end is a
+		// spacer (Cell.Spacer): its cells do.
+		if text, ok := g.simpleText(y); ok && (!l.Wrapped || len(text) == g.sx) {
 			l.Cells = make([]copymode.Cell, len(text))
 			for i, b := range text {
 				l.Cells[i] = copymode.Cell{Text: asciiCells[b], Width: 1}
@@ -701,6 +832,7 @@ func cellAt(ref *libghostty.GridRef) copymode.Cell {
 	case libghostty.CellWideSpacerTail:
 		return copymode.Cell{Width: 0}
 	case libghostty.CellWideSpacerHead:
+		c.Spacer = true
 		return c
 	}
 	if has, _ := cell.HasText(); !has {
@@ -868,6 +1000,99 @@ func (m *copyMode) searchStatus() string {
 	return ""
 }
 
+// paint restyles the cells drawn for the view, with its top left at (x0,
+// y0) of f: the search matches, then the selection over them, as tmux
+// applies the selection's style last.
+func (m *copyMode) paint(f *render.Frame, x0, y0 int) {
+	m.paintMatches(f, x0, y0)
+	m.paintSelection(f, x0, y0)
+}
+
+// paintSelection restyles the selected cells in view
+// (copy-mode-selection-style). It is geometry only: it reads no rows.
+func (m *copyMode) paintSelection(f *render.Frame, x0, y0 int) {
+	r, ok := m.v.Selection()
+	if !ok {
+		return
+	}
+	for y := min(r.SY, r.EY); y <= max(r.SY, r.EY); y++ {
+		for x := range m.grid.sx {
+			if !r.Contains(x, y) {
+				continue
+			}
+			if fx, fy := x0+x, y0+y; fx >= 0 && fy >= 0 && fx < f.W && fy < f.H {
+				f.Cells[fy*f.W+fx].Style = styleSelection
+			}
+		}
+	}
+}
+
+// highlightText is the text the highlights are made from: the whole
+// copy's, or if there is none (making it ran out of time), just the rows
+// in view, kept while the view stays.
+func (m *copyMode) highlightText() *copymode.Text {
+	if m.text != nil {
+		return m.text
+	}
+	if m.viewText == nil || m.viewTop != m.v.Top() || m.viewGrid != m.grid {
+		m.viewText = copymode.NewText(m.grid, m.v.Top(), m.v.Top()+m.grid.sy)
+		m.viewTop, m.viewGrid = m.v.Top(), m.grid
+	}
+	return m.viewText
+}
+
+// copy sends what a copy command copied to the outer terminal's
+// clipboard: the selection's text or, with no selection, the highlighted
+// search match under the cursor, found in the view before the command
+// (before saved), as tmux finds it before clearing. Nothing to copy sends
+// nothing.
+func (m *copyMode) copy(c *Client, r copymode.Result, before copymode.Saved) error {
+	text := r.Text
+	if r.AtCursor && m.search.Marking {
+		after := m.v.Save()
+		m.v.Restore(before)
+		text = m.search.MatchAtCursor(m.v, m.highlightText())
+		m.v.Restore(after)
+	}
+	return c.setClipboard("", text)
+}
+
+// copyArgs checks a copy command's arguments as tmux's command table
+// does: the flags -C (don't set the clipboard; with no paste buffers,
+// copy nothing) and -P (no paste buffer: there are none), then for
+// copy-pipe a command and a prefix, for the others a prefix. The prefix
+// names paste buffers, which trex doesn't have; the command is ignored
+// and logged: the copy still goes to the clipboard.
+func copyArgs(block, cmd string, args []string, pipe bool) (noClip bool, err error) {
+	for len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' { // at most len(args) times
+		if args[0] == "--" {
+			args = args[1:]
+			break
+		}
+		for _, f := range args[0][1:] {
+			switch f {
+			case 'C':
+				noClip = true
+			case 'P':
+			default:
+				return false, fmt.Errorf("send-keys: %s: unknown flag -%c", cmd, f)
+			}
+		}
+		args = args[1:]
+	}
+	most := 1
+	if pipe {
+		most = 2
+	}
+	if len(args) > most {
+		return false, fmt.Errorf("send-keys: %s: too many arguments", cmd)
+	}
+	if pipe && len(args) > 0 && args[0] != "" {
+		log.Printf("copy-mode %s: %s: ignoring the command %q: trex copies to the clipboard only", block, cmd, args[0])
+	}
+	return noClip, nil
+}
+
 // paintMatches restyles the cells of the matches in view, drawn with the
 // view's top left at (x0, y0) of f: the match under the cursor in
 // copy-mode-current-match-style, the others in copy-mode-match-style.
@@ -875,17 +1100,7 @@ func (m *copyMode) paintMatches(f *render.Frame, x0, y0 int) {
 	if !m.search.Marking {
 		return
 	}
-	t := m.text
-	if t == nil {
-		// No whole text (making it ran out of time): just the rows in
-		// view, kept while the view stays.
-		if m.viewText == nil || m.viewTop != m.v.Top() || m.viewGrid != m.grid {
-			m.viewText = copymode.NewText(m.grid, m.v.Top(), m.v.Top()+m.grid.sy)
-			m.viewTop, m.viewGrid = m.v.Top(), m.grid
-		}
-		t = m.viewText
-	}
-	marks, cur := m.search.Highlights(m.v, t)
+	marks, cur := m.search.Highlights(m.v, m.highlightText())
 	for i, g := range marks {
 		if g == 0 {
 			continue

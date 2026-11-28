@@ -18,18 +18,25 @@
 package copymode
 
 // The commands, transcribed from tmux 3.8's window-copy.c with mode-keys
-// vi and no selection. Comments name the tmux function each follows.
+// vi. Comments name the tmux function each follows. The selection's own
+// commands are in selection.go; here each motion updates the selection
+// where tmux calls window_copy_update_selection.
 
 func (v *View) reader() *reader {
 	return &reader{v: v, cx: v.cx, cy: v.Cursor().Y}
 }
 
 // updateCursor moves the cursor to viewport position (cx, cy), no further
-// right than the line's last character (window_copy_update_cursor).
+// right than the line's last character unless the rectangle flag is on
+// (window_copy_update_cursor).
+//
+// With the flag on, a word motion off the end of a full last row could
+// leave tmux's cursor past the last column; it stops at sx here.
 func (v *View) updateCursor(cx, cy int) {
-	if cy >= 0 && cy < v.sy {
+	if !v.rect && cy >= 0 && cy < v.sy {
 		cx = min(cx, v.lineLimit(v.Top()+cy))
 	}
+	cx = min(cx, v.sx)
 	v.cx, v.cy = cx, cy
 }
 
@@ -52,7 +59,11 @@ func (v *View) pastWanted() (px int, ok bool) {
 // scrollUp moves the view ny rows toward the bottom; the cursor keeps its
 // viewport row (window_copy_scroll_up).
 func (v *View) scrollUp(ny int) {
-	v.oy -= min(ny, v.oy)
+	if ny = min(ny, v.oy); ny <= 0 {
+		return
+	}
+	v.oy -= ny
+	v.updateSelectionView()
 }
 
 // scrollDown moves the view ny rows into the history
@@ -62,41 +73,98 @@ func (v *View) scrollDown(ny int) {
 	if ny > h {
 		return
 	}
-	v.oy += min(ny, h-v.oy)
+	if ny = min(ny, h-v.oy); ny <= 0 {
+		return
+	}
+	v.oy += ny
+	v.updateSelectionView()
 }
 
 // cursorUp is window_copy_cursor_up. With scrollOnly (scroll-up) it
-// scrolls the view, keeping the cursor on its text unless at the edge.
+// scrolls the view, keeping the cursor on its text unless at the edge. In
+// a rectangle selection the column stays as it is; a line selection
+// keeps the cursor at its line's end (or start), changing ends when it
+// crosses the row it began on.
 func (v *View) cursorUp(scrollOnly bool) {
-	v.rememberColumn()
+	norectsel := !v.sel.on || !v.rect
+	oy := v.Cursor().Y
+	if norectsel {
+		v.rememberColumn()
+	}
+	if v.sel.line == lineLeftRight && oy == v.sel.start.Y {
+		v.otherEnd()
+	}
 	if scrollOnly && v.cy < v.sy-1 {
 		v.updateCursor(v.cx, v.cy+1)
 	}
 	if scrollOnly || v.cy == 0 {
-		v.cx = v.lastcx
+		if norectsel {
+			v.cx = v.lastcx
+		}
 		v.scrollDown(1)
 	} else {
-		v.updateCursor(v.lastcx, v.cy-1)
+		cx := v.cx
+		if norectsel {
+			cx = v.lastcx
+		}
+		v.updateCursor(cx, v.cy-1)
+		v.updateSelection(false)
 	}
-	if px, ok := v.pastWanted(); ok {
-		v.updateCursor(px, v.cy)
-	}
+	v.afterVertical(norectsel)
 }
 
 // cursorDown is window_copy_cursor_down.
 func (v *View) cursorDown(scrollOnly bool) {
-	v.rememberColumn()
+	norectsel := !v.sel.on || !v.rect
+	oy := v.Cursor().Y
+	if norectsel {
+		v.rememberColumn()
+	}
+	if v.sel.line == lineRightLeft && oy == v.sel.end.Y {
+		v.otherEnd()
+	}
 	if scrollOnly && v.cy > 0 {
 		v.updateCursor(v.cx, v.cy-1)
 	}
 	if scrollOnly || v.cy == v.sy-1 {
-		v.cx = v.lastcx
+		if norectsel {
+			v.cx = v.lastcx
+		}
+		// At the bottom this moves the cursor without moving the
+		// selection's end, as in tmux (abcdef, x, $ in 10x3: g j v } j).
 		v.scrollUp(1)
 	} else {
-		v.updateCursor(v.lastcx, v.cy+1)
+		cx := v.cx
+		if norectsel {
+			cx = v.lastcx
+		}
+		v.updateCursor(cx, v.cy+1)
+		v.updateSelection(false)
 	}
-	if px, ok := v.pastWanted(); ok {
+	v.afterVertical(norectsel)
+}
+
+// afterVertical ends cursorUp and cursorDown: the cursor goes to the end
+// of a line it is past (or whose end it wants), and a line selection's to
+// its line's end or start.
+func (v *View) afterVertical(norectsel bool) {
+	if norectsel {
+		if px, ok := v.pastWanted(); ok {
+			v.updateCursor(px, v.cy)
+			v.updateSelection(false)
+		}
+	}
+	switch v.sel.line {
+	case lineLeftRight:
+		px := v.lineLength(v.Cursor().Y)
+		if v.rect {
+			px = v.sx
+		}
 		v.updateCursor(px, v.cy)
+		v.updateSelection(false)
+	case lineRightLeft:
+		v.updateCursor(0, v.cy)
+		v.updateSelection(false)
 	}
 }
 
@@ -112,6 +180,7 @@ func (v *View) acquireUp(px, py int) {
 		}
 	}
 	v.updateCursor(px, cy)
+	v.updateSelection(false)
 }
 
 // acquireDown moves the cursor to absolute (px, py), scrolling down first
@@ -130,6 +199,7 @@ func (v *View) acquireDown(px, py int) {
 		v.cursorDown(true)
 	}
 	v.updateCursor(px, min(cy, yy))
+	v.updateSelection(false)
 }
 
 // MoveTo puts the cursor at p, scrolling only if its row is out of view,
@@ -141,6 +211,7 @@ func (v *View) MoveTo(p Pos) {
 // scrollTo puts the cursor at (px, py), scrolling only if py is out of
 // view (window_copy_scroll_to).
 func (v *View) scrollTo(px, py int) {
+	defer v.updateSelection(false)
 	v.cx = px
 	h := v.hsize()
 	if top := v.Top(); py >= top && py < top+v.sy {
@@ -172,9 +243,10 @@ func (v *View) cursorLeft() {
 	v.acquireUp(r.cx, r.cy)
 }
 
+// cursorRight goes on to the last column in a rectangle selection.
 func (v *View) cursorRight() {
 	r := v.reader()
-	r.right(true, false, false)
+	r.right(true, v.sel.on && v.rect, false)
 	v.acquireDown(r.cx, r.cy)
 }
 
@@ -184,11 +256,17 @@ func (v *View) startOfLine() {
 	v.acquireUp(r.cx, r.cy)
 }
 
-// endOfLine goes to the last character of the wrapped line.
+// endOfLine goes to the last character of the wrapped line, or in a
+// rectangle selection to its last column.
 func (v *View) endOfLine() {
 	r := v.reader()
-	r.endOfLine(true, false)
-	v.acquireDown(v.lineLimit(r.cy), r.cy)
+	rectSel := v.sel.on && v.rect
+	r.endOfLine(true, rectSel)
+	px := r.cx
+	if !rectSel {
+		px = v.cursorLimit(r.cy, false)
+	}
+	v.acquireDown(px, r.cy)
 }
 
 // backToIndentation follows tmux, except that a first non-blank on a
@@ -228,13 +306,28 @@ func (v *View) previousWord(seps string) {
 }
 
 func (v *View) historyTop() {
+	if v.sel.line == lineLeftRight && v.Cursor().Y == v.sel.start.Y {
+		v.otherEnd()
+	}
 	v.cx, v.cy, v.oy = 0, 0, v.hsize()
+	v.updateSelection(false)
 }
 
 func (v *View) historyBottom() {
+	if v.sel.line == lineRightLeft && v.Cursor().Y == v.sel.end.Y {
+		v.otherEnd()
+	}
 	v.cy = v.sy - 1
 	v.cx = v.lineLimit(v.hsize() + v.cy)
 	v.oy = 0
+	v.updateSelection(false)
+}
+
+// toLine is window_copy_cmd_top_line and its kin: column 0 of viewport
+// row cy.
+func (v *View) toLine(cy int) {
+	v.cx, v.cy = 0, cy
+	v.updateSelection(false)
 }
 
 // pageStep is how far a page or half page moves.
@@ -260,13 +353,14 @@ func (v *View) pageUp(half bool) {
 	} else {
 		v.oy += n
 	}
-	if _, ok := v.pastWanted(); ok {
+	if _, ok := v.pastWanted(); ok && (!v.sel.on || !v.rect) {
 		v.endOfLine()
 	}
+	v.updateSelection(false)
 }
 
 // pageDown is window_copy_pagedown1. It reports whether the view is at
-// the bottom.
+// the bottom with no selection: only then may it end the mode.
 func (v *View) pageDown(half bool) bool {
 	v.rememberColumn()
 	v.cx = v.lastcx
@@ -277,10 +371,14 @@ func (v *View) pageDown(half bool) bool {
 	} else {
 		v.oy -= n
 	}
-	if _, ok := v.pastWanted(); ok {
+	if _, ok := v.pastWanted(); ok && (!v.sel.on || !v.rect) {
 		v.endOfLine()
 	}
-	return v.oy == 0
+	if v.oy == 0 && !v.sel.on {
+		return true
+	}
+	v.updateSelection(false)
+	return false
 }
 
 // pageDown makes page-down and its kin: they end the mode on reaching the
@@ -291,8 +389,22 @@ func pageDown(half, cancel bool) command {
 	}
 }
 
+// freeze is what scroll-up and scroll-down do first with a selection
+// (window_copy_cmd_scroll_up): the selection stops following the cursor,
+// and they then scroll the view only. tmux doesn't freeze it during a
+// mouse drag (mouse_drag_flag): mouse support will need that.
+func (v *View) freeze() {
+	v.sel.drag = dragNone
+	v.sel.line = lineNone
+}
+
 func (v *View) cmdScrollUp(n int) bool {
 	if v.oy == v.hsize() {
+		return false
+	}
+	if v.sel.on {
+		v.freeze()
+		v.scrollDown(n)
 		return false
 	}
 	return v.steps(n, func() bool { v.cursorUp(true); return false })
@@ -300,13 +412,23 @@ func (v *View) cmdScrollUp(n int) bool {
 
 func (v *View) cmdScrollDown(n int) bool {
 	if v.oy == 0 {
-		return v.ExitAtBottom
+		return v.ExitAtBottom && !v.sel.on
+	}
+	if v.sel.on {
+		v.freeze()
+		v.scrollUp(n)
+		return false
 	}
 	v.steps(n, func() bool { v.cursorDown(true); return false })
-	return v.ExitAtBottom && v.oy == 0
+	return v.ExitAtBottom && v.oy == 0 && !v.sel.on
 }
 
 func (v *View) cmdScrollDownAndCancel(n int) bool {
+	if v.sel.on {
+		v.freeze()
+		v.scrollUp(n)
+		return false
+	}
 	v.steps(n, func() bool { v.cursorDown(true); return false })
 	return v.oy == 0
 }
@@ -323,6 +445,7 @@ func (v *View) scrollMiddle() {
 		v.scrollDown(-d)
 		v.cy -= d
 	}
+	v.updateSelectionView()
 }
 
 func (v *View) previousParagraph() {

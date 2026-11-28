@@ -2,8 +2,11 @@ package render
 
 import (
 	"bytes"
+	"encoding/base64"
+	"errors"
 	"io"
 	"strconv"
+	"strings"
 )
 
 // Renderer draws frames to the outer terminal.
@@ -43,6 +46,42 @@ func (r *Renderer) Leave() error {
 
 // Invalidate forces the next Draw to repaint every cell.
 func (r *Renderer) Invalidate() { r.prev = nil }
+
+// Send writes seq, an out-of-band control sequence such as OSC 52 (see
+// OSC52), a title or a bell, to the outer terminal now. It is the one way
+// to write anything but frames. Call it only on the goroutine that calls
+// Draw: then it always falls between two frames, never inside a frame's
+// synchronized output. It changes none of the state the Renderer tracks
+// (the previous frame, the cursor, the style), so seq must not move the
+// cursor or change the style.
+func (r *Renderer) Send(seq []byte) error {
+	_, err := r.out.Write(seq)
+	return err
+}
+
+// ErrBadSelection is OSC52's error for a selection parameter other than
+// characters from cpqs01234567.
+var ErrBadSelection = errors.New("OSC 52 selection must be characters from cpqs01234567")
+
+// OSC52 returns the sequence that sets the outer terminal's selection sel
+// to data, as tmux's Ms capability writes it: ESC ] 52 ; sel ; data in
+// base64 BEL. tmux sends sel "", which terminals take as their default
+// (the clipboard, or xterm's configured selection); "c" names the
+// clipboard. sel may hold only characters from cpqs01234567, as xterm
+// defines them, so it can't put other bytes in the sequence.
+func OSC52(sel string, data []byte) ([]byte, error) {
+	for _, c := range []byte(sel) {
+		if !strings.ContainsRune("cpqs01234567", rune(c)) {
+			return nil, ErrBadSelection
+		}
+	}
+	b := make([]byte, 0, len("\x1b]52;;\a")+len(sel)+base64.StdEncoding.EncodedLen(len(data)))
+	b = append(b, "\x1b]52;"...)
+	b = append(b, sel...)
+	b = append(b, ';')
+	b = base64.StdEncoding.AppendEncode(b, data)
+	return append(b, '\a'), nil
+}
 
 // Draw writes the differences between f and the previous frame.
 func (r *Renderer) Draw(f *Frame) error {

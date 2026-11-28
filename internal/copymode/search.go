@@ -2,8 +2,9 @@
 // window_copy_search, window_copy_search_jump, window_copy_search_lr,
 // window_copy_search_rl and their regex forms, window_copy_last_regex,
 // window_copy_search_back_overlap, window_copy_search_marks and its
-// helpers, window_copy_move_left and window_copy_move_right), whose
-// copyright and permission notice follow.
+// helpers, window_copy_move_left and window_copy_move_right, and
+// window_copy_match_at_cursor), whose copyright and permission notice
+// follow.
 //
 // Copyright (c) 2007 Nicholas Marriott <nicholas.marriott@gmail.com>
 //
@@ -487,6 +488,12 @@ func (s *Search) Clear() { s.Marking = false }
 var clears = map[string]bool{
 	"back-to-indentation": true, "cancel": true, "clear-selection": true, "scroll-middle": true,
 	"page-down-and-cancel": true, "halfpage-down-and-cancel": true, "scroll-down-and-cancel": true,
+	"begin-selection": true, "select-line": true, "rectangle-on": true, "rectangle-off": true, "rectangle-toggle": true,
+	"copy-selection": true, "copy-selection-and-cancel": true, "copy-pipe": true, "copy-pipe-and-cancel": true,
+	"append-selection": true, "append-selection-and-cancel": true,
+	"copy-line": true, "copy-line-and-cancel": true, "copy-pipe-line": true, "copy-pipe-line-and-cancel": true,
+	"copy-end-of-line": true, "copy-end-of-line-and-cancel": true,
+	"copy-pipe-end-of-line": true, "copy-pipe-end-of-line-and-cancel": true,
 }
 
 // ClearsSearch reports whether running cmd clears the highlights.
@@ -798,6 +805,51 @@ func (s *Search) Highlights(v *View, t *Text) (paint []uint8, cur [2]int) {
 		end++
 	}
 	return paint, [2]int{start, end}
+}
+
+// MatchAtCursor is the text of the highlighted match under the cursor, or
+// just left of it, or nil (window_copy_match_at_cursor): what a copy
+// copies when there is no selection. t need only hold the rows in view.
+func (s *Search) MatchAtCursor(v *View, t *Text) []byte {
+	if !s.Marking || s.shown == nil {
+		return nil
+	}
+	marks := s.marks(v, t, s.shown)
+	at, ok := v.markAt(min(v.cx, v.sx-1), v.Cursor().Y)
+	if !ok || at >= len(marks) {
+		return nil
+	}
+	if v.cx >= v.sx {
+		// One past a full row is the position after its last cell
+		// (tmux reads the next row's first cell there).
+		if marks[at] == 0 {
+			return nil
+		}
+	} else if marks[at] == 0 {
+		// Allow one position after the match.
+		if at == 0 || marks[at-1] == 0 {
+			return nil
+		}
+		at--
+	}
+	m, start, end := marks[at], at, at
+	for start > 0 && marks[start-1] == m {
+		start--
+	}
+	for end < len(marks)-1 && marks[end+1] == m {
+		end++
+	}
+	var buf []byte
+	for i := start; i <= end; i++ {
+		switch c := v.cell(i%v.sx, v.Top()+i/v.sx); {
+		case isPadding(c):
+		case c.Text == "":
+			buf = append(buf, ' ')
+		default:
+			buf = append(buf, c.Text...)
+		}
+	}
+	return buf
 }
 
 // byteOf is where the cell at (x, y) starts in t; x may be sx, the end of

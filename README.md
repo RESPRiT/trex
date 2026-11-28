@@ -46,8 +46,44 @@ history with tmux's default `copy-mode-vi` keys: `h` `j` `k` `l` and the
 arrows, `w` `b` `e` (and `W` `B` `E`), `0` `^` `$`, `H` `M` `L`, `g` `G`,
 `ctrl+u` `ctrl+d`, `ctrl+f` `ctrl+b` (`ctrl+b` is the prefix unless you
 change it), `PgUp` `PgDn`, `ctrl+y` `ctrl+e` (or `K` `J`), `z`, `{` `}`, `P`
-to hide the position, `r` to refresh from the pane, and `q` (or `Enter`) to
-leave. Copy mode has vi keys only.
+to hide the position, `r` to refresh from the pane, and `q` to leave. Copy
+mode has vi keys only.
+
+To copy, start a selection with `v` (or `Space`), `V` for whole lines, and
+`ctrl+v` to switch between a rectangle and a normal selection; `o` jumps to
+its other end and `Escape` clears it. `y` (or `Enter`, `ctrl+j`, `A`) copies
+it to your terminal's clipboard and leaves copy mode; `D` copies from the
+cursor to the end of the line and leaves too. With no selection, `Enter` and
+`y` copy the highlighted search match under the cursor, if there is one. `v`
+and `y` are the usual vi-style `tmux.conf` lines rather than tmux's defaults
+(`v` toggles the rectangle there, and `y` is unbound). As in tmux, the
+rectangle setting sticks: after `ctrl+v`, `v` starts rectangles until
+`ctrl+v` again, `V`, or copy mode is left. The copied text is what tmux
+copies: a line that wraps is joined, trailing blanks are dropped, and the
+last newline is kept only when the selection ends past the end of its line
+(`V` always does; so does a selection ending on the last character of a
+wrapped row whose last cell is blank, as in tmux). There are two exceptions:
+a tab copies as spaces, and where a wide character didn't fit at the end of
+a row, the blank it left isn't copied (tmux copies it as a space, and a
+newline when the selection ends just before it). The highlight shows exactly
+what will be copied, which differs from tmux's in three cases: a rectangle
+whose sides aren't its ends (`V` then `ctrl+v` and `h`, or one frozen by
+`ctrl+y` and then moved), an upward selection from the first column, and a
+selection ending below the view while the other end is past the last column.
+
+The keys look like vim's but work as tmux's do: `v` a second time starts
+the selection again at the cursor rather than ending it; `V` then `v` (or
+`v` then `V`) starts a new selection rather than changing the old one;
+`ctrl+v` with no selection only sets the rectangle setting; and `y` and
+`Enter` leave copy mode even with nothing to copy, so in `yy` or `yw` the
+second key goes to the program.
+
+Copying uses OSC 52, so it works over ssh, but your terminal must allow it:
+some terminals need OSC 52 clipboard access turned on in their settings.
+Inside tmux, the outer tmux needs `set -s set-clipboard on`. A copy larger
+than 768 KiB of text (1 MiB once encoded, the most an outer tmux takes) is
+refused with a message saying how large it was, rather than cut short, and
+the selection stays, as does copy mode.
 
 `/` and `?` search down and up, prompting on the pane's last row; `n` and
 `N` repeat the search the same way or the other way, wrapping around. As
@@ -77,16 +113,21 @@ cancelled when the pane is no longer shown.
 
 Not there yet, and silently ignored when pressed: counts (`5k`), `f` `F` `t`
 `T` `;` `,`, `:` (goto line), marks, `%`, `*` and `#`, incremental search,
-and selection (nor is `send-keys -F`). Known differences from tmux: inside a
-full-screen program (the alternate screen) there is no shell history to
-scroll into; tabs are stored as spaces, so column positions and paragraph
-motion on tab-indented lines can differ, and a search sees a tab as
-spaces; searches are Go regular expressions rather than POSIX ones, so
+paste buffers (`prefix ]`), and the mouse (nor is `send-keys -F`, nor are
+the `select-word` and `stop-selection` commands). Known differences from
+tmux: inside a full-screen program (the alternate screen) there is no shell
+history to scroll into; tabs are stored as spaces, so column positions and
+paragraph motion on tab-indented lines can differ, a search sees a tab as
+spaces, and a copy has spaces where tmux copies a tab; `copy-pipe` and its
+kin copy to the clipboard but don't run their command (it is logged and
+ignored); a resize keeps the selection, where tmux clears it, except a
+rectangle when the width changes (its columns would no longer mean what you
+picked); searches are Go regular expressions rather than POSIX ones, so
 there are no backreferences, `\<` and `\>` match a literal `<` and `>`, and
-Perl classes such as `\d`, `\w` and `\s` work; an invalid one says
-`invalid regex` where tmux says nothing; a search taking more than a
-second stops with `search timed out`; and the last search isn't kept when
-copy mode is left and entered again.
+Perl classes such as `\d`, `\w` and `\s` work; an invalid one says `invalid
+regex` where tmux says nothing; a search taking more than a second stops
+with `search timed out`; and the last search isn't kept when copy mode is
+left and entered again.
 
 While attached, trex owns the panes it shows, so they take its size. When
 another client (such as Rex.app) takes them back, typing in trex reclaims
@@ -104,7 +145,7 @@ them, like tmux's `window-size latest`.
 | `internal/command` | `cmd-parse.y`, `arguments.c`, `cmd.c`, `key-bindings.c` | Parses tmux command syntax and flags, looks up commands by name, alias, or prefix, fills in command-prompt templates, and holds the key tables |
 | `internal/lineedit` | `prompt.c`, `prompt-history.c` | The prompt's line editor (tmux's emacs keys) and its history |
 | `internal/status` | `status.c` | Draws the status line from a model of the session and its windows |
-| `internal/copymode` | `window-copy.c`, `grid-reader.c` | Copy mode's cursor motion, scrolling, and search over a frozen grid, run by tmux's copy-mode command names |
+| `internal/copymode` | `window-copy.c`, `grid-reader.c` | Copy mode's cursor motion, scrolling, search, selection, and the text a copy copies, over a frozen grid, run by tmux's copy-mode command names |
 | `internal/client` | `server-client.c`, `cmd-queue.c`, `cmd-find.c`, `cmd-*.c`, `status.c` | The single-owner event loop, with posted callbacks, timers, and requests; trex's commands (`commands_*.go`), their targets, and default bindings; the client overlay and per-pane modes; the prompt and `command-prompt`; copy mode over a clone of the pane's terminal |
 
 The protocol is documented by the server itself: fetch
@@ -128,6 +169,6 @@ make linux-amd64   # dist/trex-linux-amd64, cross-compiled with zig cc
 
 ## Not yet
 
-Floating layers, mouse, selection in copy mode, connecting to a
+Floating layers, mouse, connecting to a
 remote server directly (over Tailscale), images, Lua prompts
 (`rex.ui.pick`), and a session picker.

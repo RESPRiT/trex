@@ -54,9 +54,14 @@ import (
 
 // Cell is one cell of a grid row. A wide character's cell has Width 2 and
 // is followed by a padding cell with Width 0. Text "" is a blank cell.
+// Spacer marks the blank cell that ends a wrapped row when a wide
+// character didn't fit there (libghostty's spacer head): it isn't text,
+// so a copy leaves it out, and the line goes on into the next row without
+// a newline, where tmux copies a space and a newline (see copyLine).
 type Cell struct {
-	Text  string
-	Width uint8
+	Text   string
+	Width  uint8
+	Spacer bool
 }
 
 // Line is one grid row. Cells may be fewer than the grid's columns; the
@@ -85,6 +90,14 @@ type RowTexter interface {
 	RowTail(y int) int
 }
 
+// ASCIIRower is an optional Grid capability for copying many rows: row
+// y's cells as bytes when each is one printable ASCII character or blank,
+// trailing blanks trimmed. ok false means the caller reads Line(y). A Grid
+// over a large history should have it.
+type ASCIIRower interface {
+	ASCIIRow(y int) (text []byte, ok bool)
+}
+
 // Grid is the text copy mode moves over. Lines must not change while a
 // View uses them; after a change (a resize), call View.Resize.
 type Grid interface {
@@ -95,9 +108,35 @@ type Grid interface {
 // Pos is an absolute grid position.
 type Pos struct{ Y, X int }
 
+// Saved is a View's state, for Restore.
+type Saved struct{ v View }
+
+// Save returns the view's state: the cursor, the scroll position, the
+// selection, and the rest a command can change.
+func (v *View) Save() Saved {
+	s := Saved{*v}
+	s.v.copied = copyResult{}
+	return s
+}
+
+// Restore puts back a state Save returned, on the same grid: as before a
+// copy command whose copy then couldn't be made. It is valid only if
+// there has been no Resize or Refresh since the Save.
+func (v *View) Restore(s Saved) {
+	g := v.g
+	*v = s.v
+	v.g = g
+}
+
 // Result is what a command did beyond moving.
 type Result struct {
 	Exit bool // the mode should end
+	// Copied means a copy command ran. Text is what it copied, nil for
+	// nothing. AtCursor means there was no selection: tmux then copies
+	// the search match under the cursor (Search.MatchAtCursor).
+	Copied   bool
+	Text     []byte
+	AtCursor bool
 }
 
 // ErrUnknownCommand is returned by Do for a name it doesn't implement.
@@ -133,6 +172,13 @@ type View struct {
 	HidePosition bool
 	// Separators are the word separators for the word motions.
 	Separators string
+
+	// sel is the selection, and rect tmux's rectflag, which outlasts a
+	// selection until the mode ends.
+	sel  selection
+	rect bool
+	// copied is what the running command copied, for Do.
+	copied copyResult
 }
 
 // New returns a view of g, sy rows high, scrolled to the bottom with the
@@ -151,6 +197,10 @@ func (v *View) setGrid(g Grid, sy int) {
 	v.sy = max(1, sy)
 	v.rows = max(v.rows, v.sy)
 	v.sx = max(1, v.sx)
+	// A wanted column past a narrower grid would put the cursor off it
+	// where nothing moves it back (a rectangle selection keeps its
+	// column through page motions).
+	v.lastcx = min(v.lastcx, v.sx)
 }
 
 func (v *View) hsize() int { return v.rows - v.sy }
@@ -170,11 +220,21 @@ func (v *View) Position() (oy, hsize int) { return v.oy, v.hsize() }
 // the caller tracks them through the reflow. Both are kept, clamped to the
 // grid, with the top moved as little as needed to keep the cursor in view.
 //
-// tmux (window_copy_resize) instead jumps the view to the cursor. In trex
-// a resize usually comes from another client, at any moment, not from the
-// user, so the view stays where it was. A selection will need the same.
+// tmux (window_copy_resize) instead jumps the view to the cursor, and
+// clears the selection. In trex a resize usually comes from another
+// client, at any moment, not from the user, so the view stays where it
+// was, and so does the selection: its positions are clamped to the grid
+// here, and a caller that tracks them through the reflow puts them back
+// with SetSelectionPoints. A rectangle selection is the exception: when
+// the width changes, the reflow moves its rows, so its columns no longer
+// say what was picked, and it is cleared, as tmux clears every
+// selection. A change of height alone keeps it.
 func (v *View) Resize(g Grid, sy int, cur Pos, top int) {
+	oldSx := v.sx
 	v.setGrid(g, sy)
+	if v.rect && v.sx != oldSx {
+		v.sel = selection{}
+	}
 	h := v.hsize()
 	cur.Y = clamp(cur.Y, 0, v.rows-1)
 	top = clamp(top, 0, h)
@@ -186,11 +246,13 @@ func (v *View) Resize(g Grid, sy int, cur Pos, top int) {
 	v.oy = h - top
 	v.cy = cur.Y - top
 	v.cx = clamp(cur.X, 0, v.sx)
+	v.clampSelection()
 }
 
 // Refresh moves the view onto a fresh copy of the pane (tmux's
 // refresh-now). At the bottom row of an unscrolled view it follows the
-// new bottom; otherwise it keeps the same row at the top of the view.
+// new bottom; otherwise it keeps the same row at the top of the view. As
+// in tmux (window_copy_size_changed), the selection is cleared.
 func (v *View) Refresh(g Grid, sy int) {
 	follow := v.oy == 0 && v.cy == v.sy-1
 	top := v.Top()
@@ -208,6 +270,7 @@ func (v *View) Refresh(g Grid, sy int) {
 	}
 	v.cy = clamp(v.cy, 0, v.sy-1)
 	v.cx = clamp(v.cx, 0, v.sx)
+	v.clearSelection()
 }
 
 // A command runs with tmux's repeat count (wme->prefix, at least 1) and
@@ -229,9 +292,9 @@ var commands = map[string]command{
 	"next-space":               repeat(func(v *View) { v.nextWord("") }),
 	"previous-space":           repeat(func(v *View) { v.previousWord("") }),
 	"next-space-end":           repeat(func(v *View) { v.nextWordEnd("") }),
-	"top-line":                 once(func(v *View) { v.cx, v.cy = 0, 0 }),
-	"middle-line":              once(func(v *View) { v.cx, v.cy = 0, (v.sy-1)/2 }),
-	"bottom-line":              once(func(v *View) { v.cx, v.cy = 0, v.sy-1 }),
+	"top-line":                 once(func(v *View) { v.toLine(0) }),
+	"middle-line":              once(func(v *View) { v.toLine((v.sy - 1) / 2) }),
+	"bottom-line":              once(func(v *View) { v.toLine(v.sy - 1) }),
 	"history-top":              once((*View).historyTop),
 	"history-bottom":           once((*View).historyBottom),
 	"page-up":                  repeat(func(v *View) { v.pageUp(false) }),
@@ -248,8 +311,58 @@ var commands = map[string]command{
 	"next-paragraph":           repeat((*View).nextParagraph),
 	"toggle-position":          once(func(v *View) { v.HidePosition = !v.HidePosition }),
 	"cancel":                   func(*View, int) bool { return true },
-	// No selection exists until #6, so there is nothing to clear.
-	"clear-selection": once(func(*View) {}),
+
+	// The selection (selection.go).
+	"begin-selection":  once((*View).beginSelection),
+	"select-line":      (*View).selectLine,
+	"clear-selection":  once((*View).clearSelection),
+	"other-end":        (*View).otherEndCommand,
+	"rectangle-on":     once(func(v *View) { v.setRectangle(true) }),
+	"rectangle-off":    once(func(v *View) { v.setRectangle(false) }),
+	"rectangle-toggle": once(func(v *View) { v.setRectangle(!v.rect) }),
+
+	// The copies. Without a command to pipe to (the caller drops it),
+	// the copy-pipe forms are the copy-selection ones, as in tmux; and
+	// with no paste buffers to append to, so are append-selection's.
+	"copy-selection-no-clear":          copyCommand(true, false),
+	"copy-selection":                   copyCommand(false, false),
+	"copy-selection-and-cancel":        copyCommand(false, true),
+	"copy-pipe-no-clear":               copyCommand(true, false),
+	"copy-pipe":                        copyCommand(false, false),
+	"copy-pipe-and-cancel":             copyCommand(false, true),
+	"append-selection":                 copyCommand(false, false),
+	"append-selection-and-cancel":      copyCommand(false, true),
+	"copy-line":                        copyLineCommand(true, false),
+	"copy-line-and-cancel":             copyLineCommand(true, true),
+	"copy-pipe-line":                   copyLineCommand(true, false),
+	"copy-pipe-line-and-cancel":        copyLineCommand(true, true),
+	"copy-end-of-line":                 copyLineCommand(false, false),
+	"copy-end-of-line-and-cancel":      copyLineCommand(false, true),
+	"copy-pipe-end-of-line":            copyLineCommand(false, false),
+	"copy-pipe-end-of-line-and-cancel": copyLineCommand(false, true),
+}
+
+// CopyCommand reports whether cmd is one of the copy commands, which take
+// tmux's -C and -P flags and a buffer name prefix, and whether it is a
+// copy-pipe one, whose first argument is a command to pipe to.
+func CopyCommand(cmd string) (isCopy, pipe bool) {
+	pipe, isCopy = copyCommands[cmd]
+	return isCopy, pipe
+}
+
+// copyCommands are the copy commands; true for those that take a command
+// to pipe to as their first argument.
+var copyCommands = map[string]bool{}
+
+func init() {
+	for name := range commands {
+		switch {
+		case strings.HasPrefix(name, "copy-pipe"):
+			copyCommands[name] = true
+		case strings.HasPrefix(name, "copy-"), strings.HasPrefix(name, "append-"):
+			copyCommands[name] = false
+		}
+	}
 }
 
 // repeat makes a command that runs fn n times, or until it stops moving.
@@ -305,7 +418,11 @@ func (v *View) Do(name string, n int) (Result, error) {
 	if !ok {
 		return Result{}, ErrUnknownCommand
 	}
-	return Result{Exit: c(v, max(n, 1))}, nil
+	v.copied = copyResult{}
+	exit := c(v, max(n, 1))
+	r := Result{Exit: exit, Copied: v.copied.done, Text: v.copied.text, AtCursor: v.copied.atCursor}
+	v.copied = copyResult{}
+	return r, nil
 }
 
 // Grid access, as tmux's grid_get_cell and grid_line_length see it.

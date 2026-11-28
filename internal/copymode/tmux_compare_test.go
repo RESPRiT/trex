@@ -267,3 +267,129 @@ func TestTmuxCompareSearchRandom(t *testing.T) {
 		}
 	}
 }
+
+// tmuxSel prints text into a w×h pane, enters copy mode, runs cmds (each
+// a name or "-N n name") and returns the selection state tmux reports:
+// its formats, then what copy-selection-no-clear puts in a buffer.
+func tmuxSel(t *testing.T, text string, w, h int, cmds []string) (selState, error) {
+	t.Helper()
+	sock := fmt.Sprintf("trex-compare-sel-%d", os.Getpid())
+	f, err := os.CreateTemp("", "trex-compare")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(f.Name())
+	f.WriteString(text)
+	f.Close()
+	tmux := func(args ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "tmux", append([]string{"-L", sock, "-f", "/dev/null"}, args...)...)
+		cmd.Env = append(os.Environ(), "LANG=en_US.UTF-8", "LC_ALL=en_US.UTF-8")
+		cmd.WaitDelay = time.Second
+		out, err := cmd.Output()
+		return string(out), err
+	}
+	defer func() {
+		if _, err := tmux("kill-server"); err != nil {
+			exec.Command("pkill", "-9", "-f", "^tmux -L "+sock+" ").Run()
+		}
+		os.Remove(socketPath(sock))
+	}()
+	if _, err := tmux("new-session", "-d", "-x", fmt.Sprint(w), "-y", fmt.Sprint(h), "cat "+f.Name()+"; exec sleep 1000",
+		";", "set", "-g", "status", "off", ";", "set", "-g", "history-limit", "100000", ";", "set", "-g", "mode-keys", "vi"); err != nil {
+		return selState{}, fmt.Errorf("new-session: %w", err)
+	}
+	time.Sleep(300 * time.Millisecond) // for cat
+	if _, err := tmux("copy-mode"); err != nil {
+		return selState{}, err
+	}
+	for _, c := range cmds {
+		if _, err := tmux(append([]string{"send-keys", "-X"}, strings.Fields(c)...)...); err != nil {
+			return selState{}, fmt.Errorf("%s: %w", c, err)
+		}
+	}
+	out, err := tmux("display", "-p", "#{pane_in_mode} #{copy_cursor_x} #{copy_cursor_y} #{scroll_position} #{rectangle_toggle} #{selection_active} #{selection_mode} [#{selection_start_x}] #{selection_start_x} #{selection_start_y} #{selection_end_x} #{selection_end_y}")
+	if err != nil {
+		return selState{}, err
+	}
+	var s selState
+	var in, rect, active int
+	var mode, has string
+	fmt.Sscan(out, &in, &s.X, &s.Y, &s.OY, &rect, &active, &mode, &has, &s.SX, &s.SY, &s.EX, &s.EY)
+	if in == 0 {
+		return selState{Exit: true}, nil
+	}
+	s.Rect, s.Sel = rect == 1, has != "[]"
+	if s.Sel {
+		s.Active, s.Line = active == 1, mode == "line"
+	} else {
+		s.SX, s.SY, s.EX, s.EY = 0, 0, 0, 0
+	}
+	// Only what this copy copies: drop the buffers earlier copies made.
+	for range 100 {
+		if _, err := tmux("delete-buffer"); err != nil {
+			break
+		}
+	}
+	if _, err := tmux("send-keys", "-X", "copy-selection-no-clear"); err != nil {
+		return selState{}, err
+	}
+	if buf, err := tmux("show-buffer"); err == nil {
+		s.Copied, s.Text = true, buf
+	}
+	return s, nil
+}
+
+// TestTmuxCompareSelection checks selectionCases against tmux and prints
+// each case's state, so the table can be regenerated.
+func TestTmuxCompareSelection(t *testing.T) {
+	for _, tc := range selectionCases {
+		got, err := tmuxSel(t, tc.text, tc.w, tc.h, tc.cmds)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		fmt.Printf("%q: %v,\n", tc.name, got)
+		if got != tc.want {
+			t.Errorf("%s:\ntmux  %v\ntable %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestTmuxCompareSelectionRandom runs random sequences of motions and
+// selection commands through tmux and this package and compares the
+// selection and the text copied.
+func TestTmuxCompareSelectionRandom(t *testing.T) {
+	texts := []struct {
+		s    string
+		w, h int
+	}{{textD, 20, 8}, {textA, 10, 4}, {textB, 10, 6}, {textC, 12, 4}, {textD, 13, 5}}
+	motions := []string{"cursor-left", "cursor-right", "cursor-up", "cursor-down", "start-of-line", "end-of-line",
+		"next-word", "previous-word", "next-word-end", "top-line", "bottom-line", "history-top", "history-bottom",
+		"page-up", "page-down", "halfpage-up", "halfpage-down", "scroll-up", "scroll-down", "scroll-middle",
+		"previous-paragraph", "next-paragraph", "back-to-indentation"}
+	sel := []string{"begin-selection", "select-line", "rectangle-toggle", "rectangle-on", "rectangle-off",
+		"other-end", "clear-selection", "copy-selection", "copy-line", "copy-end-of-line", "-N 2 select-line", "-N 3 other-end"}
+	rng := rand.New(rand.NewPCG(6, 6))
+	for ti, tx := range texts {
+		for trial := range 8 {
+			var cmds []string
+			for range 1 + rng.IntN(25) {
+				if rng.IntN(3) == 0 {
+					cmds = append(cmds, sel[rng.IntN(len(sel))])
+				} else {
+					cmds = append(cmds, motions[rng.IntN(len(motions))])
+				}
+			}
+			want, err := tmuxSel(t, tx.s, tx.w, tx.h, cmds)
+			if err != nil {
+				t.Errorf("text %d trial %d: %v", ti, trial, err)
+				continue
+			}
+			if got := runSel(t, tx.s, tx.w, tx.h, cmds); got != want {
+				t.Errorf("text %d trial %d (%dx%d) %q:\ntmux %v\nhere %v", ti, trial, tx.w, tx.h, cmds, want, got)
+			}
+		}
+	}
+}
