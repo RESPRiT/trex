@@ -45,6 +45,7 @@ func TestCopyModeCopyKeys(t *testing.T) {
 		{[]string{"k", "0", "v", "l", "A"}, []string{osc52("li")}, true},
 		{[]string{"k", "0", "l", "D"}, []string{osc52("ine 029")}, true},
 		{[]string{"k", "0", "v", "l", "Escape"}, nil, false},
+		{[]string{"k", "0", "v", "l", "M-Escape"}, nil, false}, // two quick Escapes, legacy terminal
 		// A rectangle ending past its last row's end keeps the newline.
 		{[]string{"k", "0", "v", "C-v", "j", "l", "y"}, []string{osc52("li\n$\n")}, true},
 		{[]string{"k", "Enter"}, nil, true}, // no selection, no search: just leaves
@@ -59,7 +60,7 @@ func TestCopyModeCopyKeys(t *testing.T) {
 		if exited := c.paneModes["b0"] == nil; exited != tc.exit {
 			t.Errorf("%v: exited %v", tc.keys, exited)
 		}
-		if tc.keys[len(tc.keys)-1] == "Escape" && copyModeOf(t, c, "b0").v.HasSelection() {
+		if strings.HasSuffix(tc.keys[len(tc.keys)-1], "Escape") && copyModeOf(t, c, "b0").v.HasSelection() {
 			t.Errorf("%v: still a selection", tc.keys)
 		}
 	}

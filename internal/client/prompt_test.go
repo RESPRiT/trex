@@ -7,6 +7,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/RESPRiT/trex/internal/command"
+	"github.com/RESPRiT/trex/internal/input"
 	"github.com/RESPRiT/trex/internal/render"
 )
 
@@ -193,27 +194,61 @@ func TestCommandPromptHistory(t *testing.T) {
 	}
 }
 
-// A paste is typed up to its first control character, whether it comes
-// as one event or as key presses between its start and end.
+// A paste is typed without its tabs up to its first other control
+// character; a numeric prompt
+// takes its leading digits, and a one-key prompt ignores it.
 func TestPromptPaste(t *testing.T) {
 	c := promptClient(t)
 	p := openPrompt(t, c, `command-prompt "test-prompt-record %%"`)
-	c.handleInput(uv.PasteEvent{Content: "ab\tcd"})
-	if p.Text() != "ab" || c.overlay != p {
+	c.handleInput(uv.PasteEvent{Content: "a\t\tb\x01cd"})
+	if p.Text() != "a b" || c.overlay != p {
 		t.Errorf("paste typed %q", p.Text())
 	}
-	press(c, "C-u")
-	c.handleInput(uv.PasteStartEvent{})
-	typeText(c, "x y")
-	press(c, "Enter")
-	typeText(c, "z")
-	c.handleInput(uv.PasteEndEvent{})
-	if p.Text() != "x y" || c.overlay != p {
-		t.Errorf("pasted keys typed %q", p.Text())
-	}
+	// A further piece of the same paste is cut too, even after a key;
+	// the paste's end ends that, and a second paste is typed.
+	c.handleInput(uv.PasteEvent{Content: "zz"})
 	typeText(c, "!")
-	if p.Text() != "x y!" {
-		t.Errorf("typing after the paste: %q", p.Text())
+	c.handleInput(uv.PasteEvent{Content: "zz"})
+	c.handleInput(input.PasteEnd{})
+	c.handleInput(uv.PasteEvent{Content: "x\t"})
+	c.handleInput(uv.PasteEvent{Content: "\ty"}) // a tab run split across pieces
+	c.handleInput(input.PasteEnd{})
+	if p.Text() != "a b!x y" {
+		t.Errorf("pieces, a key, a second paste: %q", p.Text())
+	}
+	c.handleInput(uv.PasteEvent{Content: "foo\nbar"})
+	c.handleInput(input.PasteEnd{})
+	c.handleInput(uv.PasteEvent{Content: "baz"})
+	if p.Text() != "a b!x yfoobaz" {
+		t.Errorf("a paste after one cut: %q", p.Text())
+	}
+	press(c, "Escape")
+
+	p = openPrompt(t, c, `command-prompt -N "test-prompt-record %%"`)
+	c.handleInput(uv.PasteEvent{Content: "12a3"})
+	if p.Text() != "12" || c.overlay != p {
+		t.Errorf("-N paste typed %q", p.Text())
+	}
+	press(c, "Enter")
+	promptRecord = nil
+
+	rec := c.link.(*fakeLink)
+	rec.calls = nil
+	p = openPrompt(t, c, `command-prompt -1 "test-prompt-record '%%'"`)
+	c.handleInput(uv.PasteEvent{Content: "yes\r"})
+	if len(promptRecord) != 0 || c.overlay != p || len(rec.calls) != 0 {
+		t.Errorf("-1 paste: ran %q, overlay %v, calls %v", promptRecord, c.overlay, rec.calls)
+	}
+	press(c, "n")
+	if len(promptRecord) != 1 || promptRecord[0] != "n" {
+		t.Errorf("-1 after a paste: ran %q", promptRecord)
+	}
+	// alt+Escape (two quick Escapes on a legacy terminal) is Escape.
+	promptRecord = nil
+	openPrompt(t, c, `command-prompt -1 "test-prompt-record '%%'"`)
+	press(c, "M-Escape")
+	if len(promptRecord) != 1 || promptRecord[0] != "\x1b" {
+		t.Errorf("-1 M-Escape: ran %q", promptRecord)
 	}
 }
 

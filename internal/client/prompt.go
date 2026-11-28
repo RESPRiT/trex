@@ -20,8 +20,11 @@
 package client
 
 import (
+	"strings"
+
 	uv "github.com/charmbracelet/ultraviolet"
 
+	"github.com/RESPRiT/trex/internal/input"
 	"github.com/RESPRiT/trex/internal/keys"
 	"github.com/RESPRiT/trex/internal/lineedit"
 	"github.com/RESPRiT/trex/internal/render"
@@ -37,8 +40,11 @@ import (
 // do C-m and C-j, which tmux's prompt doesn't take), Escape, C-[, C-c or
 // C-g cancel it, Up and Down (C-p, C-n) walk the history of its Type, and
 // the editing keys are lineedit's. A bracketed paste is typed in up to
-// its first control character. No control character is drawn as it is:
-// each shows as ^X.
+// its first control character, even when it comes in pieces (until the
+// parser's input.PasteEnd); a run of tabs in it is one space, so words
+// stay apart (a Numeric prompt takes its leading digits). A Single
+// prompt ignores a paste: it isn't a key press. No
+// control character is drawn as it is: each shows as ^X.
 
 // PromptField is one question a prompt asks: its label, drawn before the
 // input as given, and the input to start with.
@@ -88,8 +94,8 @@ type Prompt struct {
 	answers []string
 	ed      *lineedit.Editor
 	hidx    int  // the position in the history: 0 is the line being typed
-	pasting bool // between a paste's start and end
-	cut     bool // the paste reached a control character: drop the rest
+	cut     bool // a paste reached a control character: drop its other pieces
+	tab     bool // the paste's last piece ended in a tab, typed as a space
 	closed  bool // Done or Cancel has run, or is running
 }
 
@@ -129,55 +135,40 @@ func (p *Prompt) Event(c *Client, ev uv.Event) bool {
 		return true
 	}
 	switch e := ev.(type) {
-	case uv.PasteStartEvent:
-		p.pasting, p.cut = true, false
-	case uv.PasteEndEvent:
-		p.pasting = false
+	case input.PasteEnd:
+		p.cut, p.tab = false, false // the paste, in however many pieces, is over
 	case uv.PasteEvent:
-		p.paste(c, e.Content)
-	case uv.KeyPressEvent:
-		k := uv.Key(e)
-		if p.pasting {
-			// A paste that arrives as key presses.
-			if p.cut {
-				break
-			}
-			if t := keyText(k); t != "" {
-				p.paste(c, t)
-			} else {
-				p.cut = true
-			}
-			break
+		if !p.opts.Single && !p.cut {
+			p.paste(e.Content)
 		}
-		return !p.key(c, k)
+	case uv.KeyPressEvent:
+		return !p.key(c, uv.Key(e))
 	}
 	return true
 }
 
-// paste types s up to its first control character.
-func (p *Prompt) paste(c *Client, s string) {
-	for i, r := range s {
-		if lineedit.IsControl(r) {
-			s, p.cut = s[:i], true
+// paste types s up to its first control character, a run of tabs as one
+// space, or for a Numeric prompt up to its first non-digit. Reaching
+// either sets cut.
+func (p *Prompt) paste(s string) {
+	var b strings.Builder
+	for _, r := range s {
+		if r == '\t' && !p.opts.Numeric {
+			if !p.tab {
+				b.WriteByte(' ')
+			}
+			p.tab = true
+			continue
+		}
+		p.tab = false
+		if lineedit.IsControl(r) || p.opts.Numeric && (r < '0' || r > '9') {
+			p.cut = true
 			break
 		}
+		b.WriteRune(r)
 	}
-	if s == "" {
-		return
-	}
-	switch {
-	case p.opts.Single:
-		p.accept(c, string([]rune(s)[0]))
-	case p.opts.Numeric:
-		for i, r := range s {
-			if r < '0' || r > '9' {
-				s = s[:i]
-				break
-			}
-		}
-		p.ed.Insert(s)
-	default:
-		p.ed.Insert(s)
+	if b.Len() > 0 {
+		p.ed.Insert(b.String())
 	}
 }
 
@@ -221,7 +212,7 @@ func (p *Prompt) key(c *Client, k uv.Key) (pass bool) {
 			h.Add(p.ed.Text())
 		}
 		p.accept(c, p.ed.Text())
-	case "Escape", "C-[", "C-c", "C-g":
+	case "Escape", "M-Escape", "C-[", "C-c", "C-g":
 		c.clearOverlay(p)
 	case "Up", "C-p":
 		if h := c.promptHistory(p.opts.Type); h != nil {
@@ -254,7 +245,7 @@ func singleKey(k uv.Key, name string) string {
 		return "\r"
 	case "Tab":
 		return "\t"
-	case "Escape":
+	case "Escape", "M-Escape":
 		return "\x1b"
 	case "Space":
 		return " "

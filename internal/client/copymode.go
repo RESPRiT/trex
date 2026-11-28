@@ -96,6 +96,9 @@ var copyModeViKeys = []struct{ key, cmd, note string }{
 	{"o", "other-end", "Go to the selection's other end"},
 	{"Escape", "clear-selection", "Clear the selection"},
 	{"C-[", "clear-selection", "Clear the selection"},
+	// Two Escapes within input.EscTimeout on a terminal without the
+	// kitty keyboard protocol arrive as alt+Escape.
+	{"M-Escape", "clear-selection", "Clear the selection"},
 	{"Enter", "copy-pipe-and-cancel", "Copy the selection and exit"},
 	{"C-j", "copy-pipe-and-cancel", "Copy the selection and exit"},
 	{"A", "append-selection-and-cancel", "Copy the selection and exit"},

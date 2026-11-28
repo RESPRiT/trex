@@ -1,48 +1,148 @@
 package client
 
 import (
+	"encoding/json"
 	"io"
 	"log"
+	"time"
+	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/RESPRiT/trex/internal/command"
+	"github.com/RESPRiT/trex/internal/input"
 	"github.com/RESPRiT/trex/internal/keys"
 )
 
+// rawInput is what readInput read from the terminal: bytes, or the end
+// of the input. It goes to the loop on inputCh, in order with everything
+// else there, and the loop's input.Parser turns it into events.
+type rawInput struct {
+	data []byte
+	at   time.Time // when it was read; zero for now
+	eof  bool
+}
+
+// inputState is the loop's parser of the terminal's bytes, and the timer
+// that settles input waiting at its deadline (a lone ESC, say).
+type inputState struct {
+	p     input.Parser
+	timer *timer
+}
+
+// readInput reads the terminal and hands the bytes to the loop as they
+// come. It never blocks once the loop has quit.
 func (c *Client) readInput() {
-	var dec uv.EventDecoder
 	buf := make([]byte, 4096)
-	var pending []byte
 	for {
 		n, err := c.in.Read(buf)
+		if n > 0 && !c.toLoop(rawInput{data: append([]byte(nil), buf[:n]...), at: time.Now()}) {
+			return
+		}
 		if err != nil {
 			if err != io.EOF {
 				log.Printf("stdin: %v", err)
 			}
-			c.inputCh <- uv.KeyPressEvent{Code: -1}
+			c.toLoop(rawInput{eof: true})
 			return
 		}
-		pending = append(pending, buf[:n]...)
-		for len(pending) > 0 {
-			k, ev := dec.Decode(pending)
-			if k == 0 {
-				break
-			}
-			pending = pending[k:]
-			if multi, ok := ev.(uv.MultiEvent); ok {
-				for _, e := range multi {
-					c.inputCh <- e
-				}
-			} else if ev != nil {
-				c.inputCh <- ev
-			}
+	}
+}
+
+// toLoop sends r to the loop, and reports false if the loop has quit.
+func (c *Client) toLoop(r rawInput) bool {
+	select {
+	case c.inputCh <- r:
+		return true
+	case <-c.ctx.Done():
+		return false
+	}
+}
+
+// feedInput parses bytes from readInput and handles the events they
+// complete. At the end of the input it settles what is waiting, handles
+// that too, and then detaches.
+func (c *Client) feedInput(r rawInput) {
+	st := &c.input
+	if st.p.Logf == nil {
+		st.p.Logf = log.Printf
+	}
+	st.timer.Stop()
+	st.timer = nil
+	if r.eof {
+		c.handleEvents(st.p.Close())
+		if c.quit == nil {
+			c.quit = errDetached
 		}
-		pending = nil
+		return
+	}
+	at := r.at
+	if at.IsZero() {
+		at = time.Now()
+	}
+	c.handleEvents(st.p.Feed(r.data, at))
+	c.armInput()
+}
+
+// armInput schedules the parser's deadline, if it has one, replacing
+// any timer: after it, a timer is armed exactly when Deadline is set.
+func (c *Client) armInput() {
+	st := &c.input
+	st.timer.Stop()
+	st.timer = nil
+	d := st.p.Deadline()
+	if d.IsZero() || c.quit != nil {
+		return
+	}
+	st.timer = c.after(max(time.Until(d), 0), c.expireInput)
+}
+
+// inputRetry is how soon expireInput looks again when it found input
+// queued.
+const inputRetry = time.Millisecond
+
+// expireInput runs at the parser's deadline.
+//
+// The parser is only ever told the time by input, in arrival order,
+// except when no input is waiting. So if anything is queued on inputCh,
+// the callback returns at once: the loop takes that input next, Feed
+// settles the deadlines its stamp has passed, and armInput re-arms. Only
+// with the queue empty does it call Expire with the clock. (It also arms
+// a retry, in case what is queued isn't bytes, so a deadline is never
+// left without a timer.)
+//
+// The reader stamps a chunk just before it sends it, so a chunk can
+// arrive stamped a few microseconds before a clock reading the loop
+// already gave Expire. That is harmless: deadlines are tens of
+// milliseconds, so it is as if the chunk had been read a moment later,
+// and the parser takes such a stamp as the time already settled, so
+// nothing is reordered or repeated.
+func (c *Client) expireInput() {
+	st := &c.input
+	st.timer = nil
+	if len(c.inputCh) > 0 {
+		st.timer = c.after(inputRetry, c.expireInput)
+		return
+	}
+	c.handleEvents(st.p.Expire(time.Now()))
+	c.armInput()
+}
+
+// handleEvents handles events in order, stopping if one quits.
+func (c *Client) handleEvents(evs []uv.Event) {
+	for _, ev := range evs {
+		if c.quit != nil {
+			return
+		}
+		c.handleInput(ev)
 	}
 }
 
 func (c *Client) handleInput(ev uv.Event) {
+	if r, ok := ev.(rawInput); ok {
+		c.feedInput(r)
+		return
+	}
 	k, isKey := ev.(uv.KeyPressEvent)
 	if isKey && k.Code == -1 {
 		c.quit = errDetached
@@ -59,15 +159,110 @@ func (c *Client) handleInput(ev uv.Event) {
 	case uv.KeyPressEvent:
 		c.handleKey(uv.Key(e))
 	case uv.PasteEvent:
+		// A paste never goes through the key tables, and a pending
+		// table stays pending (trex's choice: tmux 3.8 cancels the
+		// prefix). A pane mode drops it.
 		if block := c.focused(); block != "" && c.paneModes[block] == nil {
 			c.use()
-			c.link.Go("block.event", map[string]any{
-				"session_id": c.session,
-				"block_id":   block,
-				"event":      map[string]any{"type": "paste", "payload": map[string]string{"text": e.Content}},
-			})
+			c.sendPaste(block, e.Content)
 		}
 	}
+}
+
+// maxRequest is the most bytes trex sends in one request carrying a
+// paste. Every Rex server takes messages of at least 64 KiB (the welcome's
+// limits.max_message_bytes, which trex doesn't read yet), and closes the
+// connection on a larger one.
+const maxRequest = 64 << 10
+
+// sendPaste sends text to block as Rex paste events: one, or for a paste
+// too large for one request several, in order (block.event calls run in
+// order on a connection), each request at most maxRequest bytes as sent.
+func (c *Client) sendPaste(block, text string) {
+	budget := maxRequest - pasteOverhead(c.session, block)
+	if budget <= 0 {
+		log.Printf("paste of %d bytes not sent: the session and block IDs leave no room for it", len(text))
+		return
+	}
+	for _, part := range pasteParts(text, budget) {
+		c.link.Go("block.event", pastePayload(c.session, block, part))
+	}
+}
+
+func pastePayload(session, block, text string) map[string]any {
+	return map[string]any{
+		"session_id": session,
+		"block_id":   block,
+		"event":      map[string]any{"type": "paste", "payload": map[string]string{"text": text}},
+	}
+}
+
+// pasteOverhead is the bytes of a paste request but its text: the
+// payload, in the request rex.Conn writes with json.Marshal, with the
+// longest ID and room to spare for a field more.
+func pasteOverhead(session, block string) int {
+	req := map[string]any{
+		"type": "request", "id": "18446744073709551615", "method": "block.event",
+		"payload": pastePayload(session, block, ""),
+	}
+	b, err := json.Marshal(req)
+	if err != nil {
+		panic(err) // strings and maps of strings always marshal
+	}
+	return len(b) + 64
+}
+
+// pasteParts cuts s into pieces whose JSON strings (without quotes) are
+// at most budget bytes each, cutting only between characters and never
+// between CR and LF. With no budget there are none.
+func pasteParts(s string, budget int) []string {
+	if budget <= 0 {
+		return nil
+	}
+	var parts []string
+	start, size := 0, 0
+	for i := 0; i < len(s); {
+		cost, n := jsonCost(s, i)
+		if size+cost > budget && i > start {
+			cut := i
+			if s[i] == '\n' && s[i-1] == '\r' && i-1 > start {
+				cut = i - 1
+			}
+			parts = append(parts, s[start:cut])
+			start, size, i = cut, 0, cut
+			continue
+		}
+		size += cost
+		i += n
+	}
+	if start < len(s) {
+		parts = append(parts, s[start:])
+	}
+	return parts
+}
+
+// jsonCost returns the bytes encoding/json writes for the character at
+// s[i], and the bytes it takes in s. json.Marshal escapes quotes,
+// backslashes and control characters, the HTML characters <, > and &,
+// U+2028 and U+2029, and writes an invalid byte as U+FFFD.
+func jsonCost(s string, i int) (cost, n int) {
+	if c := s[i]; c < utf8.RuneSelf {
+		switch {
+		case c == '"', c == '\\', c == '\b', c == '\f', c == '\n', c == '\r', c == '\t':
+			return 2, 1
+		case c < 0x20, c == '<', c == '>', c == '&':
+			return 6, 1
+		}
+		return 1, 1
+	}
+	r, n := utf8.DecodeRuneInString(s[i:])
+	switch {
+	case r == utf8.RuneError && n == 1:
+		return len("\ufffd"), n
+	case r == '\u2028', r == '\u2029':
+		return 6, n
+	}
+	return n, n
 }
 
 // handleKey dispatches a key like tmux's server_client_key_callback. A

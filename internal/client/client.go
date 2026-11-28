@@ -214,6 +214,7 @@ type Client struct {
 	openedCh chan opened
 	chunkCh  chan chunk
 	inputCh  chan uv.Event
+	input    inputState // parses inputCh's raw bytes (input.go)
 }
 
 var errDetached = errors.New("detached")

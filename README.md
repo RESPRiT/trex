@@ -51,6 +51,33 @@ prefix, "reconnecting…") are kept and the window list is cut. Control
 characters in names and messages are shown as `^X`, and invalid bytes as
 `�`.
 
+A paste (the terminal's bracketed paste) goes to the focused pane as
+pasted text, never as keys, so a newline or the prefix key in it is just
+text, and a pending prefix stays pending through it. A paste shows nothing
+until it ends or pauses: if it stalls for half a second, what has arrived
+is sent and the rest follows, so it arrives in pieces (each ending on a
+character boundary). If the terminal's
+end-of-paste marker is lost, typing is treated as pasted text until you
+pause for 5 seconds. A paste of more than about 64 KiB is sent as
+consecutive pastes. Invalid UTF-8 in a paste becomes `�`. A paste into a
+prompt is typed up to its first line break or other control character
+(a run of tabs becomes one space), and one is ignored in copy mode and by
+a prompt that takes a single key.
+
+Terminals that speak the kitty keyboard protocol report every key,
+Escape included, as an unambiguous sequence. Without it, which includes
+running trex inside tmux, a bare Escape, alt+[ and alt+O take effect 20
+ms late, because trex waits to tell them from the start of a key's escape
+sequence; inside tmux, tmux's own wait adds to that (about 30 ms in all
+with tmux's default). Escape followed by another key within that window
+is read as alt and that key, and two Escapes as alt+Escape (which cancels
+a prompt and clears a copy-mode selection, as Escape does). Once a
+sequence has begun, trex waits up to 200 ms for the rest of it; a
+sequence still incomplete then is discarded, and for a further 200 ms
+the characters that could continue it (digits and punctuation, then one
+letter, or for a terminal reply everything up to its end) are discarded
+too. Discarded input is logged only when `TREX_LOG` is set.
+
 Copy mode freezes the focused pane and lets you scroll back through its
 history with tmux's default `copy-mode-vi` keys: `h` `j` `k` `l` and the
 arrows, `w` `b` `e` (and `W` `B` `E`), `0` `^` `$`, `H` `M` `L`, `g` `G`,
@@ -162,7 +189,8 @@ window that key leads to only at your next use.
 | `internal/pane` | `input.c`, `screen.c`, `grid.c` | Restores the stream's Ghostty snapshot, then feeds VT output to libghostty and applies Rex's in-band messages |
 | `internal/layout` | `layout.c` (read side) | Turns Rex's fractional split tree into cell rectangles with one-cell borders |
 | `internal/render` | `screen-redraw.c`, `tty.c` | Composites panes, borders, and status into a frame; writes only changed cells, inside synchronized output |
-| `internal/keys` | `tty-keys.c`, `key-string.c` | Turns terminal input into Rex key events (W3C key codes, US layout), and names and parses keys in tmux's spelling |
+| `internal/input` | `tty-keys.c` | Frames the bytes read from the terminal into whole sequences (reassembling ones split across reads, telling Escape from a sequence's start, collecting bracketed pastes) and decodes them into key, paste, mouse and focus events |
+| `internal/keys` | `key-string.c` | Turns decoded keys into Rex key events (W3C key codes, US layout), and names and parses keys in tmux's spelling |
 | `internal/command` | `cmd-parse.y`, `arguments.c`, `cmd.c`, `key-bindings.c` | Parses tmux command syntax and flags, looks up commands by name, alias, or prefix, fills in command-prompt templates, and holds the key tables |
 | `internal/lineedit` | `prompt.c`, `prompt-history.c` | The prompt's line editor (tmux's emacs keys) and its history |
 | `internal/status` | `status.c` | Draws the status line from a model of the session and its windows |

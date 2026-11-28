@@ -17,9 +17,9 @@ import (
 //
 // Overlays are compared by identity, so implement them on pointer types.
 type Overlay interface {
-	// Event offers every event the decoder produces: key presses, pastes
-	// and paste start/end, focus, unknown sequences, and later mouse
-	// events. Return false to let it fall through to the key tables. A
+	// Event offers every event the input parser produces: key presses,
+	// pastes (one or more PasteEvent pieces per bracketed paste, then an
+	// input.PasteEnd), focus, unknown sequences, and later mouse events. Return false to let it fall through to the key tables. A
 	// consumed event redraws the screen.
 	Event(c *Client, ev uv.Event) bool
 	// Draw draws over f after the panes, borders, and status line. f.Cursor
