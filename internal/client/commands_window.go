@@ -23,6 +23,11 @@ func init() {
 	bindDefault("root", "MouseDown1Status", "select-window -t =", "Select the window clicked")
 	bindDefault("root", "WheelUpStatus", "previous-window", "Select the previous window")
 	bindDefault("root", "WheelDownStatus", "next-window", "Select the next window")
+	// Not tmux's: a cut window list re-centres on each notch, which can
+	// leave a space or a cut mark under the pointer; there the wheel
+	// still steps, where tmux's stops.
+	bindDefault("root", "WheelUpStatusDefault", "previous-window", "Select the previous window (elsewhere on the list)")
+	bindDefault("root", "WheelDownStatusDefault", "next-window", "Select the next window (elsewhere on the list)")
 }
 
 func cmdNewWindow(x *Ctx, _ *command.Args) error {

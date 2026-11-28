@@ -743,3 +743,37 @@ func TestKeymapRefetch(t *testing.T) {
 		}
 	})
 }
+
+// The wheel's notes in prefix ? tell the window list's two places apart,
+// and fit an 80-column row whole.
+func TestHelpWheelNotes(t *testing.T) {
+	c, _ := testClient(t, "ctrl+b")
+	c.w, c.h = 80, 400
+	press(c, "ctrl+b", "?")
+	f, err := c.frame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"WheelUpStatus":          "Select the previous window",
+		"WheelDownStatus":        "Select the next window",
+		"WheelUpStatusDefault":   "Select the previous window (elsewhere on the list)",
+		"WheelDownStatusDefault": "Select the next window (elsewhere on the list)",
+	}
+	found := 0
+	for y := 0; y < c.h; y++ {
+		fields := strings.Fields(rowText(f, y))
+		if len(fields) < 2 {
+			continue
+		}
+		if note, ok := want[fields[0]]; ok {
+			found++
+			if got := strings.Join(fields[1:], " "); got != note {
+				t.Errorf("%s: %q, want %q", fields[0], got, note)
+			}
+		}
+	}
+	if found != len(want) {
+		t.Errorf("found %d of the wheel's lines", found)
+	}
+}

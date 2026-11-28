@@ -128,7 +128,18 @@ The mouse is on, as with tmux's `mouse` option (on by default in tmux
 3.8); `-mouse=false` leaves it to your terminal. A click on a pane, with
 the left, right or middle button, focuses it, a click on a border
 focuses the pane on its left or above it, a click on a window's name in the status line switches to it, and
-the wheel over a window's name goes to the previous or next window.
+the wheel over the window list goes to the previous or next window: over
+a window's name, as in tmux, and also over the spaces between names, the
+`<` and `>` of a cut list and the blank after it, where tmux's wheel does
+nothing (a cut list moves as the window changes, so the pointer often
+ends up there). A click on those, or the wheel or a click on the session
+name or the indicators, does nothing, except that a click on the pending
+prefix's indicator cancels the prefix (as any click does) without
+selecting anything. For bindings, the session name and the indicators
+are the mouse locations `StatusLeft` and `StatusRight`, as tmux names
+its status-left and status-right, and the rest of the window list's
+columns is `StatusDefault`; so a binding on a `…StatusDefault` key
+doesn't fire on the session name or the indicators.
 While a prompt is open, the mouse does nothing.
 
 A program receives mouse events only while it has mouse reporting on
@@ -203,11 +214,18 @@ terminal keeps reporting the mouse until you run `reset`.
 As in tmux, a message (an error, say) takes the whole status line until a
 key is pressed or three seconds pass. The key that dismisses it still does
 its normal job, and a paste dismisses it too, and so does a click or the
-wheel; but a click on the message itself only dismisses it. tmux's default is 0.75
+wheel; but a click or the wheel on the message itself only dismisses it. tmux's default is 0.75
 seconds; trex shows a message for 3. A message covers a prompt on the
 status line until it is dismissed. Messages are also written to the log
 (`TREX_LOG`). On a narrow terminal the indicators at the right (the pending
-prefix, "reconnecting…") are kept and the window list is cut. Control
+prefix, "reconnecting…") are kept and the window list is cut. A window
+list too long for its space shows the part around the current window,
+with `<` and `>` where it goes on, as in tmux. Where the current
+window's name can't fit between both marks, trex keeps its index at the
+left and cuts the rest, the `*` included, where tmux would show the
+middle of its name. The list stays put when an indicator appears,
+moving only if the indicator would cover the current window; tmux
+re-centres it. Control
 characters in names and messages are shown as `^X`, and invalid bytes as
 `�`.
 

@@ -95,7 +95,8 @@ func (c *Client) frame() (*render.Frame, error) {
 	}
 	// What the status line shows is what a click on it hits (hit).
 	sm := c.statusModel()
-	c.mouse.spans, c.mouse.msgShown = status.Draw(f, c.h-1, sm), sm.Message != ""
+	lay := status.Draw(f, c.h-1, sm)
+	c.mouse.spans, c.mouse.list, c.mouse.msgShown = lay.Windows, lay.List, sm.Message != ""
 	f.Cursor = cursor
 	if o := c.overlay; o != nil {
 		if err := o.Draw(c, f); err != nil {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -148,14 +149,15 @@ func TestMouseHit(t *testing.T) {
 		{20, 3, hit{Kind: hitBorder, Block: "b0", Window: -1}},
 		{21, 0, hit{Kind: hitPane, Block: "b2", Window: -1}},
 		{39, 8, hit{Kind: hitPane, Block: "b2", Window: -1}},
-		{6, 9, hit{Kind: hitStatus, Window: -1}},
-		{7, 9, hit{Kind: hitStatus, Window: 0}},
-		{12, 9, hit{Kind: hitStatus, Window: 0}},
-		{13, 9, hit{Kind: hitStatus, Window: -1}}, // the space between
-		{14, 9, hit{Kind: hitStatus, Window: 1}},
-		{18, 9, hit{Kind: hitStatus, Window: 1}},
-		{19, 9, hit{Kind: hitStatus, Window: -1}},
-		{20, 9, hit{Kind: hitStatus, Window: -1}},
+		{0, 9, hit{Kind: hitStatus, Window: -1, Place: keys.LocStatusLeft}},
+		{6, 9, hit{Kind: hitStatus, Window: -1, Place: keys.LocStatusLeft}},
+		{7, 9, hit{Kind: hitStatus, Window: 0, Place: keys.LocStatus}},
+		{12, 9, hit{Kind: hitStatus, Window: 0, Place: keys.LocStatus}},
+		{13, 9, hit{Kind: hitStatus, Window: -1, Place: keys.LocStatusDefault}}, // the space between
+		{14, 9, hit{Kind: hitStatus, Window: 1, Place: keys.LocStatus}},
+		{18, 9, hit{Kind: hitStatus, Window: 1, Place: keys.LocStatus}},
+		{19, 9, hit{Kind: hitStatus, Window: -1, Place: keys.LocStatusDefault}},
+		{39, 9, hit{Kind: hitStatus, Window: -1, Place: keys.LocStatusDefault}}, // the list's blank end
 		// Outside the frame: nothing.
 		{40, 9, hit{Window: -1}},
 		{-1, 9, hit{Window: -1}},
@@ -169,8 +171,20 @@ func TestMouseHit(t *testing.T) {
 	// A message covers the status line: no window is under the pointer.
 	c.flash("hello")
 	redraw(t, c)
-	if got := c.hit(8, 9); got.Window != -1 || !c.mouse.msgShown {
+	if got := c.hit(8, 9); got.Window != -1 || got.Place != keys.LocStatusDefault || !c.mouse.msgShown {
 		t.Errorf("under a message: %+v, shown %v", got, c.mouse.msgShown)
+	}
+	if got := c.hit(1, 9); got.Place != keys.LocStatusDefault {
+		t.Errorf("on the session under a message: %+v", got)
+	}
+	// The indicators are StatusRight.
+	c.message, c.table = "", "prefix"
+	redraw(t, c)
+	if got := c.hit(39, 9); got.Place != keys.LocStatusRight {
+		t.Errorf("on the prefix indicator: %+v", got)
+	}
+	if got := c.hit(19, 9); got.Place != keys.LocStatusDefault {
+		t.Errorf("before the prefix indicator: %+v", got)
 	}
 }
 
@@ -593,12 +607,16 @@ func TestWheel(t *testing.T) {
 		t.Errorf("the wheel moved focus to %s", c.view.Windows[0].FocusedBlockID)
 	}
 	rec.calls = nil
-	c.handleInput(uv.MouseWheelEvent{X: 30, Y: 9, Button: uv.MouseWheelUp}) // on no window's name: nothing, as in tmux
+	c.handleInput(uv.MouseWheelEvent{X: 3, Y: 9, Button: uv.MouseWheelUp}) // on the session: nothing, as in tmux
 	c.handleInput(uv.MouseWheelEvent{X: 15, Y: 9, Button: uv.MouseWheelUp})
 	c.handleInput(uv.MouseWheelEvent{X: 8, Y: 9, Button: uv.MouseWheelDown})
+	// On the list's columns but no window's name: still steps, where
+	// tmux does nothing.
+	c.handleInput(uv.MouseWheelEvent{X: 30, Y: 9, Button: uv.MouseWheelUp})
 	checkCalls(t, "wheel on the status line", rec.calls,
 		call{"session.focus_previous_window", `{"session_id":"sess","wrap":true}`},
-		call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`})
+		call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`},
+		call{"session.focus_previous_window", `{"session_id":"sess","wrap":true}`})
 }
 
 // A click on a window's name selects it; elsewhere on the status line it
@@ -616,6 +634,50 @@ func TestClickStatusAndBorder(t *testing.T) {
 	c.view.Windows[0].FocusedBlockID = "b2"
 	click(c, 20, 3, left, 0)
 	checkCalls(t, "border", rec.calls, focusCall("b0"))
+}
+
+// statusRow draws a frame, as redraw does, and returns its status line.
+func statusRow(t *testing.T, c *Client) string {
+	t.Helper()
+	f, err := c.frame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rowText(f, c.h-1)
+}
+
+// When the window list is cut, a click on a window's cells still selects
+// it, and on a cut mark or a space does nothing; the wheel steps on
+// either.
+func TestClickCutStatusList(t *testing.T) {
+	c, rec := mouseClient(t)
+	c.w = 18
+	if got := statusRow(t, c); got != "[work] 0:one* 1:z>" {
+		t.Fatalf("status line %q", got)
+	}
+	click(c, 17, 9, left, 0) // '>'
+	checkCalls(t, "'>'", rec.calls)
+	c.handleInput(uv.MouseWheelEvent{X: 17, Y: 9, Button: uv.MouseWheelDown})
+	checkCalls(t, "wheel on '>'", rec.calls, call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`})
+	rec.calls = nil
+	click(c, 16, 9, left, 0) // the z of zsh
+	checkCalls(t, "window 1, cut", rec.calls, call{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`})
+	rec.calls = nil
+	c.view.ActiveWindowID = "w1"
+	if got := statusRow(t, c); got != "[work] <one 1:zsh*" {
+		t.Fatalf("status line %q", got)
+	}
+	click(c, 7, 9, left, 0)  // '<'
+	click(c, 11, 9, left, 0) // the space between
+	checkCalls(t, "'<'", rec.calls)
+	c.handleInput(uv.MouseWheelEvent{X: 7, Y: 9, Button: uv.MouseWheelUp})
+	checkCalls(t, "wheel on '<'", rec.calls, call{"session.focus_previous_window", `{"session_id":"sess","wrap":true}`})
+	rec.calls = nil
+	click(c, 8, 9, left, 0) // the 'o' of one, its index cut off
+	checkCalls(t, "window 0, cut", rec.calls, call{"session.focus_window", `{"session_id":"sess","window_id":"w0"}`})
+	rec.calls = nil
+	c.handleInput(uv.MouseWheelEvent{X: 17, Y: 9, Button: uv.MouseWheelUp}) // the active window's flag
+	checkCalls(t, "wheel on window 1", rec.calls, call{"session.focus_previous_window", `{"session_id":"sess","wrap":true}`})
 }
 
 // A click on a message dismisses it and does nothing else; elsewhere it
@@ -1384,4 +1446,70 @@ func TestExitReleaseBounded(t *testing.T) {
 		}
 		synctest.Wait()
 	})
+}
+
+// The wheel never stalls on a cut window list: with 30 windows at 40
+// columns the list re-centres on each notch, so a space or a cut mark
+// may come under the pointer, and the wheel still steps there. At each
+// column of the list, 60 notches down then 60 up each step one window,
+// wrapping, as the server would.
+func TestWheelThroughCutList(t *testing.T) {
+	c, rec := mouseClient(t)
+	labels := []string{"sh", "vim", "logs", "htop", "a"}
+	var ws []rex.Window
+	for i := range 30 {
+		ws = append(ws, rex.Window{WindowID: "w" + strconv.Itoa(i), Label: labels[i%len(labels)]})
+	}
+	c.view.Windows = ws
+	c.w = 40
+	for x := 7; x < 40; x++ {
+		active := 0
+		for n := range 120 {
+			c.view.ActiveWindowID = "w" + strconv.Itoa(active)
+			row := statusRow(t, c)
+			rec.calls = nil
+			b, method, step := uv.MouseWheelDown, "session.focus_next_window", 1
+			if n >= 60 {
+				b, method, step = uv.MouseWheelUp, "session.focus_previous_window", -1
+			}
+			c.handleInput(uv.MouseWheelEvent{X: x, Y: 9, Button: b})
+			if len(rec.calls) != 1 || rec.calls[0].Method != method {
+				t.Fatalf("column %d, notch %d, window %d active, row %q: calls %v", x, n, active, row, rec.calls)
+			}
+			active = (active + step + 30) % 30
+		}
+		if active != 0 {
+			t.Fatalf("column %d: back at window %d", x, active)
+		}
+	}
+}
+
+// Pressing the prefix, or losing the server, doesn't move a cut window
+// list: the window under the pointer stays there, unless the indicator
+// would cover the active window.
+func TestIndicatorKeepsCutList(t *testing.T) {
+	c, _ := mouseClient(t)
+	var ws []rex.Window
+	for i := range 30 {
+		ws = append(ws, rex.Window{WindowID: "w" + strconv.Itoa(i), Label: "w"})
+	}
+	c.view.Windows, c.view.ActiveWindowID, c.w = ws, "w15", 40
+	for _, tc := range []struct {
+		name  string
+		set   func()
+		want  string
+		moved bool
+	}{
+		{"root", func() {}, "[work] <:w 13:w 14:w 15:w* 16:w 17:w 18>", false},
+		{"prefix", func() { c.table = "prefix" }, "[work] <:w 13:w 14:w 15:w* 16:w> ctrl+b ", false},
+		{"reconnecting", func() { c.table, c.rc.down = "root", true }, "[work] < 13:w 14:w 15:w*> reconnecting… ", true},
+	} {
+		tc.set()
+		if got := statusRow(t, c); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+		if h := c.hit(25, 9); (h.Window != 15) != tc.moved {
+			t.Errorf("%s: column 25 is on %+v", tc.name, h)
+		}
+	}
 }

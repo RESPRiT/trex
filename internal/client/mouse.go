@@ -69,6 +69,12 @@ type hit struct {
 	// Window is the position of the window whose name is under the
 	// pointer on the status line, or -1.
 	Window int
+	// Place is, on the status line, the key tables' location there:
+	// keys.LocStatus on a window's name, LocStatusLeft on the session,
+	// LocStatusRight on the indicators, and LocStatusDefault elsewhere
+	// (the window list's other columns: its spaces, cut marks and blank
+	// end; or a message).
+	Place string
 }
 
 // hit returns what is under the cell (x, y) of the outer terminal: the
@@ -79,11 +85,19 @@ func (c *Client) hit(x, y int) hit {
 		return hit{Window: -1}
 	}
 	if y == c.h-1 {
-		h := hit{Kind: hitStatus, Window: -1}
+		h := hit{Kind: hitStatus, Window: -1, Place: keys.LocStatusDefault}
 		for i, s := range c.mouse.spans {
 			if x >= s.Start && x < s.End {
-				h.Window = i
+				h.Window, h.Place = i, keys.LocStatus
 				break
+			}
+		}
+		if l := c.mouse.list; h.Window < 0 && !c.mouse.msgShown {
+			switch {
+			case x < l.Start:
+				h.Place = keys.LocStatusLeft
+			case x >= l.End:
+				h.Place = keys.LocStatusRight
 			}
 		}
 		return h
@@ -227,6 +241,7 @@ type mouseState struct {
 	freshened bool // the gesture's first drag applied the queued output
 
 	spans    []status.Span // where the windows' names were, nil while a message showed
+	list     status.Span   // the window list's columns, between the session and the indicators
 	msgShown bool          // a message covered the status line
 
 	// exiting: the loop has ended (cleanup); what is sent now is kept in
@@ -559,10 +574,7 @@ func (m *mouseEvent) name() string {
 	case hitBorder:
 		loc = keys.LocBorder
 	case hitStatus:
-		loc = keys.LocStatusDefault
-		if m.Hit.Window >= 0 {
-			loc = keys.LocStatus
-		}
+		loc = m.Hit.Place
 	default:
 		return ""
 	}

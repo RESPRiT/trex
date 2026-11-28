@@ -281,8 +281,7 @@ func (c *Client) handleKey(k uv.Key) {
 		c.table = "root"
 		c.dirty = true
 		if b == nil {
-			c.flash("unknown command: " + k.String())
-			return
+			return // as tmux: back to the root table, the key swallowed, no message
 		}
 		c.runBinding(SrcKey, b, k)
 		return

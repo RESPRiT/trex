@@ -71,7 +71,6 @@ func TestStatusMatchesLegacy(t *testing.T) {
 			c.table = "prefix"
 			c.message, c.msgUntil = "old", time.Now().Add(-time.Second)
 		},
-		"narrow": func(c *Client) { c.w = 18; c.view.ActiveWindowID = "w1" },
 		"unnamed window": func(c *Client) {
 			c.view.Windows[1].Layers[0].Blocks[0].Label = ""
 		},
@@ -94,8 +93,8 @@ func TestStatusMatchesLegacy(t *testing.T) {
 	}
 }
 
-// The status row without a message, in ASCII, where the indicator doesn't
-// meet the window list, is cell for cell the legacy drawing, over seeded
+// The status row without a message, in ASCII, where the window list fits
+// and the indicator doesn't meet it, is cell for cell the legacy drawing, over seeded
 // random sessions, window lists, widths and prefix states.
 func TestStatusMatchesLegacyRandom(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
@@ -107,26 +106,45 @@ func TestStatusMatchesLegacyRandom(t *testing.T) {
 		return string(b)
 	}
 	c, _ := testClient(t, "ctrl+b")
-	checked := 0
-	for range 5000 {
+	checked, exact, exactInd := 0, 0, 0
+	for range 6000 {
 		c.w = 1 + rng.IntN(100)
 		c.view.Label = word(rng.IntN(12))
 		c.view.Windows = nil
-		left := len("[" + c.view.Label + "] ")
 		for i := range rng.IntN(8) {
 			id := "w" + strconv.Itoa(i)
 			c.view.Windows = append(c.view.Windows, rex.Window{WindowID: id, Label: word(1 + rng.IntN(10))})
-			left += len(strconv.Itoa(i)+":"+c.view.Windows[i].Label) + 2
 		}
 		c.view.ActiveWindowID = "w" + strconv.Itoa(rng.IntN(9))
+		// The list's true width: its entries, the active one's '*', and a
+		// space between each two (not after the last).
+		fit := len("[" + c.view.Label + "] ")
+		for i, w := range c.view.Windows {
+			fit += len(strconv.Itoa(i) + ":" + w.Label)
+			if w.WindowID == c.view.ActiveWindowID {
+				fit++
+			}
+			if i > 0 {
+				fit++
+			}
+		}
+		if fit > c.w {
+			continue // the list doesn't fit: now cut around the active window
+		}
 		c.table = "root"
 		if rng.IntN(2) == 0 {
-			if left+len(" ctrl+b ") > c.w {
+			if fit+1+len(" ctrl+b ") > c.w { // the space after the list, then the indicator
 				continue // a collision: the indicator now wins
 			}
 			c.table = "prefix"
 		}
 		checked++
+		switch {
+		case c.table == "root" && fit == c.w:
+			exact++ // fits with not a column to spare
+		case c.table == "prefix" && fit+1+len(" ctrl+b ") == c.w:
+			exactInd++ // just room for the space after it and the indicator
+		}
 		want := render.NewFrame(c.w, c.h)
 		legacyDrawStatus(c, want)
 		got := render.NewFrame(c.w, c.h)
@@ -137,8 +155,8 @@ func TestStatusMatchesLegacyRandom(t *testing.T) {
 			}
 		}
 	}
-	if checked < 3000 {
-		t.Errorf("only %d cases checked", checked)
+	if checked < 3000 || exact < 20 || exactInd < 10 {
+		t.Errorf("only %d cases checked, %d of them exact fits, %d with the indicator", checked, exact, exactInd)
 	}
 }
 
@@ -236,9 +254,19 @@ func TestKeyClearsMessage(t *testing.T) {
 	}
 
 	c.flash("old")
+	if err := bindKey(c.tables, "prefix", "F12", "send-keys -X cancel", ""); err != nil {
+		t.Fatal(err)
+	}
 	press(c, "ctrl+b", "F12")
-	if c.message != "unknown command: f12" {
-		t.Errorf("message %q, want the unbound key's", c.message)
+	if c.message != "send-keys: not in a mode" {
+		t.Errorf("message %q, want the key's own", c.message)
+	}
+
+	// The prefix and an unbound key clear it and show nothing.
+	c.flash("old")
+	press(c, "ctrl+b", "F11")
+	if c.message != "" || c.table != "root" {
+		t.Errorf("message %q, table %q after the prefix and an unbound key", c.message, c.table)
 	}
 
 	c.flash("old")

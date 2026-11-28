@@ -23,13 +23,16 @@ const (
 	MouseMove    = "MouseMove"
 )
 
-// Mouse locations. trex makes Pane, Border, Status (a window's name on the
-// status line) and StatusDefault (the rest of the status line); the
-// others are tmux's, and parse.
+// Mouse locations. trex makes Pane, Border, and on the status line Status
+// (a window's name), StatusLeft (the session), StatusRight (the
+// indicators) and StatusDefault (the rest: the window list's other
+// columns, or a message); the others are tmux's, and parse.
 const (
 	LocPane          = "Pane"
 	LocBorder        = "Border"
 	LocStatus        = "Status"
+	LocStatusLeft    = "StatusLeft"
+	LocStatusRight   = "StatusRight"
 	LocStatusDefault = "StatusDefault"
 )
 

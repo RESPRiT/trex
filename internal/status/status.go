@@ -13,6 +13,9 @@ package status
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/clipperhouse/displaywidth"
 
 	"github.com/RESPRiT/trex/internal/lineedit"
 	"github.com/RESPRiT/trex/internal/render"
@@ -53,11 +56,24 @@ type Model struct {
 // (* for the active window, ! for a bell) drawn, not the space after it.
 type Span struct{ Start, End int }
 
-// Draw draws m across row y of f, and nowhere else, and returns where
-// each window's entry is, indexed by the window's position: only the
-// entries drawn, so fewer than m.Windows when the list is cut, and none
-// while a message shows. A click is on window i when it falls in the
-// i'th span.
+// Layout is where Draw put things on the row.
+type Layout struct {
+	// Windows is where each window's entry is, indexed by the window's
+	// position: the i'th span is window i's, empty (Start == End) if none
+	// of it is drawn, and the slice ends at the last window drawn, so it
+	// is shorter than Model.Windows when the list is cut on the right. A
+	// click is on window i when it falls in the i'th span; no span covers
+	// a cut mark or the space between entries.
+	Windows []Span
+	// List is the columns the window list was given: after "[session] "
+	// and before the indicators, including any it left blank, its cut
+	// marks and the spaces between entries. Columns before it are the
+	// session's, columns after it the indicators'.
+	List Span
+}
+
+// Draw draws m across row y of f, and nowhere else, and returns where it
+// put the windows and the list; the zero Layout while a message shows.
 //
 // With a message, the row is filled in the message style and the message
 // is drawn from the left edge, cut at the right edge if it is too long;
@@ -66,11 +82,11 @@ type Span struct{ Start, End int }
 // Otherwise the row shows the session and the window list from the left,
 // and the indicators against the right edge. When they don't all fit, the
 // window list gives way first, as tmux's window list gives way to
-// status-right: the indicators are drawn in full and the window list is
-// cut where they begin. "[session] " is never cut by them; if it and the
-// indicators don't fit, the indicators keep their right end (as tmux
-// keeps status-right's) and lose their left, and a session wider than the
-// row is cut at its edge.
+// status-right: the indicators are drawn in full and the window list gets
+// the columns between "[session] " and them. "[session] " is never cut by
+// them; if it and the indicators don't fit, the indicators keep their
+// right end (as tmux keeps status-right's) and lose their left, and a
+// session wider than the row is cut at its edge.
 //
 // A window shows as its index, ':', its label and its flag, then a space:
 // the flag is '*' for the active window and '!' for another in which a
@@ -78,31 +94,220 @@ type Span struct{ Start, End int }
 // shows '!'. A window without a flag has none, so the space follows its
 // label.
 //
-// Text is cut on a character boundary, and once anything is cut nothing
-// more is drawn on that side, so a later window's index never appears
-// after a cut label.
-func Draw(f *render.Frame, y int, m Model) []Span {
+// When the window list is wider than its columns, they show the part of
+// it around the active window, with '<' and '>' where it goes on past
+// them, as tmux does (see list). Text is cut on a character boundary, and
+// no text is read further than clip allows.
+func Draw(f *render.Frame, y int, m Model) Layout {
 	if y < 0 || y >= f.H || f.W <= 0 {
-		return nil
+		return Layout{}
 	}
 	if m.Message != "" {
 		f.Fill(0, y, f.W, 1, render.Cell{Text: " ", Width: 1, Style: styleRight})
 		l := line{f: f, y: y, end: f.W}
-		l.text(m.Message, styleRight)
-		return nil
+		l.text(clip(m.Message, f.W), styleRight)
+		return Layout{}
 	}
 	f.Fill(0, y, f.W, 1, render.Cell{Text: " ", Width: 1, Style: styleStatus})
 	// The session and each window are drawn in parts, so a long name is
 	// never copied.
+	session := clip(m.Session, f.W)
 	left := line{f: f, y: y, end: f.W}
-	if ind := strings.Join(m.Indicators, " "); ind != "" {
-		left.end = indicators(f, y, " "+ind+" ", f.W-3-widthUpTo(m.Session, f.W))
+	if len(m.Indicators) > 0 {
+		ind := make([]string, len(m.Indicators))
+		for i, s := range m.Indicators {
+			ind[i] = clipTail(s, f.W)
+		}
+		if s := strings.Join(ind, " "); s != "" {
+			left.end = indicators(f, y, " "+s+" ", f.W-3-widthUpTo(session, f.W))
+		}
 	}
 	left.text("[", styleStatus)
-	left.text(m.Session, styleStatus)
+	left.text(session, styleStatus)
 	left.text("] ", styleStatus)
+	if left.cut {
+		return Layout{List: Span{left.x, left.x}} // the session took the row
+	}
+	return Layout{
+		Windows: list(f, y, left.x, left.end, f.W, m.Windows),
+		List:    Span{left.x, left.end},
+	}
+}
+
+// clipBytes is the least clip keeps of a string: more than any row needs
+// in practice.
+const clipBytes = 1024
+
+// clip is s cut to what a row w cells wide can show of it: clipBytes
+// bytes, or 16 per cell if that is more (a cell holds a character of up
+// to 17 code points, but rarely more than a few bytes). Text past that is
+// never read, so a huge name costs no more to draw than a long one.
+//
+// The cut falls between characters (grapheme clusters, split as lineedit
+// splits them), so no joiner or half a flag is left dangling at the end,
+// unless the first character alone is longer than the limit: then it is
+// cut inside, between code points. Finding the boundary reads at most
+// twice the limit. Bytes that aren't valid UTF-8 are characters of their
+// own, so a run of them is cut where the limit falls.
+func clip(s string, w int) string {
+	n := max(clipBytes, 16*w)
+	if len(s) <= n {
+		return s
+	}
+	n = runeCut(s, n)
+	// The last character starting before n, and where the character
+	// there really ends: segment from its start, reading no further than
+	// n bytes past it.
+	last := 0
+	for g, at := displaywidth.StringGraphemes(s[:n]), 0; g.Next(); {
+		last, at = at, at+len(g.Value())
+	}
+	if last == 0 {
+		return s[:n] // one character, longer than the limit
+	}
+	g := displaywidth.StringGraphemes(s[last:min(len(s), last+n)])
+	if g.Next() && last+len(g.Value()) > n {
+		return s[:last] // the cut fell inside it: leave it out
+	}
+	return s[:n]
+}
+
+// clipTail is s cut from the left, as clip cuts from the right, keeping
+// its end: for the indicators, which lose their left when the row is
+// short. The cut falls on a code point boundary; a character it splits
+// shows its part after the cut (zero-width marks there join nothing and
+// are dropped, see lineedit.Chars).
+func clipTail(s string, w int) string {
+	n := max(clipBytes, 16*w)
+	if len(s) <= n {
+		return s
+	}
+	i := len(s) - n
+	for k := 0; k < utf8.UTFMax-1 && i < len(s) && !utf8.RuneStart(s[i]); k++ {
+		i++
+	}
+	if !utf8.RuneStart(s[i]) {
+		i = len(s) - n // a run of stray continuation bytes: cut anywhere
+	}
+	return s[i:]
+}
+
+// runeCut is where to cut s, n bytes in: n, or the start of the code
+// point n falls inside. It looks back at most utf8.UTFMax-1 bytes, so a
+// run of stray continuation bytes (invalid UTF-8, each shown as U+FFFD)
+// is cut at n rather than erased.
+func runeCut(s string, n int) int {
+	for i := n; i > 0 && i > n-utf8.UTFMax; i-- {
+		if utf8.RuneStart(s[i]) {
+			if r, size := utf8.DecodeRuneInString(s[i:]); (r != utf8.RuneError || size > 1) && i+size > n {
+				return i
+			}
+			return n
+		}
+	}
+	return n
+}
+
+// list draws the window list ws along row y from column x0 up to end, and
+// returns the spans of the windows it drew (see Layout). full is where
+// the list's columns would end without the indicators.
+//
+// The list is laid out as one strip of entries, each followed by a
+// space, and the columns show as much of the strip as they can: all of
+// it from its left end when it fits (but for the space after the last
+// entry), else the part around the active window, as tmux 3.8 shows it
+// (measured from outside, with capture-pane):
+//
+//   - The active window's entry starts at column area/2 - width/2 of the
+//     area (its columns and the entry's, each halved rounding down),
+//     unless that leaves the left end of the strip inside the area (then
+//     the strip starts at the left) or its right end (then the strip ends
+//     at the right).
+//   - Where the strip goes on past the left of the area, '<' takes the
+//     area's first column; past its right, '>' takes its last. A mark
+//     takes a column only if at least one is left for the list: '<' needs
+//     two columns, '>' three.
+//   - A character only part of which falls inside, or under a mark, is
+//     not drawn; its columns stay blank.
+//
+// Unlike tmux:
+//
+//   - An active entry too wide to show whole between the marks starts at
+//     the area's left (just after '<' if windows precede it), so its index
+//     always shows; tmux centres it, showing only the middle of its name.
+//   - The indicators (the pending prefix, "reconnecting…") come and go,
+//     and the list doesn't move when they do: it is placed as if they
+//     weren't there, from x0 to full, then moved left only as far as it
+//     must be for the active entry to show whole before them (and the
+//     '>' that then marks the cut). tmux re-centres in what status-right
+//     leaves.
+//
+// Cost: finding the active window reads every Window (no text); beyond
+// that only the entries within about one row's width of it are measured
+// and drawn, each read no further than clip allows.
+func list(f *render.Frame, y, x0, end, full int, ws []Window) []Span {
+	area, wide := end-x0, full-x0
+	if area <= 0 || len(ws) == 0 {
+		return nil
+	}
+	a := 0 // the active window, or the first if none is
+	for i := range ws {
+		if ws[i].Active {
+			a = i
+			break
+		}
+	}
+	label := func(i int) string { return clip(ws[i].Label, f.W) }
+	// Columns are counted along the strip from the active entry's start.
+	// first is the first entry drawn (or that might be) and start where
+	// it begins: walk back until an entry starts at least a row's width
+	// before the active one, which no layout below shows past. Each entry
+	// walked is measured in full (as clipped): its start must be exact.
+	first, start := a, 0
+	for first > 0 && start > -wide {
+		first--
+		start -= entryWidth(first, ws[first], label(first), -1) + 1
+	}
+	before := -start // exact if first is 0; otherwise more than wide anyway
+	if first > 0 {
+		before = wide + 1
+	}
+	// after is the strip from the active entry's start to its end, and aw
+	// the active entry's width; either one, once past wide, is only known
+	// to be past it.
+	aw := entryWidth(a, ws[a], label(a), wide)
+	after := aw
+	for i := a + 1; i < len(ws) && after <= wide; i++ {
+		after += 1 + entryWidth(i, ws[i], label(i), wide)
+	}
+	v := place(wide, aw, before, after) // the strip's column shown in x0
+	if area < wide && before+after > area {
+		// The indicators cover the right of the list: move it left as
+		// far as the active entry and a '>' need, if it is cut there.
+		gt := v+area < after && area >= 3
+		if aw > v+area-btoi(gt) {
+			if aw <= area-2 {
+				v = max(v, min(aw-area+1, after-area))
+			} else {
+				v = place(area, aw, before, after)
+			}
+		}
+	}
+	var lt, gt bool
+	if before+after > area {
+		lt = v > -before && area >= 2
+		gt = v+area < after && area >= 3
+	}
+	s := strip{f: f, y: y, x0: x0 - v, lo: v, hi: v + area, pos: start}
+	if lt {
+		s.lo++
+	}
+	if gt {
+		s.hi--
+	}
 	var spans []Span
-	for i, w := range m.Windows {
+	for i := first; i < len(ws) && s.pos < s.hi; i++ {
+		w := ws[i]
 		// The space after a window is in the status style, as tmux's
 		// window-status-separator is, except after the active window,
 		// whose bold a space doesn't show.
@@ -111,20 +316,105 @@ func Draw(f *render.Frame, y int, m Model) []Span {
 		case w.Active:
 			st, flag, sep = styleActive, "*", styleActive
 		case w.Bell:
-			st, flag = styleBell, "!"
+			st, flag = styleBell, "!" // the active window never shows '!'
 		}
-		start := left.x
-		left.text(strconv.Itoa(i)+":", st)
-		left.text(w.Label, st)
-		left.text(flag, st) // * active, ! bell
-		end := left.x
-		left.text(" ", sep)
-		if end == start {
-			break // nothing of it drawn
+		s.from, s.to = -1, -1
+		s.text(strconv.Itoa(i)+":", st)
+		s.text(label(i), st)
+		s.text(flag, st)
+		if s.from >= 0 {
+			if spans == nil {
+				// Those before aren't drawn: empty. Each entry after
+				// takes at least three columns with its space.
+				spans = make([]Span, 0, i+min(len(ws)-i, area/3+1))
+			}
+			for len(spans) < i {
+				spans = append(spans, Span{}) // not drawn: empty
+			}
+			spans = append(spans, Span{s.from, s.to})
 		}
-		spans = append(spans, Span{start, end})
+		s.text(" ", sep)
+	}
+	if lt {
+		f.Set(x0, y, render.Cell{Text: "<", Width: 1, Style: styleStatus})
+	}
+	if gt {
+		f.Set(end-1, y, render.Cell{Text: ">", Width: 1, Style: styleStatus})
 	}
 	return spans
+}
+
+// place is the strip column (counted from the active entry's start) that
+// an area columns wide shows first, for an active entry aw wide with
+// before columns of the strip before it and after from its start on
+// (see list).
+func place(area, aw, before, after int) int {
+	switch {
+	case before+after <= area:
+		return -before // it all fits
+	case aw <= area-2:
+		return max(min(aw/2-area/2, after-area), -before)
+	case before > 0 && area >= 2:
+		return -1 // just after '<'
+	}
+	return 0
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// entryWidth is the width of window i's entry, its index, ':', label (w's,
+// as clipped) and flag, or more than limit if that is larger and limit
+// isn't negative: it then reads no further than limit cells' worth of
+// the label.
+func entryWidth(i int, w Window, label string, limit int) int {
+	n := 2 // a digit and ':'
+	for j := i; j >= 10; j /= 10 {
+		n++
+	}
+	if w.Active || w.Bell {
+		n++ // the flag
+	}
+	if limit < 0 {
+		return n + widthUpTo(label, int(^uint(0)>>1))
+	}
+	return n + widthUpTo(label, max(limit-n, 0))
+}
+
+// strip draws text laid out along a strip of columns, of which columns lo
+// up to hi (not included) show, column c at x0+c of row y. A character
+// is drawn only if it falls wholly inside; from and to are the screen
+// columns drawn since they were last reset, from -1 if none.
+type strip struct {
+	f        *render.Frame
+	y, x0    int
+	lo, hi   int
+	pos      int // the strip column of the next character
+	from, to int
+}
+
+// text lays s out at s.pos in style st, reading no further than s.hi.
+func (s *strip) text(t string, st render.Style) {
+	if s.pos >= s.hi {
+		return
+	}
+	for ch := range lineedit.Chars(t) {
+		cw := lineedit.CellWidth(ch)
+		if s.pos >= s.lo && s.pos+cw <= s.hi {
+			set(s.f, s.x0+s.pos, s.y, ch, cw, st)
+			if s.from < 0 {
+				s.from = s.x0 + s.pos
+			}
+			s.to = s.x0 + s.pos + cw
+		}
+		if s.pos += cw; s.pos >= s.hi {
+			return
+		}
+	}
 }
 
 // indicators draws s against the right edge of row y in at most room
@@ -195,16 +485,22 @@ func (l *line) put(ch string, st render.Style) bool {
 		l.cut = true
 		return false
 	}
-	if pic := lineedit.Picture(ch); pic != ch {
-		l.f.Set(l.x, l.y, render.Cell{Text: pic[:1], Width: 1, Style: st})
-		l.f.Set(l.x+1, l.y, render.Cell{Text: pic[1:], Width: 1, Style: st})
-	} else {
-		l.f.Set(l.x, l.y, render.Cell{Text: ch, Width: uint8(cw), Style: st})
-	}
+	set(l.f, l.x, l.y, ch, cw, st)
 	l.x += cw
 	if l.x >= l.end {
 		l.cut = true // full: stop reading
 		return false
 	}
 	return true
+}
+
+// set draws character ch, cw cells wide, at (x, y) in style st. A control
+// character shows as its picture, ^X.
+func set(f *render.Frame, x, y int, ch string, cw int, st render.Style) {
+	if pic := lineedit.Picture(ch); pic != ch {
+		f.Set(x, y, render.Cell{Text: pic[:1], Width: 1, Style: st})
+		f.Set(x+1, y, render.Cell{Text: pic[1:], Width: 1, Style: st})
+		return
+	}
+	f.Set(x, y, render.Cell{Text: ch, Width: uint8(cw), Style: st})
 }

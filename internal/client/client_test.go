@@ -197,13 +197,15 @@ func TestDetach(t *testing.T) {
 	}
 }
 
+// The prefix and a key bound to nothing goes back to the root table and
+// swallows the key, showing nothing, as tmux 3.8 does.
 func TestUnknownPrefixKey(t *testing.T) {
-	// The message keeps uv's spelling of the key, as before.
-	for k, msg := range map[string]string{"q": "unknown command: q", "F5": "unknown command: f5", "M-x": "unknown command: alt+x"} {
+	for _, k := range []string{"q", "F5", "M-x", "Escape", "Z"} {
 		c, rec := testClient(t, "ctrl+b")
+		c.dirty = false
 		press(c, "ctrl+b", k)
-		if c.message != msg || len(rec.calls) != 0 || c.table != "root" {
-			t.Errorf("%s: message %q, calls %v, table %q", k, c.message, rec.calls, c.table)
+		if c.message != "" || len(rec.calls) != 0 || c.table != "root" || !c.dirty {
+			t.Errorf("%s: message %q, calls %v, table %q, dirty %v", k, c.message, rec.calls, c.table, c.dirty)
 		}
 	}
 }
@@ -236,8 +238,8 @@ func TestSendPrefix(t *testing.T) {
 	c, rec = testClient(t, "ctrl+a")
 	press(c, "ctrl+b", "ctrl+a", "ctrl+b")
 	checkCalls(t, "ctrl+a prefix", rec.calls, call{"client.key", keyJSON(t, "ctrl+b")})
-	if c.message != "unknown command: ctrl+b" {
-		t.Errorf("message %q", c.message)
+	if c.message != "" || c.table != "root" {
+		t.Errorf("message %q, table %q", c.message, c.table)
 	}
 
 	// Not run by the prefix key, send-prefix sends the key parsed from
@@ -370,6 +372,9 @@ func TestDefaultBindings(t *testing.T) {
 		"MouseDown1Status": "select-window -t =",
 		"WheelUpStatus":    "previous-window",
 		"WheelDownStatus":  "next-window",
+		// Not tmux's: the wheel steps on the window list's other columns.
+		"WheelUpStatusDefault":   "previous-window",
+		"WheelDownStatusDefault": "next-window",
 		// tmux's, with quoted commands for its {} blocks.
 		"WheelUpPane":    `if-shell -F '#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}' 'send-keys -M' 'copy-mode -e'`,
 		"MouseDrag1Pane": `if-shell -F '#{||:#{pane_in_mode},#{mouse_any_flag}}' 'send-keys -M' 'copy-mode -M'`,
