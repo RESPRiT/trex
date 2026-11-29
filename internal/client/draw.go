@@ -323,6 +323,11 @@ func (c *Client) drawPane(f *render.Frame, lp *layout.Pane, win *rex.Window, cur
 		if err := ps.p.Render.Update(ps.p.Term); err != nil {
 			return err
 		}
+		// TODO: a mirror larger than its pane (another client sized it,
+		// window-size manual) is cut to its top-left, so its cursor row
+		// can be out of sight, where tmux would follow the cursor. Repro:
+		// a 60x20 client under manual views a pane a 100x30 client sized,
+		// after `seq 40` there: the prompt is below the last row shown.
 		cur, err := c.pd.Draw(f, ps.p.Render, r.X, r.Y, r.W, r.H, focused, render.Links{Term: ps.p.Term, Scope: lp.BlockID})
 		if err != nil {
 			return err

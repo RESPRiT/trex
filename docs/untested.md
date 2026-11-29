@@ -68,3 +68,7 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - `new-pane -M` when the new layer's answer comes after the release: the release's box is kept and sent once the layer is known; only the fake's immediate answer is tested.
 - Alt-drag on a floating pane whose program reports the mouse: the program gets the press and the release (measured from where the pane was at the press), not the drag; not tried live.
 - A floating pane's split dragged while its layer is moved or resized by keys: the split's lines are re-found in the layer's layout each motion; not tested.
+
+## window-size
+
+- A pane drawn at another client's size (smaller or larger than this client's area) under `manual`: only the claims are tested (the fake server); how such a pane is drawn is checked by eye in a live run only.

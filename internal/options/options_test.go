@@ -295,7 +295,7 @@ func TestOnlyIfUnsetAndToggle(t *testing.T) {
 // says why; tmux's other options are kept, with no effect.
 func TestClasses(t *testing.T) {
 	v := New()
-	for _, tc := range []struct{ name, value string }{{"mode-keys", "emacs"}, {"renumber-windows", "off"}} {
+	for _, tc := range []struct{ name, value string }{{"mode-keys", "emacs"}, {"renumber-windows", "off"}, {"window-size", "smallest"}, {"window-size", "largest"}} {
 		r := mustSet(t, v, tc.name, tc.value, Flags{})
 		if r.Refused == "" || r.Changed || v.String(tc.name) == tc.value {
 			t.Errorf("%s %s: %+v, now %q", tc.name, tc.value, r, v.String(tc.name))
@@ -303,6 +303,9 @@ func TestClasses(t *testing.T) {
 	}
 	if r := mustSet(t, v, "mode-keys", "vi", Flags{}); r.Refused != "" || r.Def.Class != Supported {
 		t.Errorf("mode-keys vi: %+v", r)
+	}
+	if r := mustSet(t, v, "window-size", "manual", Flags{}); r.Refused != "" || !r.Changed || v.String("window-size") != "manual" {
+		t.Errorf("window-size manual: %+v", r)
 	}
 	if r := mustSet(t, v, "history-limit", "50000", Flags{}); r.Def.Class != Accepted || !r.Changed || v.Number("history-limit") != 50000 {
 		t.Errorf("history-limit: %+v", r)

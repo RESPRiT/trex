@@ -55,6 +55,8 @@ import (
 //   - bell-action: which bells ring the outer terminal (bellRings): any,
 //     none, current (the active window's) or other (the other windows').
 //     The status line's bell mark doesn't depend on it.
+//   - window-size: latest or manual, read at each claim (claimMode);
+//     largest and smallest are refused.
 //   - status, status-position, status-style, status-bg, status-fg: the
 //     status line's row and colours (statusopts.go).
 //

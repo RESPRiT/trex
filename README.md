@@ -1002,7 +1002,12 @@ it or switches window; a pane nobody owns takes trex's size without
 being taken. One known limit: a key typed into a pane goes first to your
 Rex configuration, whose Lua bindings may act on it, say by switching
 windows; trex takes the panes it showed when you typed the key, and the
-window that key leads to only at your next use.
+window that key leads to only at your next use. Of tmux's
+`window-size` values trex has `latest` (the default) and `manual`; under
+`manual` trex takes no panes, and only asks for those nobody owns when it
+attaches, so another client's panes keep that client's size while it is
+attached (when it leaves, they take yours). To take them back before
+that, `set -g window-size latest`, then type a key.
 
 Hyperlinks (OSC 8) that programs print in a pane, such as those from
 `ls --hyperlink`, are passed on to your terminal, in copy mode too, if

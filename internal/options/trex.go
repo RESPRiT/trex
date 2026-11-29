@@ -50,4 +50,18 @@ var trexOptions = map[string]struct {
 	"status-style":    {},
 	"status-bg":       {},
 	"status-fg":       {},
+	// Whose size panes take (internal/client's claimMode): latest, or
+	// manual, where trex takes no panes; not largest or smallest.
+	// TODO: a value tmux doesn't have gets the same refusal, where tmux
+	// says "unknown value: bogus" (the generated table types window-size
+	// as a string, not a choice). Repro: set -g window-size bogus.
+	// TODO: set -a appends after the refusal check, so it stores a value
+	// that is neither, which claimMode reads as latest. Repro:
+	// set -ga window-size manual, then show -g window-size (latestmanual).
+	"window-size": {refuse: func(v string) string {
+		if v != "latest" && v != "manual" {
+			return v + " is not supported in trex"
+		}
+		return ""
+	}},
 }

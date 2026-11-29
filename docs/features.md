@@ -420,9 +420,9 @@ feature request.
 
 ### #40 Multiple clients per window size policy
 
-**Status Quo:** trex claims panes on attach and on use: a key or paste sent to a pane, or a command run here (tmux `window-size latest`). `claimMode` in internal/client is where a policy would decide.
+**Status Quo:** trex claims panes on attach and on use: a key or paste sent to a pane, or a command run here (tmux `window-size latest`). `claimMode` in internal/client is where the policy decides. Built (thin version): the `window-size` option takes `latest` (the default, as above) and `manual`, where attach only requests the panes nobody owns and use claims nothing; a reconnect requests either way. `largest` and `smallest` are refused ("not supported in trex"). A pane another client sized is drawn as it is, with no letterboxing.
 
-**Proposed Change:** Add an option for `smallest`/`manual`, or never claim (view at the owner's size, letterboxed).
+**Proposed Change:** Add an option for `smallest`/`manual`, or never claim (view at the owner's size, letterboxed). Not yet: `smallest`/`largest`, and letterboxing a pane sized by another client.
 
 **Reasoning:** Viewing without disturbing Rex.app's layout is sometimes what you want.
 

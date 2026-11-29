@@ -1189,11 +1189,32 @@ const (
 	claimUse                   // the user used this client (see use)
 )
 
-// claimMode is how trex claims for why: own_block's mode, or "" for no
-// claim. It is the one place a size policy decides.
-func claimMode(why claimReason) string {
+// claimMode is how trex claims for why under the window-size option
+// windowSize: own_block's mode, or "" for no claim. It is the one place
+// the size policy decides.
+//
+//   - latest (the default, as in tmux): attach and use take the visible
+//     panes, so they follow the client used last.
+//   - manual: nothing takes. Attach only requests the panes nobody owns,
+//     so a lone client still gets sized panes; use claims nothing, and
+//     panes another client owns stay at its size. Setting latest again
+//     takes them at the next use.
+//
+// Either way a new client after a reconnect only requests. trex refuses
+// the other values (internal/options, trexOptions), so windowSize is
+// one of the two.
+func claimMode(why claimReason, windowSize string) string {
+	manual := windowSize == "manual"
 	switch why {
-	case claimAttach, claimUse:
+	case claimAttach:
+		if manual {
+			return "request"
+		}
+		return "take"
+	case claimUse:
+		if manual {
+			return ""
+		}
 		return "take"
 	case claimReconnect:
 		return "request"
@@ -1212,10 +1233,12 @@ type pendingTake struct {
 	at    time.Time
 }
 
-// claim claims the visible panes for why, with claimMode's mode.
+// claim claims the visible panes for why, with claimMode's mode for the
+// window-size option.
 //
 // trex claims blocks (session.own_block) only when the user attaches, or
-// uses this client (see use); then it takes the visible panes. A new
+// uses this client (see use); then, under window-size latest, it takes
+// the visible panes. A new
 // client after a reconnect only requests what nobody owns. A view change
 // never claims: a block trex created is already its own, since the
 // server makes the creator the owner. A take still pending is not sent
@@ -1226,7 +1249,7 @@ type pendingTake struct {
 // "request" asks only for panes nobody owns, and isn't pending, since
 // nothing sends it again.
 func (c *Client) claim(why claimReason, owners map[string]string) {
-	mode := claimMode(why)
+	mode := claimMode(why, c.opt.String("window-size"))
 	if mode == "" {
 		return
 	}
@@ -1302,7 +1325,8 @@ func (c *Client) expireUse() {
 
 // use is the user using this client, which makes trex take the panes it
 // shows, so that they follow the client used last, like tmux's
-// window-size latest. These are use, and nothing else:
+// window-size latest (under window-size manual use takes nothing: see
+// claimMode). These are use, and nothing else:
 //
 //   - a key forwarded to the pane, a paste forwarded to the pane, and
 //     send-prefix run by the user here (Source.isUse): use takes the
