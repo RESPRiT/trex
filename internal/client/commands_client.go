@@ -31,7 +31,8 @@ func cmdRefreshClient(x *Ctx, _ *command.Args) error {
 // gets exactly what the terminal sent; otherwise it sends the key parsed
 // from the option. With the key None it sends nothing. Run by the user
 // here (Source.isUse), it is a key forwarded to the pane, so it takes the
-// panes first (use).
+// panes first (use). A prefix key Rex binds to a named Lua action runs
+// the action, as the key does when it isn't the prefix.
 func cmdSendPrefix(x *Ctx, a *command.Args) error {
 	k, name := x.c.prefix, x.c.prefixName
 	if a.Has('2') {
@@ -42,6 +43,11 @@ func cmdSendPrefix(x *Ctx, a *command.Args) error {
 	}
 	if ev, ok := x.Event.(uv.KeyPressEvent); ok && x.c.keyIs(uv.Key(ev), name) {
 		k = uv.Key(ev)
+	}
+	if b, ok := x.c.rexAction(k); ok {
+		// TODO: this runs the action whatever x.Src, and in a command list holds the rest until it answers.
+		x.runRexAction(b) // as the key would, unprefixed (handleKey)
+		return nil
 	}
 	if x.Src.isUse() {
 		x.c.use()

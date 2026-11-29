@@ -81,6 +81,15 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - A prompt open when the connection drops and trex reconnects: closed unanswered, as the server takes trex out; tested only with the fake.
 - Two apps showing the same prompt live (trex and Rex.app): the other's answer closes trex's with `client_prompt_ended`; measured with a probe app before step 1, not with Rex.app.
 - A pick with many items or long titles on a narrow terminal: rows are cut with …; only a 40-column fake screen is tested.
+- A key bound to a Lua action while an earlier action still runs without asking: keys typed meanwhile wait on the server behind the ordered `client.action`; not tried live.
+- An action run from a key that queues client actions (`rex.client.queue`): they are only logged; not tried live.
+- A binding's `args` passed to its action: only the fake's payload is checked (the private init.lua's actions ignore args).
+- A key whose Lua action sits under a sequence starting with it (Rex warns it can't fire): trex sends the key with `client.key`; only the fake's keymap is tested.
+- A Lua action on a key the legacy encoding names differently (ctrl+i arriving as Tab): matched by the kitty-protocol name only, as Lua functions are; not tried live.
+- A config reload that adds or removes a key's Lua action: refetched by the existing `keymap_changed` path; not tried live for actions.
+- Keys typed right after an action key, before its prompt arrives: they go to the pane after the prompt ends (they wait behind the ordered `client.action`); not tried live.
+- Holding an action key: each auto-repeat runs the action again; not tried live.
+- A key pressed between a config reload and the keymap refetch can run an action that no longer exists: the `not_found` is flashed; not tested.
 
 ## Display panes
 

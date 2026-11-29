@@ -7,6 +7,8 @@ import (
 	"log"
 	"slices"
 
+	uv "github.com/charmbracelet/ultraviolet"
+
 	"github.com/RESPRiT/trex/internal/keys"
 )
 
@@ -15,11 +17,21 @@ import (
 //
 // trex sends Rex every key that isn't its prefix, a binding in its root
 // table, or a key for a pane mode, with client.key, where a Lua function
-// bound to that one key sees it first. Nothing else in the keymap runs
-// in trex: trex never sends a key sequence (client.key's prefix), and it
-// performs none of a client's actions (pane.split and the like). So a
-// binding trex shadows is a single key bound to a Lua function (the
-// keymap's client.key.forward) that is trex's prefix or a root table key.
+// bound to that one key sees it first. A key bound alone to a named Lua
+// action (rex.bind("f6", "name") for a rex.action) doesn't reach the
+// action that way: client.key gives it to the block and answers
+// handled false, as for an unbound key. Running the action is the
+// client's job, so trex runs it with client.action instead of sending
+// the key (runRexAction); its prompts then come to trex (luaprompt.go).
+// Nothing else in the keymap runs in trex: trex never sends a key
+// sequence (client.key's prefix), and it performs none of a client's
+// actions (pane.split and the like) or a block's (com.superlogical....).
+// So a binding trex shadows is a single key bound to a Lua function (the
+// keymap's client.key.forward) or a Lua action that is trex's prefix or
+// a root table key.
+//
+// TODO: a key bound to a block action could run with client.action the
+// same way; only Lua actions do.
 //
 // The keymap is fetched when the loop starts, again after every
 // reconnect (the server may have restarted), and when the server says it
@@ -35,6 +47,8 @@ type rexBinding struct {
 	Action string   `json:"action"`
 	Source string   `json:"source"`
 	Mode   string   `json:"mode"`
+	// Args are the action's arguments, as the binding gives them.
+	Args json.RawMessage `json:"args"`
 }
 
 // keymapReply is the part of a client.keymap result trex uses.
@@ -45,6 +59,14 @@ type keymapReply struct {
 		Source   string `json:"source"`
 		Message  string `json:"message"`
 	} `json:"diagnostics"`
+	// Actions are the server's (server_actions all): those of kind lua
+	// are the named Lua actions trex runs for a key; those of kind block
+	// are blocks' actions and methods, which trex doesn't run but which
+	// decide their key (setKeymap).
+	Actions []struct {
+		Name string `json:"name"`
+		Kind string `json:"kind"`
+	} `json:"actions"`
 	Config struct {
 		Path string `json:"path"`
 		Hash string `json:"hash"`
@@ -70,6 +92,12 @@ type keymapState struct {
 	// protocol's) of the keys bound alone to a Lua function, which must
 	// reach Rex as they are (forKitty).
 	forwards map[string]bool
+	// actions are the bindings, by the same names, of keys bound alone
+	// to a named Lua action, which trex runs with client.action.
+	actions map[string]rexBinding
+	// lua are the names of the configuration file's Lua actions, block
+	// those of blocks' actions and methods.
+	lua, block map[string]bool
 	// logged is what the last fetch logged, so a fetch that finds the
 	// same logs nothing.
 	logged []string
@@ -89,7 +117,7 @@ func (c *Client) fetchKeymap() {
 		return
 	}
 	km.inflight, km.again = c.sessionState, false
-	request(c, "client.keymap", map[string]any{"server_actions": "none"}, func(r keymapReply, err error) {
+	request(c, "client.keymap", map[string]any{"server_actions": "all"}, func(r keymapReply, err error) {
 		km.inflight = nil
 		switch {
 		case err == nil:
@@ -112,11 +140,49 @@ func (c *Client) fetchKeymap() {
 func (c *Client) setKeymap(r keymapReply) {
 	km := &c.keymap
 	km.fetched, km.bindings, km.hash, km.path = true, r.Bindings, r.Config.Hash, r.Config.Path
-	km.forwards = map[string]bool{}
+	km.lua, km.block = map[string]bool{}, map[string]bool{}
+	for _, a := range r.Actions {
+		switch a.Kind {
+		case "lua":
+			km.lua[a.Name] = true
+		case "block":
+			km.block[a.Name] = true
+		}
+	}
+	// The bindings come in the order to try them: on each key, the
+	// first that trex can perform (a Lua function or action) is the one.
+	// A block's action is available too, though trex doesn't run it: one
+	// above decides the key, which goes to client.key as before. A
+	// client action (pane.split), which trex doesn't offer, is skipped.
+	// A sequence above a key's own binding hides an action's (Rex warns
+	// of it), as trex sends no sequences; a Lua function's still gets
+	// the key alone from client.key.
+	km.forwards, km.actions = map[string]bool{}, map[string]rexBinding{}
+	decided, seq := map[string]bool{}, map[string]bool{}
 	for _, b := range r.Bindings {
-		if len(b.Keys) == 1 && b.Action == keymapForward && b.Mode == "" {
-			if names, ok := keys.FromRex(b.Keys[0]); ok {
-				km.forwards[names[0]] = true
+		if b.Mode != "" || len(b.Keys) == 0 {
+			continue
+		}
+		names, ok := keys.FromRex(b.Keys[0])
+		if !ok {
+			continue
+		}
+		n := names[0]
+		switch {
+		case len(b.Keys) > 1:
+			// TODO: a sequence trex can't perform still hides a single-key action below it.
+			// TODO: with a sequence, an action and a function stacked on one key, the function loses its unchanged passthrough (forKitty).
+			seq[n] = true
+		case decided[n]:
+		case len(b.Keys) == 1 && km.block[b.Action]:
+			decided[n] = true
+		case !c.rexRuns(b):
+		case b.Action == keymapForward:
+			decided[n], km.forwards[n] = true, true
+		default:
+			decided[n] = true
+			if !seq[n] {
+				km.actions[n] = b
 			}
 		}
 	}
@@ -168,6 +234,50 @@ func (c *Client) logKeymap() {
 // alone to a Lua function.
 func (c *Client) rexForwards(name string) bool { return c.keymap.forwards[name] }
 
+// rexRuns reports whether b can fire in trex, unless trex takes its key:
+// a single key outside every mode, bound to a Lua function or action.
+func (c *Client) rexRuns(b rexBinding) bool {
+	return len(b.Keys) == 1 && b.Mode == "" && (b.Action == keymapForward || c.keymap.lua[b.Action])
+}
+
+// rexAction returns the binding of the named Lua action Rex binds k
+// alone to, if it does: trex runs it rather than send k.
+func (c *Client) rexAction(k uv.Key) (rexBinding, bool) {
+	b, ok := c.keymap.actions[keys.Name(k)]
+	return b, ok
+}
+
+// runRexAction runs b's Lua action with client.action, as Rex.app does
+// for its key: on the session's focused block, as client.key would send
+// the key. A view-changing call (goView), since the action may change
+// the layout. It has no timeout of trex's: the server ends an action
+// after 30 s, and one may wait that long on its prompt. The server's
+// refusal or the action's error is flashed (handleAsyncErr).
+//
+// TODO: the client actions the action asks for (rex.client.queue) are
+// only logged; trex performs none of a client's actions.
+func (x *Ctx) runRexAction(b rexBinding) {
+	p := map[string]any{"action": b.Action, "origin": "key", "session_id": x.c.session}
+	if len(b.Args) > 0 && string(b.Args) != "null" {
+		p["args"] = b.Args
+	}
+	x.goViewThen("client.action", p, func(result json.RawMessage, err error) {
+		if err != nil {
+			return
+		}
+		var r struct {
+			ClientActions []struct {
+				Action string `json:"action"`
+			} `json:"client_actions"`
+		}
+		if json.Unmarshal(result, &r) == nil {
+			for _, a := range r.ClientActions {
+				log.Printf("Rex action %s asked for client action %s: not in trex", rexText(b.Action), rexText(a.Action))
+			}
+		}
+	})
+}
+
 // keymapChanged handles keymap_changed: a new hash means a new keymap.
 func (c *Client) keymapChanged(payload json.RawMessage) {
 	var p struct {
@@ -183,11 +293,11 @@ func (c *Client) keymapChanged(payload json.RawMessage) {
 }
 
 // rexShadow reports what of trex's takes b's key, if b is a single key
-// bound to a Lua function: shadowPrefix or shadowRoot, and the key's
-// name. It is shadowNone for any other binding, which can't fire in trex
-// anyway.
+// bound to a Lua function or action (rexRuns): shadowPrefix or
+// shadowRoot, and the key's name. It is shadowNone for any other
+// binding, which can't fire in trex anyway.
 func (c *Client) rexShadow(b rexBinding) (shadow, string) {
-	if len(b.Keys) != 1 || b.Action != keymapForward || b.Mode != "" {
+	if !c.rexRuns(b) {
 		return shadowNone, ""
 	}
 	names, ok := keys.FromRex(b.Keys[0])
@@ -229,13 +339,19 @@ const (
 )
 
 // rexStatus is what help says of b: why it doesn't fire in trex, or "".
+//
+// TODO: a Lua function's binding is shown as firing when an action above it on its key is what runs.
+// TODO: the prefix check precedes the hidden check, so an action hidden by a sequence shows "press it twice".
+// TODO: an action on a key trex can't name is shown as "hidden by a binding above".
+// TODO: "client action: not in trex" also labels block actions and unknown names.
+// TODO: the shadow log's "press it twice to send it to Rex" reads oddly for an action, which trex runs.
 func (c *Client) rexStatus(b rexBinding) string {
 	switch {
 	case b.Mode != "":
 		return "mode " + rexText(b.Mode) + ": not in trex"
 	case len(b.Keys) != 1:
 		return "key sequence: not in trex"
-	case b.Action != keymapForward:
+	case !c.rexRuns(b):
 		return "client action: not in trex"
 	}
 	sh, name := c.rexShadow(b)
@@ -246,6 +362,12 @@ func (c *Client) rexStatus(b rexBinding) string {
 		return "taken by trex's prefix"
 	case shadowRoot:
 		return "shadowed by a trex root binding"
+	}
+	if b.Action != keymapForward {
+		if ab, ok := c.keymap.actions[name]; !ok || ab.Source != b.Source || ab.Action != b.Action {
+			return "hidden by a binding above"
+		}
+		return ""
 	}
 	if name != "" {
 		if k, err := keys.Parse(name); err == nil {

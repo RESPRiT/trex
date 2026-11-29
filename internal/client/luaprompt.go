@@ -213,7 +213,7 @@ func luaPromptLabel(c *Client, lp *luaPrompt) string {
 // rex.action defined it, made safe to draw.
 //
 // TODO: the title client.keymap lists for it would read better; the
-// keymap fetch (keymap.go) doesn't keep the actions yet.
+// keymap fetch (keymap.go) keeps only which actions are Lua's.
 func (c *Client) luaActionName(action string) string { return rexText(action) }
 
 // answerLuaPrompt answers lp with result and forgets it. The overlay

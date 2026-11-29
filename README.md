@@ -624,17 +624,20 @@ effect); of the colours, tmux's names (with `bright` and `theme`),
 the defaults; and `-s`, `-t`, `-k` and a template (tmux runs
 `select-pane` by default, which is what trex does) are not supported.
 
-Of Rex's own bindings, only a single key bound to a Lua function fires
-through trex: trex sends Rex every key it doesn't use itself, with
-`client.key`, where those functions see it first. (trex sends ctrl+i,
+Of Rex's own bindings, only a single key bound to a Lua function or to
+an `init.lua` action (`rex.bind("f6", "my_action")`) fires through
+trex: trex sends Rex every key it doesn't use itself, with
+`client.key`, where those functions see it first, and for a key bound
+to an action it runs the action instead, as Rex.app does. (trex sends ctrl+i,
 ctrl+m and ctrl+[ as Tab, Enter and Escape to a program that hasn't
 asked for the kitty keyboard protocol, as a legacy terminal would,
 except when Rex binds the key to a function: then it goes as it is.) A key sequence
 (`ctrl+b>c`) never fires, since trex sends keys one at a time, and nor
 does a binding to a client action (`pane.split` and the like), which a
-client such as Rex.app performs and trex doesn't. trex's prefix key
+client such as Rex.app performs and trex doesn't, or to a block's
+action (`com.superlogical.terminal.reset`). trex's prefix key
 takes precedence over Rex's binding on it, which fires only when you
-press the prefix twice (trex then sends the key on); any root table
+press the prefix twice (trex then sends the key on, or runs the action); any root table
 binding takes precedence over Rex's, and while a pane is in copy mode
 its keys never reach Rex. The help marks each Rex binding that can't
 fire and why, and each one trex shadows is logged (`TREX_LOG`) when
@@ -658,10 +661,10 @@ own text as a table with a `text` field, as Rex's protocol has it.)
 The prefix waits while a question
 is open, and one that comes while help or the prompt is open shows once
 it closes. A question closes by itself when it times out or another
-device answers or cancels it, and a message says which. Today only actions run some other way ask trex, such as
-`rex do ACTION` in a pane or a binding in Rex.app: trex doesn't run a
-key bound to a Lua action itself, and Rex doesn't let a key bound to a
-Lua function ask at all.
+device answers or cancels it, and a message says which. Actions run
+from a key in trex ask trex, as do those run some other way, such as
+`rex do ACTION` in a pane or a binding in Rex.app; Rex doesn't let a
+key bound to a Lua function ask at all.
 
 The mouse is on, as with tmux's `mouse` option (on by default in tmux
 3.8); `-mouse=false` leaves it to your terminal, and `set -g mouse
@@ -1234,5 +1237,5 @@ make linux-amd64   # dist/trex-linux-amd64, cross-compiled with zig cc
 
 ## Not yet
 
-Connecting to a remote server directly (over Tailscale), images, running
-keys bound to Lua actions, and a session picker.
+Connecting to a remote server directly (over Tailscale), images, and a
+session picker.

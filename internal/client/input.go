@@ -314,7 +314,8 @@ func (c *Client) isPrefix(k uv.Key) bool { return c.prefixOf(k) != "" }
 // pending table (after the prefix) gets the key; otherwise the prefix
 // switches to the prefix table, and the key goes to the focused pane's
 // mode table if it has a mode, then the root table. Only the root table
-// forwards unbound keys to the pane. During a repeat (repeat.go) only a
+// forwards unbound keys to the pane, or runs the named Lua action Rex
+// binds one to. During a repeat (repeat.go) only a
 // repeatable key comes here with the table pending: handleInput ends the
 // repeat for any other key first. A key the pending table doesn't bind
 // keeps the prefix pending if it is a prefix key (tmux 3.8, measured:
@@ -365,6 +366,14 @@ func (c *Client) handleKey(k uv.Key) {
 	}
 	if b := c.binding("root", name); b != nil {
 		c.runBinding(SrcKey, b, k)
+		return
+	}
+	if b, ok := c.rexAction(k); ok {
+		// Rex binds the key to a named Lua action, which client.key
+		// wouldn't run (keymap.go).
+		// TODO: holding the key runs the action once per auto-repeat; the keymap's repeats flag is unused.
+		c.dirty = true
+		c.newCtx(SrcKey).runRexAction(b)
 		return
 	}
 	c.use()

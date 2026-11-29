@@ -236,7 +236,7 @@ func TestListKeys(t *testing.T) {
 	})
 }
 
-// The keymap is fetched with server_actions none, its shadowed bindings
+// The keymap is fetched with server_actions all, its shadowed bindings
 // logged, its problems logged, nothing flashed; help marks each binding
 // and shows nothing unsafe.
 func TestKeymapFetch(t *testing.T) {
@@ -248,7 +248,7 @@ func TestKeymapFetch(t *testing.T) {
 		h := openedHelp(t, c)
 		n := len(h.lines)
 		fetchTestKeymap(t, c, rec)
-		checkCalls(t, "fetch", rec.requests, call{"client.keymap", `{"server_actions":"none"}`})
+		checkCalls(t, "fetch", rec.requests, call{"client.keymap", `{"server_actions":"all"}`})
 		if got := logs.matching("prefix key"); len(got) != 1 || got[0] != "Rex binding ctrl+b (init.lua:2) is taken by trex's prefix key C-b: press it twice to send it to Rex" {
 			t.Errorf("shadow log %q", got)
 		}
