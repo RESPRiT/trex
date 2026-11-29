@@ -48,6 +48,10 @@ type Result struct {
 	Dups []string
 	top  []int32 // ComputeWindow's z-buffer: see Top
 	once *dedup  // the blocks placed so far, shared by a window's layers
+
+	lines  []Border     // every drawn split line, in tree order (parents first)
+	splits []*rex.Split // the split of each line
+	root   *rex.Node
 }
 
 // dedup is the blocks placed so far in a window's layout, and the places
@@ -157,6 +161,11 @@ func (r *Result) Visible(block string) bool {
 // floating layers and borders, and so the same answer from Top at every
 // cell. It is cheap next to reflect.DeepEqual: it compares slices, never
 // following a pointer but a Float's Lay.
+//
+// It compares what is drawn, not what the borders name: two Results
+// that draw the same may still differ in their lines' split IDs, exact
+// ratios or side minimums (FindBorder's Border), so don't keep an old
+// Result in place of a new one that is Equal to it for border lookups.
 func (r *Result) Equal(o *Result) bool {
 	if r == nil || o == nil {
 		return r == o
@@ -228,6 +237,7 @@ func Compute(w *rex.Window, area Rect) *Result {
 	if tiled == nil || tiled.Layout == nil {
 		return res
 	}
+	res.root = tiled.Layout
 	res.place(tiled.Layout, area)
 	return res
 }
@@ -375,6 +385,7 @@ func (res *Result) place(n *rex.Node, r Rect) {
 			res.place(&s.Before, r)
 			return
 		}
+		res.addLine(s, Rect{r.X, r.Y + before, r.W, 1}, r)
 		res.place(&s.Before, Rect{r.X, r.Y, r.W, before})
 		res.markRow(r.Y+before, r.X, r.W)
 		res.place(&s.After, Rect{r.X, r.Y + before + 1, r.W, after})
@@ -385,17 +396,83 @@ func (res *Result) place(n *rex.Node, r Rect) {
 		res.place(&s.Before, r)
 		return
 	}
+	res.addLine(s, Rect{r.X + before, r.Y, 1, r.H}, r)
 	res.place(&s.Before, Rect{r.X, r.Y, before, r.H})
 	res.markCol(r.X+before, r.Y, r.H)
 	res.place(&s.After, Rect{r.X + before + 1, r.Y, after, r.H})
 }
 
+// addLine records split s, drawn as line inside rect r.
+func (res *Result) addLine(s *rex.Split, line, r Rect) {
+	res.lines = append(res.lines, newBorder(s, line, r))
+	res.splits = append(res.splits, s)
+}
+
+// newBorder is split s's Border, its line drawn at line in rect r.
+func newBorder(s *rex.Split, line, r Rect) Border {
+	col := s.Direction != "vertical"
+	return Border{
+		SplitID:   s.SplitID,
+		Direction: s.Direction,
+		Before:    edgeBlock(&s.Before, false),
+		After:     edgeBlock(&s.After, true),
+		Ratio:     s.Ratio,
+		Line:      line,
+		Split:     r,
+		MinBefore: minExtent(&s.Before, col),
+		MinAfter:  minExtent(&s.After, col),
+	}
+}
+
+// minExtent is the fewest cells n needs along an axis (columns if col,
+// else rows) for Compute to draw every pane in it, whatever its ratios
+// in that direction: a pane needs 1, a split along the axis both sides
+// and its line, a split across it the larger side. It is a lower bound:
+// see Border.MinBefore.
+//
+// TODO: Compute divides an inner split by its ratio, not by its sides'
+// minimums, so a side at its minimum can still hide a pane: repro:
+// x/(y/w) at 5 rows with the inner ratio 0.9 gives w no row.
+func minExtent(n *rex.Node, col bool) int {
+	if n.Split == nil {
+		return 1
+	}
+	b, a := minExtent(&n.Split.Before, col), minExtent(&n.Split.After, col)
+	if (n.Split.Direction != "vertical") == col {
+		return b + 1 + a
+	}
+	return max(b, a)
+}
+
+// edgeBlock returns a block of n's subtree next to the border beside it:
+// the first leaf (before sides all the way down) when first is set,
+// otherwise the last.
+func edgeBlock(n *rex.Node, first bool) string {
+	for n.Split != nil {
+		if first {
+			n = &n.Split.Before
+		} else {
+			n = &n.Split.After
+		}
+	}
+	return n.BlockID
+}
+
 // divide splits n cells into before, a one-cell border, and after. It fails
-// when there is no room for both sides.
+// when there is no room for both sides. before is round((n-1)*ratio),
+// kept within [1, n-2], so that each side has a cell; RatioFor is its
+// inverse. The ratio is clamped to [0, 1] first, which changes no result
+// (the clamp to [1, n-2] did as much) but keeps the rounding defined
+// for ±Inf and huge ratios on every platform; NaN, which JSON can't
+// carry, divides evenly.
 func divide(n int, ratio float64) (before, after int, ok bool) {
 	if n < 3 {
 		return 0, 0, false
 	}
+	if math.IsNaN(ratio) {
+		ratio = 0.5
+	}
+	ratio = min(max(ratio, 0), 1)
 	avail := n - 1
 	before = int(math.Round(float64(avail) * ratio))
 	before = min(max(before, 1), avail-1)
@@ -458,4 +535,439 @@ func (res *Result) BorderRune(x, y int) rune {
 // including diagonally, so the focused pane's border can be highlighted.
 func Adjacent(r Rect, x, y int) bool {
 	return x >= r.X-1 && x <= r.X+r.W && y >= r.Y-1 && y <= r.Y+r.H
+}
+
+// Border is one split's border line in a computed layout: the line of
+// cells Compute draws between the split's two sides. Nothing in it is
+// particular to the tiled layer: a Result for a floating layer's split
+// tree would give the same.
+//
+// It names the split two ways. SplitID is the server's ID, which stays the
+// same while the split exists (session.view; populated and stable on the
+// current server, API revision 24), so it finds the same split in a later
+// Result (Result.Border) after the view changes, as it may between a mouse
+// press and the next motion. Before and After are a block on each side of
+// the line, which is what session.resize_pane takes: the server picks the
+// innermost split in Direction with Before on its before side and After
+// on its after side. Any block of each side names this split and only it,
+// since no other split has them on opposite sides; these are the blocks
+// of each side nearest the line. For a view without split IDs,
+// Result.BorderBetween(Before, After) finds the split again.
+//
+// Line and Split are where the split is now, for this Result's area; Ratio
+// is the ratio the view gave. Read them from a fresh Result after a view
+// change: another client, a window resize or a closed pane can move the
+// line or remove the split.
+type Border struct {
+	SplitID string
+	// Direction is the split's direction as the view gives it:
+	// "vertical" for one side above the other, so the line is a row;
+	// anything else ("horizontal") for side by side, so the line is a
+	// column, as Compute draws it.
+	Direction     string
+	Before, After string
+	Ratio         float64
+	Line          Rect // the line's cells: one column (W 1) or one row (H 1)
+	Split         Rect // the cells the split divides, the line included
+	// MinBefore and MinAfter are the fewest cells each side needs along
+	// the line's axis for Compute to draw all its panes (minExtent): 1
+	// for a pane, both sides and the line for a split along the axis,
+	// the larger side for one across it. RatioFor keeps the line within
+	// them, so moving it never takes a side below what its own nesting
+	// needs. They are a lower bound, not a guarantee: Compute divides an
+	// inner split by its ratio, not by its sides' minimums, so a side at
+	// its minimum still loses a pane when an inner split along the axis
+	// has a ratio far from even (x/(y/w) at 5 rows with the inner ratio
+	// 0.9 gives w no row). A side whose minimum is at most 3 (no more
+	// than one split along the axis on any path down it) is always
+	// drawn whole at its minimum or more.
+	MinBefore, MinAfter int
+}
+
+// Vertical reports whether the line is a column, between a left and a
+// right side (a "horizontal" split).
+func (b Border) Vertical() bool { return b.Direction != "vertical" }
+
+// Pos is the line's position: its column if Vertical, else its row.
+func (b Border) Pos() int {
+	if b.Vertical() {
+		return b.Line.X
+	}
+	return b.Line.Y
+}
+
+// span returns the split's first cell and its length along the axis the
+// line moves on.
+func (b Border) span() (start, n int) {
+	if b.Vertical() {
+		return b.Split.X, b.Split.W
+	}
+	return b.Split.Y, b.Split.H
+}
+
+// Cells is the number of cells the before side gets with ratio, as
+// Compute lays it out in the split's current size: 0 for a split too
+// small to divide; for NaN, the cells it has now.
+func (b Border) Cells(ratio float64) int {
+	start, n := b.span()
+	if math.IsNaN(ratio) && n >= 3 {
+		return b.Pos() - start
+	}
+	before, _, ok := divide(n, ratio)
+	if !ok {
+		return 0
+	}
+	return before
+}
+
+// RatioFor is the ratio that gives the before side exactly before cells
+// in the split's current size, the inverse of Compute's rounding:
+// before/(n-1) for a split n cells across (the line takes one), which
+// Compute puts exactly there (the round trip is exact, not within a
+// cell). before is clamped to [MinBefore, n-1-MinAfter], and always to
+// [1, n-2], so the ratio is inside (0, 1) as session.resize_pane
+// requires. Where the split is already too small for both minimums, the
+// range widens to take in where the line is now: the line may stay, or
+// move to give the short side more, never less.
+func (b Border) RatioFor(before int) float64 {
+	start, n := b.span()
+	avail := n - 1
+	if avail < 2 {
+		return b.Ratio // never drawn so: Compute needs 3 cells
+	}
+	lo, hi := max(b.MinBefore, 1), avail-max(b.MinAfter, 1)
+	if cur := b.Pos() - start; cur >= 1 && cur <= avail-1 {
+		lo, hi = min(lo, cur), max(hi, cur)
+	}
+	lo, hi = max(lo, 1), min(hi, avail-1)
+	before = min(max(before, lo), hi)
+	return float64(before) / float64(avail)
+}
+
+// RatioAt is the ratio that puts the line at pos: a column for a Vertical
+// border, a row otherwise, in the Result's absolute coordinates, clamped
+// as RatioFor clamps. A drag uses DragRatios, which calls it for each
+// line it moves.
+func (b Border) RatioAt(pos int) float64 {
+	start, n := b.span()
+	pos = min(max(pos, start-1), start+n) // no overflow; RatioFor clamps
+	return b.RatioFor(pos - start)
+}
+
+// Shift is the ratio that moves the line by cells (negative: left or up),
+// clamped as RatioFor clamps.
+func (b Border) Shift(cells int) float64 {
+	start, n := b.span()
+	cells = min(max(cells, -n), n) // no overflow: Shift(math.MaxInt)
+	return b.RatioFor(b.Pos() - start + cells)
+}
+
+// FindBorder reports which split's line the cell (x, y) is on. It is ok
+// exactly when IsBorder(x, y): the window's outer edge, pane cells, a
+// zoomed layout and a split too small to divide (which Compute doesn't
+// draw) have none. Whether the cell is visible is the caller's question:
+// a border cell under a floating pane is still a border cell here.
+//
+// Every border cell belongs to exactly one line: a split's line runs the
+// whole length of the split, and the splits inside each side stop at it,
+// so a junction (├ ┤ ┬ ┴ ┼) belongs to the line that runs through it,
+// the outer split's, never to the one that ends against it. That is the
+// cell tmux's layout_search_by_border finds; FindBorders adds the lines
+// tmux also drags from a junction.
+//
+// It allocates nothing: it is meant for every mouse motion.
+func (r *Result) FindBorder(x, y int) (Border, bool) {
+	if i := r.lineAt(x, y); i >= 0 {
+		return r.lines[i], true
+	}
+	return Border{}, false
+}
+
+// lineAt returns the index of the line holding (x, y), or -1.
+func (r *Result) lineAt(x, y int) int {
+	for i := range r.lines {
+		if r.lines[i].Line.Contains(x, y) {
+			return i
+		}
+	}
+	return -1
+}
+
+// FindBorders appends to dst the lines a press at (x, y) picks up, as
+// tmux 3.4 picks them for a drag's first motion
+// (cmd_resize_pane_mouse_update): FindBorder's line for the cell itself
+// and for each of its four neighbours, each once, the cell's own first.
+// So a press on a junction, or on the end of a line next to another
+// line, drags both; a press on the middle of a line drags that line
+// alone. It appends nothing when the cell is not a border cell. With
+// room in dst it allocates nothing.
+//
+// The set is fixed at the press, where tmux picks again at the previous
+// pointer position on every motion, so this is tmux's set for the first
+// motion only. Move the set with DragRatios on each motion; a line of it
+// that the current Result no longer draws (Border(id) false: hidden by a
+// window too small, or its split closed) is skipped for that motion,
+// which doesn't end the drag.
+func (r *Result) FindBorders(x, y int, dst []Border) []Border {
+	own := r.lineAt(x, y)
+	if own < 0 {
+		return dst
+	}
+	dst = append(dst, r.lines[own])
+	var seen [5]int
+	seen[0] = own
+	n := 1
+	for _, d := range [4][2]int{{0, 1}, {1, 0}, {0, -1}, {-1, 0}} {
+		i := r.lineAt(x+d[0], y+d[1])
+		if i < 0 || slices.Contains(seen[:n], i) {
+			continue
+		}
+		seen[n] = i
+		n++
+		dst = append(dst, r.lines[i])
+	}
+	return dst
+}
+
+// Border returns the line of the split with id, if this Result draws it:
+// the way to find a Border again after the view changes. An empty id
+// finds nothing.
+func (r *Result) Border(id string) (Border, bool) {
+	if id == "" {
+		return Border{}, false
+	}
+	for i := range r.lines {
+		if r.lines[i].SplitID == id {
+			return r.lines[i], true
+		}
+	}
+	return Border{}, false
+}
+
+// BorderBetween returns the line of the split with before in its before
+// subtree and after in its after subtree, the two blocks' lowest common
+// ancestor when it separates them that way, if this Result draws it: the
+// split session.resize_pane picks for the pair, and the way to find a
+// Border again for a view without split IDs. It still finds the split
+// after a pane next to the line has been split, since the blocks stay
+// on their sides.
+func (r *Result) BorderBetween(before, after string) (Border, bool) {
+	if r.root == nil || before == "" || after == "" || before == after {
+		return Border{}, false
+	}
+	s := separating(r.root, before, after)
+	if s == nil {
+		return Border{}, false
+	}
+	for i, l := range r.splits {
+		if l == s {
+			return r.lines[i], true
+		}
+	}
+	return Border{}, false
+}
+
+// separating returns the split under n with before in its before
+// subtree and after in its after subtree, or nil.
+func separating(n *rex.Node, before, after string) *rex.Split {
+	for n.Split != nil {
+		s := n.Split
+		bb, ab := holds(&s.Before, before), holds(&s.Before, after)
+		switch {
+		case bb && ab:
+			n = &s.Before
+		case !bb && !ab:
+			n = &s.After
+		case bb && holds(&s.After, after):
+			return s
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+// holds reports whether block is a leaf under n.
+func holds(n *rex.Node, block string) bool {
+	if n.Split == nil {
+		return n.BlockID == block
+	}
+	return holds(&n.Split.Before, block) || holds(&n.Split.After, block)
+}
+
+// Target is a line a drag moves and the ratio to ask for it: pass both to
+// session.resize_pane as they are (the client's setSplitRatio). Border is
+// the line where it is once the lines before it in the drag (its
+// ancestors) have moved: its Split is the split's rectangle then, which
+// the ratio is relative to.
+type Target struct {
+	Border Border
+	Ratio  float64
+}
+
+// DragRatios appends to dst the ratios that move lines, the set a press
+// picked up (FindBorders, kept from the press), by the pointer's
+// movement since the press, dx columns and dy rows: a Vertical line to
+// its column at the press plus dx, any other to its row plus dy, each
+// clamped as RatioFor clamps. The lines are taken in tree order, parents
+// first, whatever their order in lines, and each one's ratio is computed
+// in the layout its ancestors' new ratios make, so two parallel lines
+// dragged together (an outer split's and one inside its side) both land
+// on the pointer, where ratios all taken from this layout would move the
+// inner one about twice as far. That matches tmux 3.4, which moves each
+// line by the pointer's motion.
+//
+// This Result is the layout of the current view, each motion: lines it
+// doesn't draw are skipped (see FindBorders). A line is found by its
+// SplitID, or without one by its Before and After (BorderBetween). It
+// allocates nothing beyond dst.
+func (r *Result) DragRatios(lines []Border, dx, dy int, dst []Target) []Target {
+	if r.root == nil || len(lines) == 0 {
+		return dst
+	}
+	return dragNode(r.root, r.Area, lines, dx, dy, dst)
+}
+
+// dragNode is DragRatios for the subtree n laid out in rect, as place
+// lays it out, with the new ratios of the lines moved above it.
+func dragNode(n *rex.Node, rect Rect, lines []Border, dx, dy int, dst []Target) []Target {
+	if n.Split == nil || rect.W <= 0 || rect.H <= 0 {
+		return dst
+	}
+	s := n.Split
+	col := s.Direction != "vertical"
+	size, d := rect.H, dy
+	if col {
+		size, d = rect.W, dx
+	}
+	before, _, ok := divide(size, s.Ratio)
+	if !ok {
+		return dragNode(&s.Before, rect, lines, dx, dy, dst)
+	}
+	if i := matchLine(s, lines); i >= 0 {
+		line := Rect{rect.X, rect.Y + before, rect.W, 1}
+		if col {
+			line = Rect{rect.X + before, rect.Y, 1, rect.H}
+		}
+		b := newBorder(s, line, rect)
+		ratio := b.RatioAt(lines[i].Pos() + d)
+		dst = append(dst, Target{b, ratio})
+		before, _, _ = divide(size, ratio)
+	}
+	if col {
+		dst = dragNode(&s.Before, Rect{rect.X, rect.Y, before, rect.H}, lines, dx, dy, dst)
+		return dragNode(&s.After, Rect{rect.X + before + 1, rect.Y, size - before - 1, rect.H}, lines, dx, dy, dst)
+	}
+	dst = dragNode(&s.Before, Rect{rect.X, rect.Y, rect.W, before}, lines, dx, dy, dst)
+	return dragNode(&s.After, Rect{rect.X, rect.Y + before + 1, rect.W, size - before - 1}, lines, dx, dy, dst)
+}
+
+// matchLine returns the index of the line in lines that is split s's, or
+// -1: by split ID, or for a line without one, by its blocks.
+func matchLine(s *rex.Split, lines []Border) int {
+	for i := range lines {
+		l := &lines[i]
+		if l.SplitID != "" {
+			if l.SplitID == s.SplitID {
+				return i
+			}
+			continue
+		}
+		if holds(&s.Before, l.Before) && holds(&s.After, l.After) {
+			return i
+		}
+	}
+	return -1
+}
+
+// Dir is the way resize-pane moves a border: -L, -R, -U or -D.
+type Dir int
+
+// The directions of Dir.
+const (
+	Left Dir = iota
+	Right
+	Up
+	Down
+)
+
+// PaneBorder returns the border that tmux's resize-pane -L, -R, -U or -D
+// moves for the pane of block, and the signed number of cells to move it
+// per cell asked (-1 for Left and Up, 1 for Right and Down): move it N
+// cells with the client's shiftSplit(b, sign*N), or b.Shift(sign*N) for
+// the ratio from where the view has it.
+//
+// As in tmux (layout_resize_pane), the border is one of the pane's own:
+// its right one (bottom for Up and Down), unless the pane is the last of
+// its row (column), then its left (top) one, whichever way it moves. Rex
+// splits are binary where tmux's are n-ary, so a tmux row is a chain of
+// splits of the same direction with no split of the other direction
+// between them: walking up from the pane, the first split of the
+// direction asked starts the chain, the first split of the chain with the
+// pane on its before side has the pane's right border, and with none
+// (the pane is last in the row) the chain's first split has its left
+// border. A pane with no split of that direction above it has no border
+// to move, and neither does one whose border Compute doesn't draw (too
+// small, or a zoomed layout: compute one without the zoom to resize a
+// zoomed window's panes). Unlike tmux, the line stops at the sides'
+// minimums (Border.MinBefore); tmux goes on to shrink the panes on the
+// far side.
+func (r *Result) PaneBorder(block string, d Dir) (b Border, sign int, ok bool) {
+	if r.root == nil || block == "" {
+		return Border{}, 0, false
+	}
+	vertical := d == Left || d == Right // the line is a column
+	sign = 1
+	if d == Left || d == Up {
+		sign = -1
+	}
+	path, found := pathTo(r.root, block, nil)
+	if !found {
+		return Border{}, 0, false
+	}
+	// path[0] is the root's split; walk from the pane up.
+	first := -1
+	for i := len(path) - 1; i >= 0; i-- {
+		col := path[i].s.Direction != "vertical"
+		if first < 0 {
+			if col != vertical {
+				continue
+			}
+			first = i
+		} else if col != vertical {
+			break // the chain (a tmux row or column) ends
+		}
+		if path[i].before {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		return Border{}, 0, false
+	}
+	for i, s := range r.splits {
+		if s == path[first].s {
+			return r.lines[i], sign, true
+		}
+	}
+	return Border{}, 0, false
+}
+
+// step is one split on the way from the root to a block, and the side
+// the block is on.
+type step struct {
+	s      *rex.Split
+	before bool
+}
+
+// pathTo appends to path the splits from n down to block's leaf, and
+// reports whether block is under n.
+func pathTo(n *rex.Node, block string, path []step) ([]step, bool) {
+	if n.Split == nil {
+		return path, n.BlockID == block
+	}
+	if p, ok := pathTo(&n.Split.Before, block, append(path, step{n.Split, true})); ok {
+		return p, true
+	}
+	return pathTo(&n.Split.After, block, append(path, step{n.Split, false}))
 }

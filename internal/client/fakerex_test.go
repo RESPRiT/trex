@@ -924,6 +924,10 @@ func (f *fakeRex) handleGo(l *fakeLink, method string, b []byte) {
 		n := f.newBlocks
 		f.mu.Unlock()
 		f.addWindow(fmt.Sprintf("nw%d", n), fmt.Sprintf("n%d", n), l.clientID)
+	case "session.resize_pane":
+		if err := f.resizePane(b, true); err != nil {
+			l.asyncErrs <- &rex.CallError{Method: method, Err: err}
+		}
 	}
 	f.mu.Lock()
 	panes := f.paneCalls
@@ -953,6 +957,9 @@ func (f *fakeRex) refusal(method string, b []byte) error {
 	if method == "session.set_window_label" || method == "session.set_label" {
 		return f.labelRefusal(b)
 	}
+	if method == "session.resize_pane" {
+		return f.resizePane(b, false)
+	}
 	block := p.BlockID
 	if method == "session.new_split" {
 		block = p.AnchorID
@@ -969,6 +976,74 @@ func (f *fakeRex) refusal(method string, b []byte) error {
 		return &rex.APIError{Code: "not_found", Message: "block not found: " + block, Status: 404}
 	}
 	return &rex.APIError{Code: "not_found", Message: "block " + block + " not found in any window", Status: 404}
+}
+
+// resizePane is session.resize_pane as a Rex server does it (checked on
+// rex 0.1.0-preview.25), applied if apply is set: the split between the
+// two blocks, the innermost with before_block_id on its before side and
+// after_block_id on its after side, in direction, takes ratio as sent,
+// any value in (0, 1) with no minimum size. A ratio it has already
+// changes nothing and keeps the revision (the reference says it always
+// bumps it; the server doesn't). The refusals are the server's, in its
+// order and words.
+func (f *fakeRex) resizePane(b []byte, apply bool) error {
+	var p struct {
+		Direction string   `json:"direction"`
+		Before    string   `json:"before_block_id"`
+		After     string   `json:"after_block_id"`
+		Ratio     *float64 `json:"ratio"`
+	}
+	json.Unmarshal(b, &p)
+	bad := func(msg string) error { return &rex.APIError{Code: "bad_request", Message: msg, Status: 400} }
+	switch {
+	case p.Ratio == nil:
+		return bad(`validating input: validating root: required: missing properties: ["ratio"]`)
+	case p.Direction != "horizontal" && p.Direction != "vertical":
+		return bad(fmt.Sprintf("decoding input: unknown split direction %q", p.Direction))
+	case !(*p.Ratio > 0 && *p.Ratio < 1):
+		return bad("input: validating: ratio must be finite, greater than 0, and less than 1")
+	case p.Before == p.After:
+		return bad("input: validating: before_block_id and after_block_id must differ")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	wb, lb := f.findBlock(p.Before)
+	wa, la := f.findBlock(p.After)
+	for _, id := range []string{p.Before, p.After} {
+		if wi, _ := f.findBlock(id); wi < 0 {
+			return &rex.APIError{Code: "not_found", Message: "block " + id + " not found in any window", Status: 404}
+		}
+	}
+	if wb != wa || lb != la {
+		return bad(fmt.Sprintf("blocks %s and %s are not in the same layer", p.Before, p.After))
+	}
+	var has func(n *rex.Node, id string) bool
+	has = func(n *rex.Node, id string) bool {
+		if n.Split == nil {
+			return n.BlockID == id
+		}
+		return has(&n.Split.Before, id) || has(&n.Split.After, id)
+	}
+	n := f.layout.Windows[wb].Layers[lb].Layout
+	for n != nil && n.Split != nil {
+		s := n.Split
+		switch bb, ab := has(&s.Before, p.Before), has(&s.Before, p.After); {
+		case bb && ab:
+			n = &s.Before
+			continue
+		case !bb && !ab:
+			n = &s.After
+			continue
+		case bb && s.Direction == p.Direction:
+			if apply && s.Ratio != *p.Ratio {
+				s.Ratio = *p.Ratio
+				f.changed()
+			}
+			return nil
+		}
+		break
+	}
+	return bad(fmt.Sprintf("no %s split has block %s before it and block %s after it", p.Direction, p.Before, p.After))
 }
 
 // fakeSessionLabel is the label the fake server gives back to a session

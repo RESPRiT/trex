@@ -164,6 +164,9 @@ type sessionState struct {
 	focusing pendingFocus
 	// track is the last window and panes (last.go).
 	track focusTrack
+	// resizing is the session.resize_pane calls out, by split
+	// (splitResize, setSplitRatio).
+	resizing map[string]*splitResize
 	// lists are the command lists waiting for the view, or behind one
 	// that is, in order (waitView), and listTimer the head's deadline
 	// (armListWait).
@@ -1049,14 +1052,40 @@ func (c *Client) fetchView() {
 	})
 }
 
-// installView makes v the view shown, and updates the last window and
-// panes from it (trackFocus). Every view is installed here (attach,
-// fetch, reattach), so the tracking is up to date before anything can
-// run against the new view: the rest of a waiting list (settleLists),
-// applyView, a key.
+// installView makes v the view shown, lays it out (relayout), and
+// updates the last window and panes from it (trackFocus). Every view is
+// installed here (attach, fetch, reattach), so the layout and the
+// tracking are up to date before anything can run against the new
+// view: the rest of a waiting list (settleLists), applyView, a key.
 func (c *Client) installView(v *rex.View) {
 	c.view = v
+	c.relayout()
 	c.trackFocus()
+}
+
+// relayout lays out the active window of the view for the client's size
+// (c.lay, ComputeWindow: its tiled and floating layers), above the status
+// line, and notes the window it is of (c.layWin); without a view or an
+// active window there is no layout, and without a size an empty one
+// (ComputeWindow gives an empty Result for an area with no cells). It
+// logs, once per revision, blocks the view places more than once. It is
+// the one place c.lay and c.layWin are derived: installView, and
+// applyView, which also runs after the size changes.
+func (c *Client) relayout() {
+	c.lay, c.layWin = nil, ""
+	if c.view == nil {
+		return
+	}
+	win := c.activeWindow()
+	if win == nil {
+		return
+	}
+	c.lay = layout.ComputeWindow(win, layout.Rect{X: 0, Y: 0, W: c.w, H: c.h - 1})
+	c.layWin = win.WindowID
+	if len(c.lay.Dups) > 0 && c.dupsLogged != c.view.Revision {
+		c.dupsLogged = c.view.Revision
+		log.Printf("view %d places blocks more than once; shown at their first place only: %v", c.view.Revision, c.lay.Dups)
+	}
 }
 
 func (c *Client) activeWindow() *rex.Window {
@@ -1080,16 +1109,8 @@ func (c *Client) applyView() {
 	c.settleBells()
 	c.settleProcs()
 	c.focusShown()
-	win := c.activeWindow()
-	c.lay, c.layWin = nil, ""
-	if win != nil {
-		c.lay = layout.ComputeWindow(win, layout.Rect{X: 0, Y: 0, W: c.w, H: c.h - 1})
-		c.layWin = win.WindowID
-		if len(c.lay.Dups) > 0 && c.dupsLogged != c.view.Revision {
-			c.dupsLogged = c.view.Revision
-			log.Printf("view %d places blocks more than once; shown at their first place only: %v", c.view.Revision, c.lay.Dups)
-		}
-	}
+	c.settleResizes()
+	c.relayout()
 	c.mouseLayoutChanged()
 	if !c.online() {
 		return
@@ -1108,7 +1129,7 @@ func (c *Client) applyView() {
 		}
 		delete(c.othersSize, id)
 	}
-	if win == nil {
+	if c.lay == nil { // no active window
 		return
 	}
 	for _, lp := range c.lay.Panes {

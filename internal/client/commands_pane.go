@@ -251,6 +251,11 @@ func (c *Client) focusShown() {
 	}
 }
 
+// resizePaneHook, set only by tests, runs for resize-pane without -Z,
+// standing in for the resize flags still to come (#12), so tests can
+// drive setSplitRatio from a command in a list.
+var resizePaneHook func(x *Ctx, a *command.Args) error
+
 // cmdResizePane only zooms so far; without -Z it does nothing. It
 // toggles the zoom of the block's layer, the layout's or the floating
 // layers', in the block's window. For the window's focused block it names
@@ -262,6 +267,9 @@ func (c *Client) focusShown() {
 // zoomed window whichever pane -t names.
 func cmdResizePane(x *Ctx, a *command.Args) error {
 	if !a.Has('Z') {
+		if resizePaneHook != nil {
+			return resizePaneHook(x, a)
+		}
 		return nil
 	}
 	block, err := x.Pane(a)
