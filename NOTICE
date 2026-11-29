@@ -1,0 +1,29 @@
+trex is licensed under the MIT License (see LICENSE).
+
+Parts of trex are derived from other software.
+
+tmux (ISC License)
+  These files are derived from tmux 3.8's source. Each carries tmux's
+  copyright and permission notice at its top, which applies to the
+  derived parts:
+    internal/client/commands_prompt.go
+    internal/client/prompt.go
+    internal/command/template.go
+    internal/copymode/commands.go
+    internal/copymode/copymode.go
+    internal/copymode/drag.go
+    internal/copymode/reader.go
+    internal/copymode/search.go
+    internal/copymode/selection.go
+    internal/lineedit/lineedit.go
+  The tables in internal/command/tmux_commands.go and
+  internal/options/tmux_options.go are data read from a running tmux's
+  own output and its manual, not from its source.
+
+trex links these libraries, each under its own license:
+  libghostty (go.mitchellh.com/libghostty, and libghostty-vt built from
+    Ghostty's source by `make deps`): MIT License
+  github.com/charmbracelet/ultraviolet: MIT License
+  github.com/clipperhouse/displaywidth: MIT License
+  github.com/coder/websocket: ISC License
+  golang.org/x/term: BSD 3-Clause License
