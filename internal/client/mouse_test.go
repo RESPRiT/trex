@@ -1049,8 +1049,11 @@ func TestRandomGestures(t *testing.T) {
 				t.Fatalf("iter %d %s: nothing held, state %+v; log %v", iter, step, c.mouse, log)
 			}
 			if d := c.mouse.drag; d != nil && !d.inert {
-				m, ok := c.paneModes[d.block].(*copyMode)
-				if c.mouse.held == 0 || !ok || m != d.owner || m.closed || !m.v.Dragging {
+				if bd, ok := d.owner.(*borderDrag); ok {
+					if c.mouse.held == 0 || c.mouse.owner != "" || !c.borderDragLive(bd) {
+						t.Fatalf("iter %d %s: border drag without a held button, with an owner, or ended; log %v", iter, step, log)
+					}
+				} else if m, ok := c.paneModes[d.block].(*copyMode); c.mouse.held == 0 || !ok || m != d.owner || m.closed || !m.v.Dragging {
 					t.Fatalf("iter %d %s: handler for %s without a held button or an open, dragging copy mode; log %v", iter, step, d.block, log)
 				}
 			}
@@ -1081,6 +1084,9 @@ func TestRandomGestures(t *testing.T) {
 			case k < 4:
 				if held&bit != 0 {
 					continue // can't press a held button
+				}
+				if r.IntN(6) == 0 && y < 9 {
+					x = 20 // the border, so that border drags start
 				}
 				step = fmt.Sprintf("press %s at %d,%d", names[b], x, y)
 				held |= bit
@@ -1113,7 +1119,9 @@ func TestRandomGestures(t *testing.T) {
 				inMode := c.paneModes[c.mouse.owner] != nil
 				c.handleInput(uv.MouseMotionEvent{X: x, Y: y, Button: b})
 				if !had && c.mouse.drag != nil {
-					if inMode {
+					if _, ok := c.mouse.drag.owner.(*borderDrag); ok {
+						counts["border drag"]++
+					} else if inMode {
 						counts["handler in copy mode"]++
 					} else {
 						counts["handler entering copy mode"]++
@@ -1269,7 +1277,7 @@ func TestRandomGestures(t *testing.T) {
 	}
 	t.Logf("forwarded: %v", counts)
 	for _, k := range []string{"press", "release", "motion", "wheel", "to a pane not shown",
-		"handler in copy mode", "handler entering copy mode"} {
+		"handler in copy mode", "handler entering copy mode", "border drag"} {
 		if counts[k] < 20 {
 			t.Errorf("only %d %s events in all: the test isn't reaching them", counts[k], k)
 		}

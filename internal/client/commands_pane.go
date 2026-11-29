@@ -16,7 +16,7 @@ func init() {
 		Usage: "[-hv] [-c start-directory] [-t target-pane]", ViewChanging: true, Check: checkNoShellCommand("split-window")}, cmdSplitWindow)
 	commands.Register(command.Spec{Name: "select-pane", Alias: "selectp", Flags: "DLlRUZt:", Usage: "[-DLlRUZ] [-t target-pane]", ViewChanging: true, Check: checkSelectPane}, cmdSelectPane)
 	commands.Register(command.Spec{Name: "last-pane", Alias: "lastp", Flags: "Zt:", Usage: "[-Z] [-t target-window]", ViewChanging: true}, cmdLastPane)
-	commands.Register(command.Spec{Name: "resize-pane", Alias: "resizep", Flags: "Zt:", Usage: "[-Z] [-t target-pane]", ViewChanging: true}, cmdResizePane)
+	commands.Register(command.Spec{Name: "resize-pane", Alias: "resizep", Flags: "MZt:", Usage: "[-MZ] [-t target-pane]", ViewChanging: true}, cmdResizePane)
 	commands.Register(command.Spec{Name: "kill-pane", Alias: "killp", Flags: "t:", Usage: "[-t target-pane]", ViewChanging: true}, cmdKillPane)
 	commands.Register(command.Spec{Name: "join-pane", Alias: "joinp", Flags: "bhvl:p:s:t:",
 		Usage: "[-bhv] [-l size%] [-p percentage] [-s src-pane] [-t dst-pane]", ViewChanging: true, Check: checkJoinPane}, cmdJoinPane)
@@ -271,6 +271,11 @@ var resizePaneHook func(x *Ctx, a *command.Args) error
 // zoomed window whichever pane -t names.
 func cmdResizePane(x *Ctx, a *command.Args) error {
 	if !a.Has('Z') {
+		// TODO: resize-pane -M -Z toggles the zoom (this branch is
+		// inside !Z), where tmux lets -M win; and -M -t nosuch is silent.
+		if a.Has('M') {
+			return resizePaneMouse(x, a)
+		}
 		if resizePaneHook != nil {
 			return resizePaneHook(x, a)
 		}

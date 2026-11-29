@@ -378,6 +378,7 @@ func TestDefaultBindings(t *testing.T) {
 		"MouseDown2Pane":   "select-pane -t = ; send-keys -M",
 		"MouseDown3Pane":   "select-pane -t = ; send-keys -M",
 		"MouseDown1Border": "select-pane -t =",
+		"MouseDrag1Border": "resize-pane -M",
 		"MouseDown1Status": "select-window -t =",
 		"WheelUpStatus":    "previous-window",
 		"WheelDownStatus":  "next-window",

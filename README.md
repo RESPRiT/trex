@@ -470,7 +470,10 @@ The mouse is on, as with tmux's `mouse` option (on by default in tmux
 3.8); `-mouse=false` leaves it to your terminal, and `set -g mouse
 off` or `on` changes it at any time. A click on a pane, with
 the left, right or middle button, focuses it, a click on a border
-focuses the pane on its left or above it, a click on a window's name in the status line switches to it, and
+focuses the pane on its left or above it, dragging a border with the
+left button resizes the panes on each side (`MouseDrag1Border`, bound
+to `resize-pane -M` as in tmux; dragging where lines meet moves them
+all), a click on a window's name in the status line switches to it, and
 the wheel over the window list goes to the previous or next window: over
 a window's name, as in tmux, and also over the spaces between names, the
 `<` and `>` of a cut list and the blank after it, where tmux's wheel does
@@ -538,7 +541,18 @@ motion and releases) leaves a pending prefix pending, where tmux's wheel takes i
 trailing scroll doesn't eat the prefix; and a mouse binding's command
 list acts on the view as it was at the click, so one such as
 `select-window -t = ; split-window` splits in the window that was
-shown, not the one clicked. tmux's right-click menus,
+shown, not the one clicked. A dragged border moves when Rex's new view
+comes back, so on a slow link it trails the pointer; the lines a border
+drag moves are those under and beside the press, kept for the whole
+drag, where tmux picks them again at each motion; with three or more
+panes in a row, an inner border dragged towards its neighbour stops
+there, where tmux pushes the neighbour's border along too (Rex keeps
+panes in a tree of two-way splits); when an outer border moves, the
+panes inside the split beside it grow or shrink together, and come
+back as they were when it is dragged back, where tmux takes cells from
+the nearest pane only; and the drag stops if the window, its zoom or
+the session changes under it, or a prompt or the help opens. Floating
+panes' borders can't be dragged yet. tmux's right-click menus,
 middle-click paste and ctrl- or alt-drag (new and moved panes) don't
 exist in trex, and double and triple clicks (selecting a word or a
 line) aren't there yet.

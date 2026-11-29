@@ -78,7 +78,8 @@ func (c *Client) setOverlay(o Overlay) {
 	if o == old {
 		return
 	}
-	c.overlay = o // first, so old.Close sees itself already gone
+	c.overlay = o       // first, so old.Close sees itself already gone
+	c.checkBorderDrag() // an overlay ends a border drag
 	c.table = "root"
 	c.dirty = true
 	if old != nil {

@@ -190,7 +190,9 @@ func (c *Client) paneRect(block string) (layout.Rect, bool) {
 //     carries the press's cell (DownX, DownY) besides the pointer's.
 //     That binding may start a drag handler (mouseDrag, tmux's
 //     mouse_drag_update and mouse_drag_release): copy-mode -M, or copy
-//     mode's begin-selection, does. From then on every drag of the
+//     mode's begin-selection, does. A gesture pressed on a border has no
+//     owner; its drags run their root binding (MouseDrag1Border), whose
+//     resize-pane -M starts a border drag (borderdrag.go). From then on every drag of the
 //     gesture goes to the handler alone, and no binding runs; so the
 //     MouseDrag binding runs once, at the first drag, when it starts one.
 //     The release of the button whose drag started it ends the handler
@@ -754,7 +756,11 @@ func (c *Client) dragMouse(me *mouseEvent) {
 	g.dragging = true
 	me.Kind, me.Hit, me.Target, me.Held = keys.MouseDrag, g.down, g.owner, g.held
 	me.DownX, me.DownY = g.pressX[me.Button], g.pressY[me.Button]
-	if g.swallowed&buttonBit(me.Button) != 0 || me.Target == "" {
+	if g.swallowed&buttonBit(me.Button) != 0 {
+		return
+	}
+	if me.Target == "" {
+		c.dragBorder(me)
 		return
 	}
 	if c.windowOf(me.Target) == nil {
@@ -779,6 +785,26 @@ func (c *Client) dragMouse(me *mouseEvent) {
 		return
 	}
 	c.forwardMouse(me)
+}
+
+// dragBorder handles a drag of a gesture no pane owns: one pressed on a
+// border goes to its drag handler, else to its root binding
+// (MouseDrag1Border: resize-pane -M starts a border drag); any other
+// does nothing.
+func (c *Client) dragBorder(me *mouseEvent) {
+	if me.Hit.Kind != hitBorder {
+		return
+	}
+	if o := c.overlay; o != nil && o.Event(c, me.Ev) {
+		return
+	}
+	if d := c.mouse.drag; d != nil {
+		d.update(me)
+		return
+	}
+	if b := c.binding("root", me.name()); b != nil {
+		c.runMouseBinding(b, me)
+	}
 }
 
 // releaseMouse releases button b of the gesture, at (x, y) with mod: a
@@ -1014,6 +1040,7 @@ func (c *Client) mouseLayoutChanged() {
 			g.rect = r
 		}
 	}
+	c.checkBorderDrag()
 }
 
 // rexButtons are the names block.event gives the buttons. Four to seven

@@ -17,3 +17,12 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - `join-pane -s =` or `-t =` from a mouse binding: no default binding runs it, and the mouse target is the same `PaneArg` path `select-pane -t =` tests.
 - `join-pane` from a prompt whose pane has closed since it opened: the shared `errCtxPaneClosed` path, tested for other commands.
 - A source or destination that turns floating between the view and the call: the server would move it; too narrow a race to stage on the fake.
+
+## Border drag
+
+- An overlay or a session change ending a border drag mid-gesture: only the window, zoom and split-gone ends are tested; the overlay and session checks are the same liveness test (borderDragLive), reached from setOverlay and applyView.
+- A border drag over views without split IDs (the BorderBetween fallback in borderDragLive): current servers always send split_id.
+- A window switch, zoom or close of the dragged split mid-drag on a live server: covered by unit tests only; live runs dragged column, junction, edge and click cases.
+- Four panes side by side, an inner border dragged to its limit: the last pane is hidden until dragged back (Compute divides inner splits by ratio, not by their minimums; see the TODO at minExtent).
+- `resize-pane -M` from the prompt (`prefix :`): no mouse event, so it does nothing like any other non-mouse run, but no test opens the prompt for it.
+- Rebinding `MouseDrag1Border` to another command, or `resize-pane -M` to another mouse key: only the default binding is tested.
