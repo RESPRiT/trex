@@ -123,7 +123,7 @@ func TestCommandPromptRuns(t *testing.T) {
 func TestCommandPromptFields(t *testing.T) {
 	c := promptClient(t)
 	p := openPrompt(t, c, `command-prompt -p "first,second" -I "a,b" "test-prompt-record %1 %2"`)
-	if p.opts.Fields[0] != (PromptField{"first ", "a"}) || p.opts.Fields[1] != (PromptField{"second ", "b"}) || p.Text() != "a" {
+	if p.opts.Fields[0] != (PromptField{Label: "first ", Input: "a"}) || p.opts.Fields[1] != (PromptField{Label: "second ", Input: "b"}) || p.Text() != "a" {
 		t.Errorf("fields %+v, text %q", p.opts.Fields, p.Text())
 	}
 	typeText(c, "1")

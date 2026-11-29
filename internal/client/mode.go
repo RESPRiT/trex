@@ -85,6 +85,9 @@ func (c *Client) setOverlay(o Overlay) {
 	if old != nil {
 		old.Close(c)
 	}
+	if c.overlay == nil {
+		c.overlayClosed()
+	}
 }
 
 // clearOverlay removes o if it is the current overlay. It is safe to call
@@ -96,6 +99,9 @@ func (c *Client) clearOverlay(o Overlay) {
 	c.overlay = nil
 	c.dirty = true
 	o.Close(c)
+	if c.overlay == nil {
+		c.overlayClosed()
+	}
 }
 
 // setPaneMode puts block in mode m, closing any mode it had. A nil m

@@ -296,7 +296,7 @@ func TestCommandPromptFormats(t *testing.T) {
 	c := promptClient(t)
 	c.view.Windows[0].Label = "a,b"
 	p := openPrompt(t, c, `command-prompt -p "#S:#I.#P,##W" -I "#W,#{x}" "test-prompt-record '#W' %1 '%2'"`)
-	if p.opts.Fields[0] != (PromptField{"work:0.0 ", "a,b"}) || p.opts.Fields[1] != (PromptField{"#W ", "#{x}"}) {
+	if p.opts.Fields[0] != (PromptField{Label: "work:0.0 ", Input: "a,b"}) || p.opts.Fields[1] != (PromptField{Label: "#W ", Input: "#{x}"}) {
 		t.Errorf("fields %+v", p.opts.Fields)
 	}
 	press(c, "Enter", "Enter")

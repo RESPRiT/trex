@@ -246,6 +246,7 @@ type Client struct {
 	tables     *command.Tables
 	table      string // the key table for the next key: "root", or "prefix" after the prefix
 	overlay    Overlay
+	luaPrompt  *luaPrompt      // the Rex Lua prompt shown or held (luaprompt.go)
 	history    promptHistories // the prompt's, by type (prompt.go)
 	keymap     keymapState     // Rex's key bindings (keymap.go)
 
@@ -498,6 +499,9 @@ func (c *Client) cleanup() {
 	c.abandonGesture(nil)
 	c.mouse.oracle.close()
 	c.mouse.oracle = nil
+	if c.luaPrompt != nil {
+		c.dropLuaPrompt(c.luaPrompt, "") // unanswered: it stays open on other devices
+	}
 	c.clearOverlay(c.overlay)
 	if c.sessionState != nil {
 		for _, ps := range c.panes {
@@ -834,9 +838,11 @@ func notFoundText(err error) string {
 // call and nothing the user did failed, as when a view makes trex size
 // the pane left after a close and the next command closes that one
 // too. (session.own_block, trex's claim, is the other such call, and
-// any refusal of it is only logged, before this is consulted.)
+// any refusal of it is only logged, before this is consulted.) So is
+// client.reply's: the Lua prompt it answers ended just before.
 var backgroundMethods = map[string]bool{
 	"com.superlogical.terminal.resize": true,
+	"client.reply":                     true,
 }
 
 // noWindowMethods are the calls trex sends that the server refuses with
@@ -995,6 +1001,10 @@ func (c *Client) handleEvent(ev rex.Event) {
 		c.handleEventDropped(ev)
 	case "keymap_changed":
 		c.keymapChanged(ev.Payload)
+	case "client_prompt_requested":
+		c.handlePromptRequested(ev.Payload)
+	case "client_prompt_ended":
+		c.handlePromptEnded(ev.Payload)
 	}
 }
 

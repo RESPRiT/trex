@@ -72,3 +72,12 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 ## window-size
 
 - A pane drawn at another client's size (smaller or larger than this client's area) under `manual`: only the claims are tested (the fake server); how such a pane is drawn is checked by eye in a live run only.
+
+## Rex Lua prompts
+
+- A reply the server refuses as `bad_request` (a pick id it didn't offer): trex has already closed the prompt, which waits out its timeout on the server; only the fake's acceptance is tested.
+- A second `client_prompt_requested` while one is shown or held: the server doesn't send one, and trex answers it `not_supported`; tested only with the fake.
+- A prompt held behind another overlay for longer than its timeout: it is dropped unshown; not tried live.
+- A prompt open when the connection drops and trex reconnects: closed unanswered, as the server takes trex out; tested only with the fake.
+- Two apps showing the same prompt live (trex and Rex.app): the other's answer closes trex's with `client_prompt_ended`; measured with a probe app before step 1, not with Rex.app.
+- A pick with many items or long titles on a narrow terminal: rows are cut with …; only a 40-column fake screen is tested.

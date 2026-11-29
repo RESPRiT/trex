@@ -64,10 +64,6 @@ type helpLine struct {
 // rexTable is the pseudo-table list-keys -T names for Rex's bindings.
 const rexTable = "rex"
 
-// helpWheel is how many lines a turn of the wheel scrolls, as tmux's
-// copy mode does.
-const helpWheel = 5
-
 var (
 	styleHeading = render.Style{Attrs: render.AttrBold}
 	styleHelpDim = render.Style{Attrs: render.AttrFaint}
@@ -246,21 +242,10 @@ func (h *Help) rex(c *Client, heading func(string), add func(key, text string)) 
 	}
 }
 
-// rows is how many rows help covers: all but the status line (all with
-// status off), or the one row of a one-row terminal; y0 is the first.
-func (h *Help) rows(c *Client) int {
-	if a := c.paneArea(); a.H > 0 {
-		return a.H
-	}
-	return max(c.h, 0)
-}
+// rows is how many rows help covers (listRows); y0 is the first.
+func (h *Help) rows(c *Client) int { return c.listRows() }
 
-func (h *Help) y0(c *Client) int {
-	if a := c.paneArea(); a.H > 0 {
-		return a.Y
-	}
-	return 0
-}
+func (h *Help) y0(c *Client) int { return c.listY0() }
 
 // maxTop is the furthest down the first line shown can be.
 func (h *Help) maxTop(c *Client) int {
@@ -280,34 +265,18 @@ func (h *Help) Event(c *Client, ev uv.Event) bool {
 			return false
 		}
 		name := keys.Name(uv.Key(e))
-		page := max(h.rows(c), 1)
-		switch name {
-		case "j", "Down", "C-n", "C-e":
-			h.scroll(c, 1)
-		case "k", "Up", "C-p", "C-y":
-			h.scroll(c, -1)
-		case "Space", "C-f", "NPage":
-			h.scroll(c, page)
-		case "C-b", "PPage":
-			h.scroll(c, -page)
-		case "C-d":
-			h.scroll(c, max(page/2, 1))
-		case "C-u":
-			h.scroll(c, -max(page/2, 1))
-		case "g", "Home":
-			h.top = 0
-		case "G", "End":
-			h.top = h.maxTop(c)
-		case "q", "Escape", "C-c", "Enter":
+		if n, ok := pagerStep(name, h.rows(c)); ok {
+			h.scroll(c, n)
+		} else if name == "q" || name == "Escape" || name == "C-c" || name == "Enter" {
 			c.clearOverlay(h)
 		}
 		return true
 	case uv.MouseWheelEvent:
 		switch e.Mouse().Button {
 		case uv.MouseWheelUp:
-			h.scroll(c, -helpWheel)
+			h.scroll(c, -listWheel)
 		case uv.MouseWheelDown:
-			h.scroll(c, helpWheel)
+			h.scroll(c, listWheel)
 		}
 		return true
 	case uv.MouseEvent, uv.PasteEvent, input.PasteEnd:
@@ -374,38 +343,6 @@ func (h *Help) Draw(c *Client, f *render.Frame) error {
 		f.Text(w-len(ind), y0, ind, stylePrompt)
 	}
 	return nil
-}
-
-// drawCut draws s from x up to end in st, a character at a time at
-// lineedit's widths (a control character as its ^X picture), ending with
-// … where it doesn't fit. It touches only cells before end.
-func drawCut(f *render.Frame, x, y, end int, s string, st render.Style) {
-	if _, cut := drawChars1(f, x, y, end, s, st); !cut || end-x < 1 {
-		return
-	}
-	at, _ := drawChars1(f, x, y, end-1, s, st)
-	f.Fill(at, y, end-at, 1, render.Cell{Text: " ", Width: 1, Style: st})
-	f.Set(at, y, render.Cell{Text: "…", Width: 1, Style: st})
-}
-
-// drawChars1 draws s from x, stopping before a character that would end
-// past end, and returns the column after the last one drawn and whether
-// it stopped short. It reads no more of s than fits.
-func drawChars1(f *render.Frame, x, y, end int, s string, st render.Style) (int, bool) {
-	for ch := range lineedit.Chars(s) {
-		cw := lineedit.CellWidth(ch)
-		if x+cw > end {
-			return x, true
-		}
-		if pic := lineedit.Picture(ch); pic != ch {
-			f.Set(x, y, render.Cell{Text: pic[:1], Width: 1, Style: st})
-			f.Set(x+1, y, render.Cell{Text: pic[1:], Width: 1, Style: st})
-		} else {
-			f.Set(x, y, render.Cell{Text: ch, Width: uint8(cw), Style: st})
-		}
-		x += cw
-	}
-	return x, false
 }
 
 // rexText is a string from Rex made safe to draw, and short: see Help.

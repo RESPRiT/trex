@@ -558,6 +558,27 @@ trex fetches Rex's keymap: at attach, after a reconnect, and when Rex's
 config changes (a `rex config reload` that changes nothing logs
 nothing).
 
+When an `init.lua` action asks a question with `rex.ui.input` or
+`rex.ui.pick`, trex shows it, as Rex.app does; the first app to answer
+wins, and the question closes everywhere else. A text question is the
+status-line prompt, labelled with the action's name and the question's
+title, holding its starting text (a hint shows faint while it is
+empty): Enter answers, Escape cancels. A choice is a list over the
+screen: `j`/`k`, the arrows and the pager keys of `prefix ?` move the
+highlighted row, Enter answers with it, and `q` or Escape cancels; when
+any number may be chosen, Space ticks a row and Enter answers with the
+ticked ones; when your own text is allowed, the last row, `other…`,
+opens the status-line prompt for it, where Escape cancels the whole
+question. (The action gets a chosen item as its id, a string, and your
+own text as a table with a `text` field, as Rex's protocol has it.)
+The prefix waits while a question
+is open, and one that comes while help or the prompt is open shows once
+it closes. A question closes by itself when it times out or another
+device answers or cancels it, and a message says which. Today only actions run some other way ask trex, such as
+`rex do ACTION` in a pane or a binding in Rex.app: trex doesn't run a
+key bound to a Lua action itself, and Rex doesn't let a key bound to a
+Lua function ask at all.
+
 The mouse is on, as with tmux's `mouse` option (on by default in tmux
 3.8); `-mouse=false` leaves it to your terminal, and `set -g mouse
 off` or `on` changes it at any time. A click on a pane, with
@@ -1128,5 +1149,5 @@ make linux-amd64   # dist/trex-linux-amd64, cross-compiled with zig cc
 
 ## Not yet
 
-Connecting to a remote server directly (over Tailscale), images, Lua
-prompts (`rex.ui.pick`), and a session picker.
+Connecting to a remote server directly (over Tailscale), images, running
+keys bound to Lua actions, and a session picker.

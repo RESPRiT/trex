@@ -47,10 +47,12 @@ import (
 // control character is drawn as it is: each shows as ^X.
 
 // PromptField is one question a prompt asks: its label, drawn before the
-// input as given, and the input to start with.
+// input as given, the input to start with, and a hint drawn faint in
+// place of the input while it is empty (as given: make it printable).
 type PromptField struct {
-	Label string
-	Input string
+	Label       string
+	Input       string
+	Placeholder string
 }
 
 // PromptOptions say what a prompt asks and what to do with the answers.
@@ -340,11 +342,19 @@ func (p *Prompt) Draw(c *Client, f *render.Frame) error {
 	if fill {
 		f.Fill(x0, y, w, 1, render.Cell{Text: " ", Width: 1, Style: stylePrompt})
 	}
-	label := p.opts.Fields[min(p.field, len(p.opts.Fields)-1)].Label
-	x := drawChars(f, x0, y, x0+w, lineedit.Graphemes(label))
+	field := p.opts.Fields[min(p.field, len(p.opts.Fields)-1)]
+	x := drawChars(f, x0, y, x0+w, lineedit.Graphemes(field.Label))
 	input, col := p.ed.View(x0 + w - x)
 	cursor := x + col
 	drawChars(f, x, y, x0+w, input)
+	if field.Placeholder != "" && p.ed.Text() == "" {
+		st := render.Style{Attrs: render.AttrFaint}
+		if fill {
+			st = stylePrompt
+			st.Attrs |= render.AttrFaint
+		}
+		drawCut(f, x, y, x0+w, field.Placeholder, st)
+	}
 	f.Cursor = render.Cursor{X: min(cursor, x0+w-1), Y: y, Visible: true}
 	return nil
 }
