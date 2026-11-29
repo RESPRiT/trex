@@ -59,6 +59,9 @@ import (
 //     largest and smallest are refused.
 //   - status, status-position, status-style, status-bg, status-fg: the
 //     status line's row and colours (statusopts.go).
+//   - display-panes-time, display-panes-colour,
+//     display-panes-active-colour: display-panes (displaypanes.go); a
+//     colour trex can't draw (a format, an X11 name) is the default's.
 //
 // The option values belong to the loop.
 

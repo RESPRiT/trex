@@ -236,8 +236,8 @@ func TestEmptyBinds(t *testing.T) {
 	if b := c.binding("prefix", "x"); b.Cmds.String() != "display orig" || b.Note != "n" || !b.Repeat {
 		t.Errorf("-N/-r alone: %+v", b)
 	}
-	mustRun(t, c, `bind -N "x" q`, `bind -T nosuch x`)
-	if c.binding("prefix", "q") != nil || c.tables.Find("nosuch") != nil {
+	mustRun(t, c, `bind -N "x" Q`, `bind -T nosuch x`)
+	if c.binding("prefix", "Q") != nil || c.tables.Find("nosuch") != nil {
 		t.Error("bind with no command made a binding or a table")
 	}
 	mustRun(t, c, `bind x display a \; \;`, `bind y \; display b`)

@@ -229,7 +229,7 @@ func TestTmuxAliases(t *testing.T) {
 		"new":        "not supported in trex: new-session",
 		"new -s x":   "not supported in trex: new-session",
 		"rotatew":    "not supported in trex: rotate-window",
-		"displayp":   "not supported in trex: display-panes",
+		"clock":      "not supported in trex: clock-mode",
 		"run 'ls'":   "not supported in trex: run-shell",
 		"run 'x'":    "not supported in trex: run-shell",
 		"set-hook x": "not supported in trex: set-hook",

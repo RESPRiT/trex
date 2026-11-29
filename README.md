@@ -92,6 +92,7 @@ apply). trex's own commands follow tmux's defaults, after the prefix
 | `C-`arrows / `M-`arrows | resize the focused pane 1 / 5 cells that way (repeatable) |
 | `{` / `}` | swap the focused pane with the previous / next one |
 | `x` | close the focused pane |
+| `q` | show the pane numbers; typing one focuses that pane |
 | `,` / `$` | rename the window / the session |
 | `.` | move the window (prompts for where) |
 | `r` | redraw |
@@ -356,7 +357,9 @@ key), `word-separators`, `automatic-rename`, `set-clipboard` (`on`,
 trex's default: programs' copies and copy mode's reach your terminal;
 `external`, tmux's default: copy mode's only; `off`: neither) and
 `set-titles` (unless `-title=false`), `base-index` and `pane-base-index`
-(see targets below), `bell-action` (see bells below), and `mouse`, which turns the mouse on or off at
+(see targets below), `bell-action` (see bells below),
+`display-panes-time`, `display-panes-colour` and
+`display-panes-active-colour` (see `prefix q` below), and `mouse`, which turns the mouse on or off at
 once (`set -g mouse` toggles; a gesture in progress ends as if the
 pointer had left the terminal: the program gets its release, a
 copy-mode drag stops where it was; `-mouse=false` keeps it off whatever
@@ -539,6 +542,29 @@ and the bottom; the wheel scrolls five lines; `q`, Escape, `C-c` or
 Enter close it. The prefix still works over it (`prefix :` replaces it
 with the prompt). `list-keys` without `-N` shows each binding's
 commands, and `list-keys -T TABLE` one table (`-T rex` for Rex's).
+
+`prefix q` (`display-panes`) shows each pane's number over it, as in
+tmux 3.8: in big digits where the pane is at least 7 rows high and wide
+enough, otherwise as plain text, in `display-panes-active-colour` for
+the focused pane and `display-panes-colour` for the others, with the
+pane's size at its top right. Floating panes get theirs where they are
+in front: a number is hidden where another floating pane covers it.
+Typing a number (`0` to `9`, then `a` for 10, `b` for 11…) focuses that
+pane, raising a floating one whose cursor is covered; clicking a pane
+focuses it and raises it, as a click always does. Any other key, or a
+paste, just closes it, and is not acted on. The prefix still works over
+it, but a command that may change the view (a new window, another pane)
+closes it, as does a switch to another window or session from anywhere,
+so the next key goes to the new window. It closes by itself after
+`display-panes-time` (1000 ms), or `-d` milliseconds (`-d 0`: until a
+key); with `-N` keys do nothing. Unlike tmux, the borders keep their
+look; in a zoomed window only the zoomed pane's number shows and only
+its number works (tmux numbers every pane and unzooms to the one
+chosen); the size is always `WxH` (`display-panes-format` has no
+effect); of the colours, tmux's names (with `bright` and `theme`),
+`colourN` and `#rrggbb` work, and only X11 colour names fall back to
+the defaults; and `-s`, `-t`, `-k` and a template (tmux runs
+`select-pane` by default, which is what trex does) are not supported.
 
 Of Rex's own bindings, only a single key bound to a Lua function fires
 through trex: trex sends Rex every key it doesn't use itself, with

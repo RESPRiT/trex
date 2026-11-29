@@ -81,3 +81,11 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - A prompt open when the connection drops and trex reconnects: closed unanswered, as the server takes trex out; tested only with the fake.
 - Two apps showing the same prompt live (trex and Rex.app): the other's answer closes trex's with `client_prompt_ended`; measured with a probe app before step 1, not with Rex.app.
 - A pick with many items or long titles on a narrow terminal: rows are cut with …; only a 40-column fake screen is tested.
+
+## Display panes
+
+- A pane whose centre a floating pane covers: its number is drawn at its own centre and cut where the float is in front, never moved into the part that shows; only a test's frame checks this, not a live run.
+- A click on the status line or a border while the numbers show: closes them, swallowed; tmux's handling of such a click wasn't measured.
+- `-N` with a click, or a paste with `-N`: trex ignores both; tmux was measured only with a key.
+- The size label of a pane narrower than it (`3x10` in 3 columns shows `x10`, as tmux does): drawn by the same clipping as every cell, not tested.
+- More than 36 panes: numbers past 35 have no key, as in tmux 3.8's letters (checked only up to 11 panes in tmux).

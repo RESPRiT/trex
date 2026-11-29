@@ -416,7 +416,7 @@ func TestDefaultBindings(t *testing.T) {
 		"*": "new-pane", "g": "switch-client -T move",
 		"@": `if-shell -F '#{pane_floating_flag}' join-pane 'break-pane -W'`,
 		"[": "copy-mode", "PPage": "copy-mode -u",
-		":": "command-prompt", "?": "list-keys -N",
+		":": "command-prompt", "?": "list-keys -N", "q": "display-panes",
 		",": `command-prompt -I '#W' "rename-window -- '%%'"`,
 		"$": `command-prompt -I '#S' "rename-session -- '%%'"`,
 		".": `command-prompt -T target "move-window -t '%%'"`,

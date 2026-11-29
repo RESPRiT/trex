@@ -64,4 +64,8 @@ var trexOptions = map[string]struct {
 		}
 		return ""
 	}},
+	// display-panes (internal/client/displaypanes.go).
+	"display-panes-time":          {},
+	"display-panes-colour":        {},
+	"display-panes-active-colour": {},
 }

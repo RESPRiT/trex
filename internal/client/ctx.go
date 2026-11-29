@@ -370,6 +370,9 @@ func (c *Client) runRest(r *listRun, l command.List) error {
 		r.more = len(l) > 0 || r.followed || r.queued && len(c.lists) > 1
 		r.cmd, r.calls, r.rev, r.err, r.fetchSeq = r.cmd+1, 0, 0, nil, 0
 		err := commands.Exec(x, cmd)
+		if cmd.Spec != nil && cmd.Spec.ViewChanging {
+			c.viewCommandRan() // display-panes closes
+		}
 		if x.untilView && cmd.Spec != nil && cmd.Spec.ViewChanging {
 			x.pane, x.untilView = "", false
 		}
