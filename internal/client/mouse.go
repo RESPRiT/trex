@@ -68,8 +68,8 @@ type hit struct {
 	Block string
 	// Float is set for a border of a floating layer: its box or a border
 	// between its panes. Block is then a pane of that layer. A tiled
-	// border has it unset. Dragging a border to resize (#10) acts on tiled
-	// borders only, and must ignore these.
+	// border has it unset. A border drag (#10) on one of these drags the
+	// floating pane's box or split instead (floatdrag.go, borderdrag.go).
 	Float bool
 	// Window is the position of the window whose name is under the
 	// pointer on the status line, or -1.

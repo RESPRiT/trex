@@ -23,14 +23,14 @@ import (
 // or position that doesn't fit is refused, and a move by -U, -D, -L or
 // -R stops at the edge.
 func init() {
-	commands.Register(command.Spec{Name: "new-pane", Alias: "newp", Flags: "dT:t:x:y:X:Y:", MaxArgs: -1,
-		Usage: "[-d] [-T title] [-x width] [-y height] [-X x-position] [-Y y-position] [-t target-pane]", ViewChanging: true,
+	commands.Register(command.Spec{Name: "new-pane", Alias: "newp", Flags: "dMT:t:x:y:X:Y:", MaxArgs: -1,
+		Usage: "[-dM] [-T title] [-x width] [-y height] [-X x-position] [-Y y-position] [-t target-pane]", ViewChanging: true,
 		Check: checkAll(checkNoShellCommand("new-pane"), checkSizes("new-pane", "xyXY"))}, cmdNewPane)
 	commands.Register(command.Spec{Name: "break-pane", Alias: "breakp", Flags: "dWs:x:y:X:Y:",
 		Usage: "-W [-d] [-s src-pane] [-x width] [-y height] [-X x-position] [-Y y-position]", ViewChanging: true,
 		Check: checkAll(checkBreakPane, checkSizes("break-pane", "xyXY"))}, cmdBreakPane)
-	commands.Register(command.Spec{Name: "move-pane", Alias: "movep", Flags: "U?D?L?R?X:Y:P:z:t:",
-		Usage:        "[-D [lines]] [-L [columns]] [-P position] [-R [columns]] [-t target-pane] [-U [lines]] [-X x-position] [-Y y-position] [-z z-index]",
+	commands.Register(command.Spec{Name: "move-pane", Alias: "movep", Flags: "MU?D?L?R?X:Y:P:z:t:",
+		Usage:        "[-M] [-D [lines]] [-L [columns]] [-P position] [-R [columns]] [-t target-pane] [-U [lines]] [-X x-position] [-Y y-position] [-z z-index]",
 		ViewChanging: true, Check: checkMovePane}, cmdMovePane)
 	commands.Register(command.Spec{Name: "minimize-pane", Flags: "t:", Usage: "[-t target-pane]", ViewChanging: true}, cmdMinimizePane)
 	commands.Register(command.Spec{Name: "switch-client", Alias: "switchc", Flags: "T:", Usage: "-T key-table",
@@ -172,7 +172,7 @@ func checkMovePane(a *command.Args) error {
 			return errors.New("z-index invalid")
 		}
 	}
-	if !some {
+	if !some && !a.Has('M') {
 		return unsupportedf("move-pane without -X, -Y, -U, -D, -L, -R, -P or -z: %v", command.ErrUnsupported)
 	}
 	return nil
@@ -298,6 +298,9 @@ func (c *Client) bounds(r layout.Rect) []float64 {
 //
 // TODO: -t takes only a window target, though the usage says a pane.
 func cmdNewPane(x *Ctx, a *command.Args) error {
+	if a.Has('M') {
+		return newPaneMouse(x, a) // floatdrag.go
+	}
 	w, err := x.Window(a)
 	if err != nil || w == nil {
 		return err
@@ -404,6 +407,10 @@ func (c *Client) lastTiled(w *rex.Window) string {
 // edge), to -P's place, and in the stack of floating layers with -P
 // front, back, forward or backward, or -z's place (0 is the front).
 func cmdMovePane(x *Ctx, a *command.Args) error {
+	if a.Has('M') {
+		movePaneMouse(x) // floatdrag.go
+		return nil
+	}
 	w, l, _, r, err := x.floatOf(a, 't')
 	if err != nil {
 		return err

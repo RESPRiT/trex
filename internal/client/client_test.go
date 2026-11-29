@@ -379,10 +379,14 @@ func TestDefaultBindings(t *testing.T) {
 		"MouseDown2Pane":   "select-pane -t = ; send-keys -M",
 		"MouseDown3Pane":   "select-pane -t = ; send-keys -M",
 		"MouseDown1Border": "select-pane -t =",
-		"MouseDrag1Border": "resize-pane -M",
-		"MouseDown1Status": "select-window -t =",
-		"WheelUpStatus":    "previous-window",
-		"WheelDownStatus":  "next-window",
+		// tmux 3.8's floating panes'
+		"M-MouseDrag1Pane":   "move-pane -M",
+		"M-MouseDrag1Border": "move-pane -M",
+		"C-MouseDrag1Pane":   "new-pane -M",
+		"MouseDrag1Border":   "resize-pane -M",
+		"MouseDown1Status":   "select-window -t =",
+		"WheelUpStatus":      "previous-window",
+		"WheelDownStatus":    "next-window",
 		// Not tmux's: the wheel steps on the window list's other columns.
 		"WheelUpStatusDefault":   "previous-window",
 		"WheelDownStatusDefault": "next-window",

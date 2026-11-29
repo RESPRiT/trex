@@ -172,6 +172,9 @@ type sessionState struct {
 	// resizing is the session.resize_pane calls out, by split
 	// (splitResize, setSplitRatio).
 	resizing map[string]*splitResize
+	// layerMoves is the session.resize_layer calls out, by layer
+	// (floatdrag.go).
+	layerMoves map[string]*layerMove
 	// lists are the command lists waiting for the view, or behind one
 	// that is, in order (waitView), and listTimer the head's deadline
 	// (armListWait).

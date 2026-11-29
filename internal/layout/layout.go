@@ -307,6 +307,7 @@ func ComputeWindow(w *rex.Window, area Rect) *Result {
 		skipped := len(res.once.skipped)
 		if l.Layout != nil {
 			f.Lay.place(l.Layout, f.Inner)
+			f.Lay.root = l.Layout // its borders, for FindBorders and DragRatios
 		}
 		fi := len(res.Floats)
 		box, split := int32(zFloat-2*fi), int32(zFloat-2*fi-1)

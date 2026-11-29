@@ -644,9 +644,8 @@ panes inside the split beside it grow or shrink together, and come
 back as they were when it is dragged back, where tmux takes cells from
 the nearest pane only; and the drag stops if the window, its zoom or
 the session changes under it, or a prompt or the help opens. Floating
-panes' borders can't be dragged yet. tmux's right-click menus,
-middle-click paste and ctrl- or alt-drag (new and moved panes) don't
-exist in trex, and double and triple clicks (selecting a word or a
+panes are dragged too (see below). tmux's right-click menus and
+middle-click paste don't exist in trex, and double and triple clicks (selecting a word or a
 line) aren't there yet.
 
 While trex runs, your terminal's own text selection needs a modifier
@@ -796,7 +795,21 @@ was before it floated. On a floating pane `resize-pane -U`, `-D`, `-L` and
 adjustment to move it in): `-x` and `-y` shrink it. The move table has no menus
 (`,` and `.`). `minimize-pane` is trex's own: it minimizes the pane's
 floating layer, or brings a minimized one back raised and focused.
-Not yet: dragging a floating pane's box with the mouse.
+
+With the mouse, as tmux 3.8 binds it: dragging a floating pane's box by
+an edge or a corner resizes it (the opposite edges stay), by its top
+edge moves it; Alt and a drag anywhere on a floating pane moves it
+(`M-MouseDrag1Pane`, `M-MouseDrag1Border`: `move-pane -M`; on a tiled
+pane it does nothing, as in tmux); Control and a drag drags out a new
+floating pane from the press to the pointer (`C-MouseDrag1Pane`:
+`new-pane -M`); a floating pane's inner border resizes its split as a
+tiled border does. The pane is raised and focused at the press. An Alt
+or Control drag over a program that reports the mouse is trex's, as in
+tmux 3.8, which binds the same keys: the program gets the press and the
+release, not the drag. Unlike tmux, the pane stays inside the window,
+and a box dragged past its least size (3x3, its box and one cell, as in
+tmux) stays pinned there, where tmux pushes it along with the pointer.
+The pane moves when Rex's new view comes back, as a tiled border does.
 
 Two changes from before floating layers show in windows without them: a
 pane's placeholder (`connecting…`, `error: …`) is cut to its pane's
@@ -1110,7 +1123,5 @@ make linux-amd64   # dist/trex-linux-amd64, cross-compiled with zig cc
 
 ## Not yet
 
-Resizing panes by dragging a border, connecting to a
-remote server directly (over Tailscale), images, Lua prompts
-(`rex.ui.pick`), a session picker, and dragging floating panes with
-the mouse.
+Connecting to a remote server directly (over Tailscale), images, Lua
+prompts (`rex.ui.pick`), and a session picker.

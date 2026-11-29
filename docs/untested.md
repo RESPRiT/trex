@@ -6,7 +6,7 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 
 - setSplitRatio and shiftSplit driven from trex against a live server: only a probe copy of the one-call-out logic and the layout helpers were run live; the client code ran against the fake server.
 - A corner drag's lines when the outer line's call is refused: the fake refuses only malformed calls, and a refusal of one line of a set needs a server-side conflict to provoke.
-- Resizing a floating layer's splits through Border: Compute lays out only the tiled layer; the server-side call was probed live, the layout side waits for #38.
+- A floating layer's split dragged in a layer too small to divide it: Compute draws no line there, so nothing is dragged; tried live only on a split that fits.
 - Views without split IDs on a real server: current servers always send split_id (API revision 24); only the fake and unit tests cover the fallback by blocks.
 - tmux's re-picking of the dragged lines at every motion: not emulated; the set is fixed at the press (FindBorders), so only the first motion matches tmux exactly.
 
@@ -64,3 +64,7 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - `prefix *` on a zoomed window: Rex keeps a tiled zoom behind the new float, a float zoom ends; not tried live.
 - `move-pane -z` past the number of floats in a live window: clamped to the back, as unit-tested; not tried live.
 - `switch-client -T copy-mode-vi` (a mode's table as the key table): the next key runs a copy-mode command outside the mode; not tried.
+- A floating pane dragged while another client moves or resizes the same layer: the newest box of each wins at the server; not tried.
+- `new-pane -M` when the new layer's answer comes after the release: the release's box is kept and sent once the layer is known; only the fake's immediate answer is tested.
+- Alt-drag on a floating pane whose program reports the mouse: the program gets the press and the release (measured from where the pane was at the press), not the drag; not tried live.
+- A floating pane's split dragged while its layer is moved or resized by keys: the split's lines are re-found in the layer's layout each motion; not tested.

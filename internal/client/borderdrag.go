@@ -18,9 +18,10 @@ import (
 // line moves when the view the call makes comes back; nothing is drawn
 // meanwhile.
 //
-// Only a tiled border in front where it was pressed is dragged: a
-// floating layer's box or split (hit.Float) isn't yet, and a tiled border
-// under a float is never hit. The drag ends with the gesture (its
+// Only a border in front where it was pressed is dragged: a tiled
+// border under a float is never hit. A floating pane's split border is
+// dragged the same way, in its layer's layout (borderDrag.layer); its box
+// resizes or moves the pane (floatdrag.go). The drag ends with the gesture (its
 // release asks for the final position once more; focus out, the mouse
 // turned off, detach and a reconnect send nothing), and ends early, the
 // rest of the gesture then doing nothing, when the window shown changes,
@@ -33,6 +34,7 @@ func init() {
 
 // borderDrag is a border drag in progress, the drag handler's state.
 type borderDrag struct {
+	layer  string          // the floating layer whose split it is, "" for the layout
 	lines  []layout.Border // the lines the press picked up
 	px, py int             // the press's cell
 	sess   *sessionState   // the session, window and zooms at the press
@@ -58,18 +60,28 @@ func resizePaneMouse(x *Ctx, _ *command.Args) error {
 func (c *Client) startBorderDrag(me *mouseEvent) {
 	g := &c.mouse
 	win := c.activeWindow()
-	if me.Hit.Kind != hitBorder || me.Hit.Float || g.owner != "" || c.lay == nil || win == nil ||
-		c.lay.Top(me.DownX, me.DownY).Kind != layout.TopBorder {
+	if me.Hit.Kind != hitBorder || g.owner != "" || c.lay == nil || win == nil {
+		return
+	}
+	lay, layer := c.lay, ""
+	switch t := c.lay.Top(me.DownX, me.DownY); t.Kind {
+	case layout.TopBorder:
+	case layout.TopFloatSplit:
+		lay, layer = c.lay.Floats[t.Float].Lay, c.lay.Floats[t.Float].LayerID
+	case layout.TopFloatBox:
+		c.startFloatDrag(me, false)
+		return
+	default:
 		return
 	}
 	// TODO: with the default binding (MouseDrag1Border) this runs at the
 	// first motion, so the lines are read from the layout then, not as
 	// it was at the press.
-	lines := c.lay.FindBorders(me.DownX, me.DownY, nil)
+	lines := lay.FindBorders(me.DownX, me.DownY, nil)
 	if len(lines) == 0 {
 		return
 	}
-	bd := &borderDrag{lines: lines, px: me.DownX, py: me.DownY, sess: c.sessionState, win: win.WindowID,
+	bd := &borderDrag{layer: layer, lines: lines, px: me.DownX, py: me.DownY, sess: c.sessionState, win: win.WindowID,
 		zoom: [2]string{win.ZoomedBlockID, win.TiledZoomedBlockID}}
 	d := &mouseDrag{button: me.Button, owner: bd}
 	d.update = func(me *mouseEvent) { c.moveBorders(bd, me) }
@@ -97,7 +109,7 @@ func (c *Client) moveBorders(bd *borderDrag, me *mouseEvent) {
 	// session.own_block, as a SrcModeKey Ctx isn't use), so their sizes
 	// follow only after the next key or click.
 	x := c.newCtx(SrcModeKey)
-	bd.tbuf = c.lay.DragRatios(bd.lines, me.X-bd.px, me.Y-bd.py, bd.tbuf[:0])
+	bd.tbuf = c.borderLay(bd).DragRatios(bd.lines, me.X-bd.px, me.Y-bd.py, bd.tbuf[:0])
 	for _, t := range bd.tbuf {
 		x.setSplitRatio(t.Border, t.Ratio)
 	}
@@ -113,18 +125,43 @@ func (c *Client) borderDragLive(bd *borderDrag) bool {
 		return false
 	}
 	var root *rex.Node
-	if t := win.Tiled(); t != nil {
+	if t := win.Tiled(); t != nil && bd.layer == "" {
 		root = t.Layout
+	}
+	lay := c.borderLay(bd)
+	if bd.layer != "" {
+		if lay == nil {
+			return false // its layer is gone, minimized or too small
+		}
+		for _, l := range win.Layers {
+			if l.LayerID == bd.layer {
+				root = l.Layout
+			}
+		}
 	}
 	for _, l := range bd.lines {
 		if l.SplitID != "" && hasSplit(root, l.SplitID) {
 			return true
 		}
-		if _, ok := c.lay.BorderBetween(l.Before, l.After); l.SplitID == "" && ok {
+		if _, ok := lay.BorderBetween(l.Before, l.After); l.SplitID == "" && ok {
 			return true
 		}
 	}
 	return false
+}
+
+// borderLay is the layout bd's lines are in: the window's, or its
+// floating layer's (nil if the layer isn't drawn).
+func (c *Client) borderLay(bd *borderDrag) *layout.Result {
+	if bd.layer == "" {
+		return c.lay
+	}
+	for i := range c.lay.Floats {
+		if c.lay.Floats[i].LayerID == bd.layer {
+			return c.lay.Floats[i].Lay
+		}
+	}
+	return nil
 }
 
 // hasSplit reports whether the tree n has the split id.
@@ -139,6 +176,7 @@ func hasSplit(n *rex.Node, id string) bool {
 // the overlay changes, so that it ends then rather than at the next
 // motion.
 func (c *Client) checkBorderDrag() {
+	c.checkFloatDrag()
 	if d := c.mouse.drag; d != nil {
 		if bd, ok := d.owner.(*borderDrag); ok && !c.borderDragLive(bd) {
 			c.mouse.dropDrag(bd)

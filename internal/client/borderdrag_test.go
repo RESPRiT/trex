@@ -260,8 +260,9 @@ func TestBorderDragMouseOff(t *testing.T) {
 	}
 }
 
-// A floating layer's box or split isn't dragged, and a tiled border
-// under a float is never hit.
+// A floating layer's box isn't a border drag (it resizes the layer:
+// floatdrag_test.go), its split is (a resize_pane of that split), and a
+// tiled border under a float is never hit.
 func TestBorderDragFloats(t *testing.T) {
 	cover := func(v *rex.View) { viewLayerOf(v, blkA).Bounds = [4]float64{0.4, 0.4, 0.3, 0.3} }
 	c, rec := floatClient(t, 40, 14, cover, "")
@@ -286,7 +287,7 @@ func TestBorderDragFloats(t *testing.T) {
 			mdrag(c, x+2, y+1)
 			mreleaseAt(c, x+2, y+1)
 			pump(c)
-			if got := resizes(t, rec.calls); len(got) != 0 {
+			if got := resizes(t, rec.calls); (len(got) != 0) != (what == "float split") {
 				t.Errorf("%s at %d,%d: %+v", what, x, y, got)
 			}
 		}
