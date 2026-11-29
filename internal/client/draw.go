@@ -6,6 +6,7 @@ import (
 	"github.com/RESPRiT/trex/internal/layout"
 	"github.com/RESPRiT/trex/internal/pane"
 	"github.com/RESPRiT/trex/internal/render"
+	"github.com/RESPRiT/trex/internal/rex"
 	"github.com/RESPRiT/trex/internal/status"
 )
 
@@ -40,57 +41,15 @@ func (c *Client) frame() (*render.Frame, error) {
 	f := render.NewFrame(c.w, c.h)
 	win := c.activeWindow()
 	var cursor render.Cursor
+	c.focusWarn = focusShown
 	if win != nil && c.lay != nil {
-		var focusRect *layout.Rect
-		for i := range c.lay.Panes {
-			lp := &c.lay.Panes[i]
-			focused := lp.BlockID == win.FocusedBlockID
-			if focused {
-				focusRect = &lp.Rect
-			}
-			r := lp.Rect
-			ps := c.panes[lp.BlockID]
-			if m := c.paneModes[lp.BlockID]; m != nil {
-				d := PaneDraw{F: f, Block: lp.BlockID, Rect: r, Pane: c.pane(lp.BlockID), PD: c.pd, Focused: focused}
-				cur, err := m.Draw(d)
-				if err != nil {
-					return nil, err
-				}
-				if focused {
-					cursor = cur
-				}
-				continue
-			}
-			switch {
-			case ps == nil || (ps.p == nil && ps.err == nil) || (ps.p != nil && !ready(ps)):
-				f.Text(r.X, r.Y, "connecting…", styleDim)
-			case ps.err != nil:
-				f.Text(r.X, r.Y, "error: "+ps.err.Error(), styleDim)
-			default:
-				if err := ps.p.Render.Update(ps.p.Term); err != nil {
-					return nil, err
-				}
-				cur, err := c.pd.Draw(f, ps.p.Render, r.X, r.Y, r.W, r.H, focused, render.Links{Term: ps.p.Term, Scope: lp.BlockID})
-				if err != nil {
-					return nil, err
-				}
-				if focused {
-					cursor = cur
-				}
-			}
+		fi, err := c.drawLayout(f, win)
+		if err != nil {
+			return nil, err
 		}
-		a := c.lay.Area
-		for y := a.Y; y < a.Y+a.H; y++ {
-			for x := a.X; x < a.X+a.W; x++ {
-				if !c.lay.IsBorder(x, y) {
-					continue
-				}
-				st := styleBorder
-				if focusRect != nil && len(c.lay.Panes) > 1 && layout.Adjacent(*focusRect, x, y) {
-					st = styleBorderActive
-				}
-				f.Set(x, y, render.Cell{Text: string(c.lay.BorderRune(x, y)), Width: 1, Style: st})
-			}
+		cursor = fi.cursor
+		if c.layWin == win.WindowID {
+			c.focusWarn = c.focusState(win, fi)
 		}
 	}
 	// What the status line shows is what a click on it hits (hit).
@@ -118,6 +77,251 @@ func (c *Client) frame() (*render.Frame, error) {
 		f.Cursor.Visible = false
 	}
 	return f, nil
+}
+
+// drawLayout draws the window's layout (c.lay) into f: the tiled panes
+// and their borders, then each floating layer in front, back to front,
+// each over an opaque fill: its box, with a label in the top edge, its
+// panes and the borders between them. It returns the focused pane's
+// cursor, hidden unless that pane is in front at the cursor's cell.
+func (c *Client) drawLayout(f *render.Frame, win *rex.Window) (focusInfo, error) {
+	var cursor focusInfo
+	var focusRect *layout.Rect
+	tiled := 0
+	for i := range c.lay.Panes {
+		lp := &c.lay.Panes[i]
+		if lp.Floating && lp.Float >= 0 {
+			continue // drawn with its layer
+		}
+		if lp.BlockID == win.FocusedBlockID && !lp.Floating {
+			focusRect = &lp.Rect
+		}
+		if !lp.Floating {
+			tiled++
+		}
+		if err := c.drawPane(f, lp, win, &cursor); err != nil {
+			return cursor, err
+		}
+	}
+	a := c.lay.Area
+	for y := a.Y; y < a.Y+a.H; y++ {
+		for x := a.X; x < a.X+a.W; x++ {
+			if !c.lay.IsBorder(x, y) {
+				continue
+			}
+			st := styleBorder
+			if focusRect != nil && tiled > 1 && layout.Adjacent(*focusRect, x, y) {
+				st = styleBorderActive
+			}
+			f.Set(x, y, render.Cell{Text: string(c.lay.BorderRune(x, y)), Width: 1, Style: st})
+		}
+	}
+	for fi := range c.lay.Floats {
+		if err := c.drawFloat(f, win, &c.lay.Floats[fi], &cursor); err != nil {
+			return cursor, err
+		}
+	}
+	if cursor.cursor.Visible && !c.inFront(win.FocusedBlockID, cursor.cursor.X, cursor.cursor.Y) {
+		cursor.cursor.Visible = false // under something in front of it
+	}
+	return cursor, nil
+}
+
+// focusInfo is what drawing the focused pane found: the cursor to show,
+// and where the pane's cursor is (at, if known) whether its program
+// shows it or not; for a pane mode, its cursor if it shows one.
+type focusInfo struct {
+	cursor render.Cursor
+	at     struct{ X, Y int }
+	known  bool
+}
+
+// inFront reports whether block's pane is what c.lay has in front at
+// the cell (x, y).
+func (c *Client) inFront(block string, x, y int) bool {
+	t := c.lay.Top(x, y)
+	return t.Kind == layout.TopPane && c.lay.Panes[t.Pane].BlockID == block
+}
+
+// What the user can see of the focused pane, which gets what is typed.
+const (
+	focusShown        = iota // its cursor's cell is in front, or it has no cursor and some cell is
+	focusPaneHidden          // no cell of it is in front, or it isn't laid out
+	focusCursorHidden        // some cell of it is, but not its cursor's
+)
+
+// focusAlerts are the status line's warnings (status.Model.Alert) for
+// focusPaneHidden and focusCursorHidden, longest first.
+var focusAlerts = map[int][]string{
+	focusPaneHidden:   {"focus: hidden pane", "hidden!", "!"},
+	focusCursorHidden: {"focus: cursor hidden", "cursor!", "!"},
+}
+
+// focusState is what the user can see of win's focused block, given
+// what drawing it found (fi). Keys go to the focused block wherever it
+// is (see sendKey): this is how the status line tells the user when they
+// go somewhere they can't see. It hides when the block has no cell in
+// front: it is in a minimized layer, one too small to draw, or none, or
+// behind a zoom, or wholly under a floating layer (Rex doesn't raise a
+// layer that takes focus), or the window has no rows for panes. Its
+// cursor hides when the cell at the cursor's position is under something
+// in front, whether the program shows its cursor or not.
+func (c *Client) focusState(win *rex.Window, fi focusInfo) int {
+	b := win.FocusedBlockID
+	switch {
+	case b == "":
+		return focusShown
+	case c.lay.Area.W <= 0 || c.lay.Area.H <= 0 || !c.lay.Visible(b):
+		return focusPaneHidden
+	case fi.known && !c.inFront(b, fi.at.X, fi.at.Y):
+		return focusCursorHidden
+	}
+	return focusShown
+}
+
+// drawFloat draws floating layer fl of win (see drawLayout). Its box is
+// in the active border style while the layer holds the window's focused
+// block, and its top edge carries the label of that block, or else of
+// the layer's first, as far as it fits.
+func (c *Client) drawFloat(f *render.Frame, win *rex.Window, fl *layout.Float, cursor *focusInfo) error {
+	o := fl.Outer
+	f.Fill(o.X, o.Y, o.W, o.H, render.Cell{Text: " ", Width: 1})
+	var l *rex.Layer
+	if fl.Layer >= 0 && fl.Layer < len(win.Layers) {
+		l = &win.Layers[fl.Layer]
+	}
+	label, holds := "", false
+	if l != nil {
+		for i, b := range l.Blocks {
+			if b.BlockID == win.FocusedBlockID {
+				label, holds = b.Label, true
+				break
+			}
+			if i == 0 {
+				label = b.Label
+			}
+		}
+	}
+	st := styleBorder
+	if holds {
+		st = styleBorderActive
+	}
+	in := fl.Lay
+	if fl.Box {
+		r, b := o.X+o.W-1, o.Y+o.H-1
+		for x := o.X + 1; x < r; x++ {
+			top, bottom := '─', '─'
+			if in.IsBorder(x, o.Y+1) {
+				top = '┬'
+			}
+			if in.IsBorder(x, b-1) {
+				bottom = '┴'
+			}
+			f.Set(x, o.Y, render.Cell{Text: string(top), Width: 1, Style: st})
+			f.Set(x, b, render.Cell{Text: string(bottom), Width: 1, Style: st})
+		}
+		for y := o.Y + 1; y < b; y++ {
+			left, right := '│', '│'
+			if in.IsBorder(o.X+1, y) {
+				left = '├'
+			}
+			if in.IsBorder(r-1, y) {
+				right = '┤'
+			}
+			f.Set(o.X, y, render.Cell{Text: string(left), Width: 1, Style: st})
+			f.Set(r, y, render.Cell{Text: string(right), Width: 1, Style: st})
+		}
+		f.Set(o.X, o.Y, render.Cell{Text: "┌", Width: 1, Style: st})
+		f.Set(r, o.Y, render.Cell{Text: "┐", Width: 1, Style: st})
+		f.Set(o.X, b, render.Cell{Text: "└", Width: 1, Style: st})
+		f.Set(r, b, render.Cell{Text: "┘", Width: 1, Style: st})
+		// "┌─ label ─┐": a dash and the corner stay on each side.
+		if label != "" && o.W >= 7 {
+			drawCut(f, o.X+2, o.Y, r-1, " "+render.TitleText(label)+" ", st)
+		}
+	}
+	var focusRect *layout.Rect
+	for i := range in.Panes {
+		lp := &in.Panes[i]
+		if lp.BlockID == win.FocusedBlockID {
+			focusRect = &lp.Rect
+		}
+		if err := c.drawPane(f, lp, win, cursor); err != nil {
+			return err
+		}
+	}
+	a := in.Area
+	for y := a.Y; y < a.Y+a.H; y++ {
+		for x := a.X; x < a.X+a.W; x++ {
+			if !in.IsBorder(x, y) {
+				continue
+			}
+			bst := styleBorder
+			if focusRect != nil && len(in.Panes) > 1 && layout.Adjacent(*focusRect, x, y) {
+				bst = styleBorderActive
+			}
+			f.Set(x, y, render.Cell{Text: string(in.BorderRune(x, y)), Width: 1, Style: bst})
+		}
+	}
+	return nil
+}
+
+// drawPane draws pane lp (or its mode) into f, and fills in cursor if it
+// is win's focused pane.
+func (c *Client) drawPane(f *render.Frame, lp *layout.Pane, win *rex.Window, cursor *focusInfo) error {
+	focused := lp.BlockID == win.FocusedBlockID
+	r := lp.Rect
+	if m := c.paneModes[lp.BlockID]; m != nil {
+		d := PaneDraw{F: f, Block: lp.BlockID, Rect: r, Pane: c.pane(lp.BlockID), PD: c.pd, Focused: focused}
+		cur, err := m.Draw(d)
+		if err != nil {
+			return err
+		}
+		if focused {
+			cursor.cursor = cur
+			if cur.Visible {
+				cursor.at.X, cursor.at.Y, cursor.known = cur.X, cur.Y, true
+			}
+		}
+		return nil
+	}
+	ps := c.panes[lp.BlockID]
+	switch {
+	case ps == nil || (ps.p == nil && ps.err == nil) || (ps.p != nil && !ready(ps)):
+		f.Text(r.X, r.Y, cutText("connecting…", r.W), styleDim)
+	case ps.err != nil:
+		f.Text(r.X, r.Y, cutText("error: "+ps.err.Error(), r.W), styleDim)
+	default:
+		if err := ps.p.Render.Update(ps.p.Term); err != nil {
+			return err
+		}
+		cur, err := c.pd.Draw(f, ps.p.Render, r.X, r.Y, r.W, r.H, focused, render.Links{Term: ps.p.Term, Scope: lp.BlockID})
+		if err != nil {
+			return err
+		}
+		if focused {
+			cursor.cursor = cur
+			if rc, err := ps.p.Render.Cursor(); err == nil && rc.ViewportHasValue && r.W > 0 && r.H > 0 {
+				cursor.at.X = r.X + min(int(rc.ViewportX), r.W-1)
+				cursor.at.Y = r.Y + min(int(rc.ViewportY), r.H-1)
+				cursor.known = true
+			}
+		}
+	}
+	return nil
+}
+
+// cutText is s cut to its first n runes, so a pane's placeholder stays
+// in its pane.
+func cutText(s string, n int) string {
+	i := 0
+	for j := range s {
+		if i == n {
+			return s[:j]
+		}
+		i++
+	}
+	return s
 }
 
 // ready reports whether ps has a pane that can be drawn: its snapshot is
@@ -152,6 +356,7 @@ func (c *Client) statusModel() status.Model {
 	if c.rc.down {
 		m.Indicators = append(m.Indicators, "reconnecting…")
 	}
+	m.Alert = focusAlerts[c.focusWarn]
 	if c.table != "root" {
 		m.Indicators = append(m.Indicators, c.prefixShown())
 	}

@@ -86,6 +86,15 @@ func NewFrame(w, h int) *Frame {
 
 // Set stores c at (x, y), ignoring writes outside the frame. A wide cell
 // that doesn't fit is replaced by a space, with the same style and link.
+//
+// A wide character that the write cuts in half becomes a space, with its
+// style and link, so no spacer is left without its character nor a
+// character without its spacer (the renderer never writes a spacer, so
+// either would leave a stale glyph on the outer terminal): writing over a
+// spacer blanks the character left of it, and writing over a wide
+// character's first cell (or, with a wide c, over the next cell's) blanks
+// what is left of it on the right. Writing a spacer (Width 0) itself is
+// a raw store: the caller puts it after its own wide character.
 func (f *Frame) Set(x, y int, c Cell) {
 	if x < 0 || y < 0 || x >= f.W || y >= f.H {
 		return
@@ -93,10 +102,28 @@ func (f *Frame) Set(x, y int, c Cell) {
 	if c.Width == 2 && x+1 >= f.W {
 		c = Cell{Text: " ", Width: 1, Style: c.Style, Link: c.Link}
 	}
-	f.Cells[y*f.W+x] = c
-	if c.Width == 2 {
-		f.Cells[y*f.W+x+1] = Cell{Width: 0, Style: c.Style, Link: c.Link}
+	row := f.Cells[y*f.W : (y+1)*f.W]
+	if c.Width != 0 {
+		if row[x].Width == 0 && x > 0 && row[x-1].Width == 2 {
+			row[x-1] = spaceFor(row[x-1])
+		}
+		end := x + 1 // the first cell after c
+		if c.Width == 2 {
+			end = x + 2
+		}
+		if end < f.W && row[end].Width == 0 && row[end-1].Width == 2 {
+			row[end] = spaceFor(row[end-1])
+		}
 	}
+	row[x] = c
+	if c.Width == 2 {
+		row[x+1] = Cell{Width: 0, Style: c.Style, Link: c.Link}
+	}
+}
+
+// spaceFor is the space a cut wide character c leaves: c's style and link.
+func spaceFor(c Cell) Cell {
+	return Cell{Text: " ", Width: 1, Style: c.Style, Link: c.Link}
 }
 
 // leftOf returns the text of the cell left of cell i, which is in

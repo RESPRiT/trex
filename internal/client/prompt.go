@@ -299,7 +299,10 @@ func (p *Prompt) Close(c *Client) {
 
 // Draw implements Overlay: the label and the input on the prompt's row,
 // scrolled to keep the cursor in view, and the cursor in the input. A
-// pane's prompt whose pane isn't shown any more is cancelled instead.
+// pane's prompt whose pane isn't shown any more is cancelled instead; one
+// whose pane's last row isn't wholly in front (a floating layer covers
+// part of it) is drawn on the status row, so it never paints over a pane
+// in front nor puts the cursor on a cell not its own.
 func (p *Prompt) Draw(c *Client, f *render.Frame) error {
 	x0, y, w, fill := 0, c.h-1, f.W, true
 	if p.opts.Pane != "" {
@@ -316,9 +319,16 @@ func (p *Prompt) Draw(c *Client, f *render.Frame) error {
 			c.clearOverlay(p)
 			return nil
 		}
-		// tmux doesn't fill a pane's prompt row with message-style, but
-		// it does clear it: the pane's text and highlights don't show.
-		f.Fill(x0, y, w, 1, render.Cell{Text: " ", Width: 1})
+		if !c.rowInFront(p.opts.Pane, x0, y, w) {
+			// Part of the pane's last row is under a floating layer:
+			// the prompt goes on the status row, as one without a pane.
+			x0, y, w, fill = 0, c.h-1, f.W, true
+		} else {
+			// tmux doesn't fill a pane's prompt row with message-style,
+			// but it does clear it: the pane's text and highlights
+			// don't show.
+			f.Fill(x0, y, w, 1, render.Cell{Text: " ", Width: 1})
+		}
 	}
 	if y < 0 || y >= f.H || w <= 0 {
 		return nil
@@ -334,6 +344,17 @@ func (p *Prompt) Draw(c *Client, f *render.Frame) error {
 	drawChars(f, x, y, x0+w, input)
 	f.Cursor = render.Cursor{X: min(cursor, x0+w-1), Y: y, Visible: true}
 	return nil
+}
+
+// rowInFront reports whether block's pane is in front at each of the w
+// cells from (x, y) on.
+func (c *Client) rowInFront(block string, x, y, w int) bool {
+	for i := x; i < x+w; i++ {
+		if !c.inFront(block, i, y) {
+			return false
+		}
+	}
+	return true
 }
 
 // drawChars draws characters from x in the prompt style, each

@@ -1154,3 +1154,46 @@ func TestDrawBase(t *testing.T) {
 		checkSpans(t, f, 0, tc.m, lay.Windows)
 	}
 }
+
+// An alert is drawn first and never cut: in its longest form that fits,
+// ahead of the indicators and of a message; the session and the window
+// list give way to it.
+func TestAlert(t *testing.T) {
+	forms := []string{"focus: hidden pane", "hidden!", "!"}
+	ws := []Window{{Label: "one", Active: true}, {Label: "two"}}
+	m := Model{Session: "fl", Windows: ws, Alert: forms}
+	pre := m
+	pre.Indicators = []string{"^B"}
+	msg := m
+	msg.Message = "no such pane"
+	for _, tc := range []struct {
+		w    int
+		m    Model
+		want string
+	}{
+		{40, m, "[fl] 0:one* 1:two    focus: hidden pane "},
+		{30, m, "[fl] 0:on> focus: hidden pane "},
+		{20, m, " focus: hidden pane "},
+		{19, m, "[focus: hidden pane"},
+		{18, m, "focus: hidden pane"},
+		{12, m, "[fl hidden! "},
+		{9, m, " hidden! "},
+		{3, m, " ! "},
+		{1, m, "!"},
+		{40, pre, "[fl] 0:one* 1:two focus: hidden pane ^B "},
+		{24, pre, "[fl] focus: hidden pane "}, // the prefix gives way, as to "[session] "
+		{20, pre, " focus: hidden pane "},
+		{12, pre, "[fl hidden! "},
+		{40, msg, "focus: hidden pane no such pane         "},
+		{20, msg, "focus: hidden pane n"},
+		{10, msg, "hidden! no"},
+		{1, msg, "!"},
+	} {
+		f := render.NewFrame(tc.w, 1)
+		Draw(f, 0, tc.m)
+		got, _ := row(t, f, 0)
+		if got != tc.want {
+			t.Errorf("%d columns, prefix %v, message %q:\n got %q\nwant %q", tc.w, tc.m.Indicators, tc.m.Message, got, tc.want)
+		}
+	}
+}

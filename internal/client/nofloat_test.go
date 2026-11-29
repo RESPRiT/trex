@@ -1,0 +1,142 @@
+package client
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/RESPRiT/trex/internal/pane"
+	"github.com/RESPRiT/trex/internal/render"
+)
+
+var updateNoFloat = flag.Bool("update-nofloat", false, "rewrite testdata/floats/nofloat-*.golden")
+
+// Views without floating layers draw byte for byte as before floating
+// layers were drawn: the goldens were made by main at 5171338, from the
+// same scenes, through the renderer.
+func TestNoFloatFramesUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		w, h int
+		set  func(t *testing.T, c *Client)
+	}{
+		{"plain", 40, 10, func(t *testing.T, c *Client) {}},
+		{"connecting-narrow", 14, 6, func(t *testing.T, c *Client) {
+			c.panes["b0"], c.panes["b2"] = &paneState{}, &paneState{}
+		}},
+		{"zoomed", 40, 10, func(t *testing.T, c *Client) {
+			c.view.ActiveWindowID = "w1"
+			c.applyView()
+		}},
+		{"tiled-focus-b2", 40, 10, func(t *testing.T, c *Client) {
+			c.view.Windows[0].FocusedBlockID = "b2"
+		}},
+		{"copy-mode", 40, 10, func(t *testing.T, c *Client) {
+			if err := runCmd(c, SrcKey, "copy-mode"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// Mirrors wider than their panes, with wide characters across
+		// the panes' right edges and the border: Frame.Set's repair of
+		// cut pairs would show here.
+		{"wide-edges", 40, 10, func(t *testing.T, c *Client) {
+			for _, b := range []string{"b0", "b2"} {
+				p, err := pane.New(b, 7)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(p.Close)
+				text := "abcdefghijklmnopqrs世界\r\nabcdefghijklmnopqr世界\r\n世界世界世界世界世界世界世界世界世界世界"
+				if err := p.Feed(modeSnapshotSized(t, text, 30, 9)); err != nil || !p.Ready() {
+					t.Fatalf("pane not ready: %v", err)
+				}
+				c.panes[b] = &paneState{p: p}
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := testClient(t, "ctrl+b")
+			addDrawer(t, c)
+			c.w, c.h = tc.w, tc.h
+			c.applyView()
+			for _, b := range []string{"b0", "b1", "b2"} {
+				c.panes[b] = &paneState{p: modePane(t, b, "wide 世界 text\r\nsecond\x1b[31m red\x1b[m")}
+			}
+			tc.set(t, c)
+			f, err := c.frame()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			r := render.New(&out)
+			if err := r.Draw(f); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join("testdata", "floats", "nofloat-"+tc.name+".golden")
+			if *updateNoFloat {
+				if err := os.WriteFile(file, out.Bytes(), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			want, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(out.Bytes(), want) {
+				t.Errorf("frame differs from main's:\ngot  %q\nwant %q", out.Bytes(), want)
+			}
+		})
+	}
+}
+
+// The differences from main in views without floating layers, intended:
+// a pane's placeholder is cut to its pane's width (main let it run on
+// into the next pane, where a shorter placeholder left part of it
+// showing: "connecting…went awa"); and the status line warns when the
+// focused pane can't be seen: a tiled pane behind a tiled zoom or not
+// laid out, or any pane in a one-row terminal, whose only row is the
+// status line.
+func TestNoFloatIntendedDifferences(t *testing.T) {
+	c, _ := testClient(t, "ctrl+b")
+	addDrawer(t, c)
+	c.panes["b0"] = &paneState{err: errors.New("stream ended: the server went away for a while")}
+	c.panes["b2"] = &paneState{}
+	f, err := c.frame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := rowText(f, 0), "error: stream ended:│connecting…        "; got != want {
+		t.Errorf("placeholders: %q, want %q (main: %q)", got, want, "error: stream ended:│connecting…went awa")
+	}
+	for _, tc := range []struct {
+		name string
+		h    int
+		set  func(c *Client)
+		want string
+	}{
+		{"behind a tiled zoom", 10, func(c *Client) {
+			c.view.Windows[0].TiledZoomedBlockID = "b2"
+		}, "[work] 0:one* 1:zsh  focus: hidden pane "},
+		{"not laid out", 10, func(c *Client) {
+			c.view.Windows[0].FocusedBlockID = "b9"
+		}, "[work] 0:one* 1:zsh  focus: hidden pane "},
+		{"one row", 1, func(c *Client) {}, "[work] 0:one* 1:zsh  focus: hidden pane "},
+	} {
+		c, _ := testClient(t, "ctrl+b")
+		addDrawer(t, c)
+		c.h = tc.h
+		tc.set(c)
+		c.applyView()
+		f, err := c.frame()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := rowText(f, c.h-1); got != tc.want || f.Cursor.Visible {
+			t.Errorf("%s: %q (cursor %+v), want %q", tc.name, got, f.Cursor, tc.want)
+		}
+	}
+}

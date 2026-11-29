@@ -102,8 +102,12 @@ type sessionState struct {
 	session string
 	view    *rex.View
 	lay     *layout.Result
-	panes   map[string]*paneState
-	opening map[string]bool
+	layWin  string // the window lay is of
+	// dupsLogged is the view revision whose duplicate blocks (see
+	// layout.Result.Dups) were logged last, so each view logs once.
+	dupsLogged uint64
+	panes      map[string]*paneState
+	opening    map[string]bool
 	// sizes is the size trex last sent each block, which the server
 	// keeps as this client's for the block, applying it whenever the
 	// client becomes the owner.
@@ -244,6 +248,9 @@ type Client struct {
 	mouseDrain     *timer
 	// title is the outer terminal's title as trex set it (passthrough.go).
 	title titleState
+	// focusWarn is what the last frame found the user can see of the
+	// focused pane (focusState), for the status line's alert.
+	focusWarn int
 
 	message  string
 	msgUntil time.Time
@@ -1074,9 +1081,14 @@ func (c *Client) applyView() {
 	c.settleProcs()
 	c.focusShown()
 	win := c.activeWindow()
-	c.lay = nil
+	c.lay, c.layWin = nil, ""
 	if win != nil {
-		c.lay = layout.Compute(win, layout.Rect{X: 0, Y: 0, W: c.w, H: c.h - 1})
+		c.lay = layout.ComputeWindow(win, layout.Rect{X: 0, Y: 0, W: c.w, H: c.h - 1})
+		c.layWin = win.WindowID
+		if len(c.lay.Dups) > 0 && c.dupsLogged != c.view.Revision {
+			c.dupsLogged = c.view.Revision
+			log.Printf("view %d places blocks more than once; shown at their first place only: %v", c.view.Revision, c.lay.Dups)
+		}
 	}
 	c.mouseLayoutChanged()
 	if !c.online() {

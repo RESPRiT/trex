@@ -1,0 +1,15 @@
+llllllllllllllllllll│rrrrrrrrrrrrrrrrrrr|
+llllllllllllllllllll│rrrrrrrrrrrrrrrrrrr|
+llllllllllllllllllll│rrrrrrrrrrrrrrrrrrr|
+llllllllllllllllllll│rrrrrrrrrrrrrrrrrrr|
+llllllllllll┌─ floatB1 ────────────┐rrrr|
+llllllllllll│1111111111111111111111│rrrr|
+llllllllllll│1111111111111111111111│rrrr|
+llllllllllll│1111111111111111111111│rrrr|
+llllllllllll├──────────────────────┤rrrr|
+llllllllllll│2222222222222222222222│rrrr|
+llllllllllll│2222222222222222222222│rrrr|
+llllllllllll└──────────────────────┘rrrr|
+llllllllllllllllllll│rrrrrrrrrrrrrrrrrrr|
+[fl] 0:floatA*       focus: hidden pane |
+cursor 17,7 visible false

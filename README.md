@@ -607,6 +607,50 @@ you are). `resize-pane -Z -t` on a pane of a zoomed window that isn't
 the focused one unzooms the window and focuses that pane, where tmux
 unzooms and keeps the active pane.
 
+Rex's floating layers (which Rex.app and scripts create, with
+`session.new_layer` or `session.float_block`) are drawn over the window's
+panes, back to front, each in a single-line box in the border style (the
+active one while it holds the focused pane) with its focused pane's
+label, or its first pane's, in the top edge. A layer smaller than 3x3
+cells has no box and so no label; one that rounds to no cells isn't
+drawn, nor is a minimized one. A floating pane works as a tiled one does:
+it is a target (numbered after the layout's panes, back to front),
+`prefix o` and a click focus it (a click on its box too), the wheel and
+drags go to the pane in front, and copy mode, zoom (`prefix z`: a
+floating pane's zoom covers the window, in front of everything),
+`kill-pane` and the pane's prompt work on it. `prefix %` and `prefix "`
+split a floating pane inside its layer: the new pane joins the layer.
+Killing a layer's last pane closes the layer. Focusing a block in a
+minimized layer returns the layer to normal (Rex does this, so focus
+never stays in a minimized layer). trex sizes and claims floating panes
+as it does tiled ones.
+
+Focusing a pane doesn't raise its layer (Rex's rule), so the pane you
+type into can be out of sight, and what you type still goes to it, as
+Rex sends keys to the focused block. The status line warns, ahead of
+everything else on it (the session, the window list, the pending prefix,
+a message): `focus: hidden pane` when no cell of the focused pane shows
+(a layer in front covers it, or it is behind a zoom, in a minimized
+layer or one too small to draw), and `focus: cursor hidden` when part of
+it shows but not the cell its cursor is at (whether or not its program
+shows its cursor). On a narrow row they shorten to `hidden!` or
+`cursor!`, and at the limit `!`. trex then shows no cursor. In a
+one-row terminal the status line is the only row, no pane shows, and
+the warning says so. A pane's prompt (`command-prompt -P`, copy mode's
+search) whose pane's last row is partly under a floating layer is drawn
+on the status row instead. Not yet: creating, moving, resizing,
+raising, minimizing or closing floating layers from trex (tmux 3.8's
+`new-pane`, `break-pane -W`, `move-pane` and the like say not
+supported), raising a layer on a click or on focus, and dragging a
+layer's box.
+
+Two changes from before floating layers show in windows without them: a
+pane's placeholder (`connecting…`, `error: …`) is cut to its pane's
+width instead of running into the pane beside it, and the status line
+warns (`focus: hidden pane`) when the focused pane isn't shown, as when
+it is behind another pane's zoom, isn't in the window's layout, or the
+terminal is one row high.
+
 In a list typed at the prompt (`prefix :`) or run by a binding
 (`a ; b`), each command waits for the server to show what the one before
 it changed, so `new-window ; split-window` splits the new window. If a
@@ -909,7 +953,7 @@ make linux-amd64   # dist/trex-linux-amd64, cross-compiled with zig cc
 
 ## Not yet
 
-Floating layers, scrolling and copying with the mouse, resizing panes
-by dragging a border, connecting to a
+Resizing panes by dragging a border, connecting to a
 remote server directly (over Tailscale), images, Lua prompts
-(`rex.ui.pick`), and a session picker.
+(`rex.ui.pick`), a session picker, and creating, moving, resizing or
+raising floating layers.

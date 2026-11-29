@@ -1,0 +1,98 @@
+{
+ "revision": 7,
+ "session_id": "session:01a22445-181b-7a0a-bd70-1f5d5e5c0821",
+ "label": "fl",
+ "active_window_id": "window:01a22445-182d-75dc-866c-3b21c17ab5d9",
+ "windows": [
+  {
+   "window_id": "window:01a22445-182d-75dc-866c-3b21c17ab5d9",
+   "label": "Window c17ab5d9",
+   "focused_block_id": "block:01a22445-319d-7445-97a6-e115d73e9068",
+   "layers": [
+    {
+     "layer_id": "layer:01a22445-182d-75f3-bf91-c18d1d793343",
+     "kind": "tiled",
+     "bounds": [
+      0,
+      0,
+      1,
+      1
+     ],
+     "layout": {
+      "split": {
+       "direction": "horizontal",
+       "ratio": 0.5,
+       "before": {
+        "block_id": "block:01a22445-181b-7b2f-a48f-13023ea638cc"
+       },
+       "after": {
+        "block_id": "block:01a22445-184d-76d6-9b5d-6fb2808039a5"
+       }
+      }
+     },
+     "blocks": [
+      {
+       "block_id": "block:01a22445-181b-7b2f-a48f-13023ea638cc",
+       "label": "shell"
+      },
+      {
+       "block_id": "block:01a22445-184d-76d6-9b5d-6fb2808039a5",
+       "label": "shell"
+      }
+     ]
+    },
+    {
+     "layer_id": "layer:01a22445-31aa-76d2-b891-8ccec6f0a9c5",
+     "kind": "floating",
+     "bounds": [
+      0.1,
+      0.1,
+      0.5,
+      0.5
+     ],
+     "layout": {
+      "block_id": "block:01a22445-319d-7445-97a6-e115d73e9068"
+     },
+     "blocks": [
+      {
+       "block_id": "block:01a22445-319d-7445-97a6-e115d73e9068",
+       "label": "floatA"
+      }
+     ]
+    },
+    {
+     "layer_id": "layer:01a22445-31fc-707d-8c8e-c9006faab1dc",
+     "kind": "floating",
+     "bounds": [
+      0.3,
+      0.3,
+      0.6,
+      0.6
+     ],
+     "layout": {
+      "split": {
+       "direction": "vertical",
+       "ratio": 0.5,
+       "before": {
+        "block_id": "block:01a22445-31e1-7df2-9183-33ca29bdba13"
+       },
+       "after": {
+        "block_id": "block:01a22445-31ee-7785-b6b5-fb1d99b69fb7"
+       }
+      }
+     },
+     "blocks": [
+      {
+       "block_id": "block:01a22445-31e1-7df2-9183-33ca29bdba13",
+       "label": "floatB1"
+      },
+      {
+       "block_id": "block:01a22445-31ee-7785-b6b5-fb1d99b69fb7",
+       "label": "floatB2"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

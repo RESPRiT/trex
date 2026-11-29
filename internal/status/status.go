@@ -54,6 +54,12 @@ type Model struct {
 	// prefix key while it is pending.
 	Message    string
 	Indicators []string
+	// Alert, if set, is a warning that wins over everything else on the
+	// row, in its forms from the longest to the shortest (the last can be
+	// as short as "!"). Draw shows the longest form that fits, never cut:
+	// before the indicators, ahead of a message, and in place of the
+	// session and the window list if the row is too narrow for them.
+	Alert []string
 }
 
 // Span is the columns a window's entry takes on the status line, from
@@ -105,6 +111,12 @@ type Layout struct {
 // it around the active window, with '<' and '>' where it goes on past
 // them, as tmux does (see list). Text is cut on a character boundary, and
 // no text is read further than clip allows.
+//
+// An alert (Model.Alert) is drawn first and whole, in the longest of its
+// forms that fits the row: with a message, ahead of it ("alert message",
+// the message cut at the edge); otherwise against the indicators' left,
+// or the right edge, padded with a space on each side if they fit, and
+// the indicators, the session and the window list get what is left.
 func Draw(f *render.Frame, y int, m Model) Layout {
 	if y < 0 || y >= f.H || f.W <= 0 {
 		return Layout{}
@@ -112,6 +124,10 @@ func Draw(f *render.Frame, y int, m Model) Layout {
 	if m.Message != "" {
 		f.Fill(0, y, f.W, 1, render.Cell{Text: " ", Width: 1, Style: styleRight})
 		l := line{f: f, y: y, end: f.W}
+		if a := pickAlert(m.Alert, f.W, false); a != "" {
+			l.text(a, styleRight)
+			l.text(" ", styleRight)
+		}
 		l.text(clip(m.Message, f.W), styleRight)
 		return Layout{}
 	}
@@ -120,14 +136,36 @@ func Draw(f *render.Frame, y int, m Model) Layout {
 	// never copied.
 	session := clip(m.Session, f.W)
 	left := line{f: f, y: y, end: f.W}
+	alert := pickAlert(m.Alert, f.W, true)
+	aw := widthUpTo(alert, f.W)
 	if len(m.Indicators) > 0 {
 		ind := make([]string, len(m.Indicators))
 		for i, s := range m.Indicators {
 			ind[i] = clipTail(s, f.W)
 		}
 		if s := strings.Join(ind, " "); s != "" {
-			left.end = indicators(f, y, " "+s+" ", f.W-3-widthUpTo(session, f.W))
+			room := f.W - 3 - widthUpTo(session, f.W)
+			if alert != "" {
+				// The alert's trailing space is the indicators' leading
+				// one; an alert without its spaces leaves them no room.
+				// As without it, they don't cut "[session] ".
+				room -= aw - 1
+				if alert[len(alert)-1] != ' ' {
+					room = 0
+				}
+			}
+			left.end = indicators(f, y, " "+s+" ", room)
 		}
+	}
+	if alert != "" {
+		x := f.W - aw
+		if left.end < f.W {
+			x = left.end + 1 - aw
+		}
+		f.Fill(x, y, aw, 1, render.Cell{Text: " ", Width: 1, Style: styleRight})
+		l := line{f: f, y: y, x: x, end: x + aw}
+		l.text(alert, styleRight)
+		left.end = x
 	}
 	left.text("[", styleStatus)
 	left.text(session, styleStatus)
@@ -139,6 +177,23 @@ func Draw(f *render.Frame, y int, m Model) Layout {
 		Windows: list(f, y, left.x, left.end, f.W, m.Windows, m.Base),
 		List:    Span{left.x, left.end},
 	}
+}
+
+// pickAlert is the longest of forms that fits in w cells: with a space on
+// each side if padded and they fit, else bare; or "" if none fits.
+func pickAlert(forms []string, w int, padded bool) string {
+	for _, a := range forms {
+		if a == "" {
+			continue
+		}
+		if padded && widthUpTo(a, w)+2 <= w {
+			return " " + a + " "
+		}
+		if widthUpTo(a, w) <= w {
+			return a
+		}
+	}
+	return ""
 }
 
 // clipBytes is the least clip keeps of a string: more than any row needs

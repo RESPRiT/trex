@@ -3,7 +3,6 @@ package client
 import (
 	"log"
 	"maps"
-	"reflect"
 	"strings"
 	"time"
 
@@ -67,6 +66,11 @@ type hit struct {
 	// Block is the pane's block, or for a border the pane it borders:
 	// the one on its left or above it, as tmux has it.
 	Block string
+	// Float is set for a border of a floating layer: its box or a border
+	// between its panes. Block is then a pane of that layer. A tiled
+	// border has it unset. Dragging a border to resize (#10) acts on tiled
+	// borders only, and must ignore these.
+	Float bool
 	// Window is the position of the window whose name is under the
 	// pointer on the status line, or -1.
 	Window int
@@ -78,9 +82,11 @@ type hit struct {
 	Place string
 }
 
-// hit returns what is under the cell (x, y) of the outer terminal: the
-// panes and borders of the layout shown, and the status line as the last
-// frame drew it (mouseState.spans).
+// hit returns what is under the cell (x, y) of the outer terminal: what
+// the layout shown has in front there (layout.Result.Top: a pane, a tiled
+// border, or a floating layer's box or split border, which is a border
+// with Float set), and the status line as the last frame drew it
+// (mouseState.spans).
 func (c *Client) hit(x, y int) hit {
 	if x < 0 || x >= c.w || y < 0 || y >= c.h {
 		return hit{Window: -1}
@@ -106,13 +112,13 @@ func (c *Client) hit(x, y int) hit {
 	if c.lay == nil {
 		return hit{Window: -1}
 	}
-	for _, lp := range c.lay.Panes {
-		if lp.Rect.Contains(x, y) {
-			return hit{Kind: hitPane, Block: lp.BlockID, Window: -1}
-		}
-	}
-	if c.lay.IsBorder(x, y) {
+	switch t := c.lay.Top(x, y); t.Kind {
+	case layout.TopPane:
+		return hit{Kind: hitPane, Block: c.lay.Panes[t.Pane].BlockID, Window: -1}
+	case layout.TopBorder:
 		return hit{Kind: hitBorder, Block: borderPane(c.lay, x, y), Window: -1}
+	case layout.TopFloatBox, layout.TopFloatSplit:
+		return hit{Kind: hitBorder, Block: borderPane(c.lay.Floats[t.Float].Lay, x, y), Window: -1, Float: true}
 	}
 	return hit{Window: -1}
 }
@@ -120,21 +126,26 @@ func (c *Client) hit(x, y int) hit {
 // borderPane returns the pane a border cell belongs to: the pane whose
 // right edge it is on, else the one whose bottom edge it is on (corners
 // included), else any pane it touches.
+//
+// Floating panes don't count: a floating layer's borders are found in its
+// own layout (Float.Lay), whose panes are all floating.
 func borderPane(l *layout.Result, x, y int) string {
+	fl := len(l.Panes) > 0 && l.Panes[0].Floating
+	ok := func(lp layout.Pane) bool { return lp.Floating == fl }
 	for _, lp := range l.Panes {
 		r := lp.Rect
-		if x == r.X+r.W && y >= r.Y && y < r.Y+r.H {
+		if ok(lp) && x == r.X+r.W && y >= r.Y && y < r.Y+r.H {
 			return lp.BlockID
 		}
 	}
 	for _, lp := range l.Panes {
 		r := lp.Rect
-		if y == r.Y+r.H && x >= r.X && x <= r.X+r.W {
+		if ok(lp) && y == r.Y+r.H && x >= r.X && x <= r.X+r.W {
 			return lp.BlockID
 		}
 	}
 	for _, lp := range l.Panes {
-		if layout.Adjacent(lp.Rect, x, y) {
+		if ok(lp) && layout.Adjacent(lp.Rect, x, y) {
 			return lp.BlockID
 		}
 	}
@@ -938,7 +949,7 @@ func (c *Client) forwardMouse(me *mouseEvent) {
 		// streams another try, say): then the frame stays dirty.
 		dirty, lay, panes, w, h := c.dirty, c.lay, maps.Clone(c.panes), c.w, c.h
 		c.use()
-		if !dirty && c.w == w && c.h == h && maps.Equal(panes, c.panes) && reflect.DeepEqual(lay, c.lay) {
+		if !dirty && c.w == w && c.h == h && maps.Equal(panes, c.panes) && lay.Equal(c.lay) {
 			c.dirty = false
 		}
 	}

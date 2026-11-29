@@ -1,0 +1,15 @@
+llllllllllllllllllllllllllllllllllllllll|
+llll┌─ floatA ─────────┐llllllllllllllll|
+llll│AAAAAAAAAAAAAAAAAA│llllllllllllllll|
+llll│AAAAAAAAAAAAAAAAAA│llllllllllllllll|
+llll│AAAAAAA┌─ floatB1 ────────────┐llll|
+llll│AAAAAAA│1111111111111111111111│llll|
+llll│AAAAAAA│1111111111111111111111│llll|
+llll└───────│1111111111111111111111│llll|
+llllllllllll├──────────────────────┤llll|
+llllllllllll│2222222222222222222222│llll|
+llllllllllll│2222222222222222222222│llll|
+llllllllllll└──────────────────────┘llll|
+llllllllllllllllllllllllllllllllllllllll|
+[fl] 0:floatA*                          |
+cursor 5,3 visible true

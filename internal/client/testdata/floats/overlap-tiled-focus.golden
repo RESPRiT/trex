@@ -1,0 +1,15 @@
+llllllllllllllllllll│rrrrrrrrrrrrrrrrrrr|
+llll┌─ floatA ─────────┐rrrrrrrrrrrrrrrr|
+llll│AAAAAAAAAAAAAAAAAA│rrrrrrrrrrrrrrrr|
+llll│AAAAAAAAAAAAAAAAAA│rrrrrrrrrrrrrrrr|
+llll│AAAAAAA┌─ floatB1 ────────────┐rrrr|
+llll│AAAAAAA│1111111111111111111111│rrrr|
+llll│AAAAAAA│1111111111111111111111│rrrr|
+llll└───────│1111111111111111111111│rrrr|
+llllllllllll├──────────────────────┤rrrr|
+llllllllllll│2222222222222222222222│rrrr|
+llllllllllll│2222222222222222222222│rrrr|
+llllllllllll└──────────────────────┘rrrr|
+llllllllllllllllllll│rrrrrrrrrrrrrrrrrrr|
+[fl] 0:shell*      focus: cursor hidden |
+cursor 21,1 visible false
