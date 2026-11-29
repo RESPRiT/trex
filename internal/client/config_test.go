@@ -128,6 +128,8 @@ func TestSampleConfig(t *testing.T) {
 		{"prefix", "C-a", "send-prefix"},
 		{"prefix", "|", "split-window -h -c '#{pane_current_path}'"},
 		{"prefix", "h", "select-pane -L"},
+		{"prefix", "H", "resize-pane -L 5"},
+		{"prefix", "L", "resize-pane -R 5"},
 		{"prefix", "v", "split-window -h ; select-pane -L"},
 		{"prefix", "r", "source-file " + filepath.Join(home, ".tmux.conf") + " ; display reloaded"},
 		{"copy-mode-vi", "v", "send -X begin-selection"},
@@ -137,7 +139,7 @@ func TestSampleConfig(t *testing.T) {
 			t.Errorf("%s %s: %+v, want %q", tc.table, tc.key, b, tc.cmds)
 		}
 	}
-	for _, k := range []string{"C-b", `"`, "%", "H"} {
+	for _, k := range []string{"C-b", `"`, "%"} {
 		if c.binding("prefix", k) != nil {
 			t.Errorf("%s still bound", k)
 		}
@@ -153,8 +155,6 @@ func TestSampleConfig(t *testing.T) {
 		t.Errorf("errors\n%s", strings.Join(got, "\n"))
 	}
 	wantSkips := []string{
-		"~/.tmux.conf:17: resize-pane -L: not supported in trex",
-		"~/.tmux.conf:18: resize-pane -R: not supported in trex",
 		"~/.tmux.conf:23: escape-time: no effect in trex",
 		"~/.tmux.conf:24: history-limit: no effect in trex",
 		"~/.tmux.conf:32: not supported in trex: run-shell",
@@ -164,7 +164,7 @@ func TestSampleConfig(t *testing.T) {
 	if got := msgTexts(c, true); !slices.Equal(got, wantSkips) {
 		t.Errorf("skips\n%s", strings.Join(got, "\n"))
 	}
-	if c.confMsgs[0].text != "loaded ~/.tmux.conf: 2 errors, 7 skipped" || !c.confMsgs[0].head {
+	if c.confMsgs[0].text != "loaded ~/.tmux.conf: 2 errors, 5 skipped" || !c.confMsgs[0].head {
 		t.Errorf("header %+v", c.confMsgs[0])
 	}
 	if c.message != "config: 2 errors (C-a : show-messages)" {
@@ -203,7 +203,7 @@ func TestSampleConfig(t *testing.T) {
 	if last := h.raw[len(h.raw)-1]; last.key != "error" || !strings.HasSuffix(last.text, "unknown command: nosuchcommand") {
 		t.Errorf("last line %+v", last)
 	}
-	if !slices.ContainsFunc(h.raw, func(l helpLine) bool { return l.heading && l.text == "loaded ~/.tmux.conf: 2 errors, 7 skipped" }) {
+	if !slices.ContainsFunc(h.raw, func(l helpLine) bool { return l.heading && l.text == "loaded ~/.tmux.conf: 2 errors, 5 skipped" }) {
 		t.Errorf("no header in %+v", h.raw)
 	}
 }
@@ -737,7 +737,7 @@ bind c send-keys C-l
 bind d send -X pipe "cat"
 bind e if -F "#{client_prefix}" "display x"
 source-file -F "#{d}"
-bind f resize-pane -L 5
+bind f resize-pane -T
 bind g command-prompt 'display ${HOME}/%%'
 `})
 	c, _ := configClient(t, Options{}, defaultPaths(home)...)
@@ -751,7 +751,7 @@ bind g command-prompt 'display ${HOME}/%%'
 		"~/.tmux.conf:4: send-keys -X pipe: not supported in trex",
 		"~/.tmux.conf:5: if-shell: unsupported format: #{client_prefix}",
 		"~/.tmux.conf:6: source-file -F: not supported in trex",
-		"~/.tmux.conf:7: resize-pane -L: not supported in trex",
+		"~/.tmux.conf:7: resize-pane -T: not supported in trex",
 	}
 	if got := msgTexts(c, true); !slices.Equal(got, want) {
 		t.Errorf("skips\n%s", strings.Join(got, "\n"))
@@ -770,7 +770,7 @@ func TestReparseMarks(t *testing.T) {
 		"=", "copy-mode", "detach-client", "display-message", "join-pane", "kill-pane", "last-pane", "last-window", "list-keys", "new-window", "next-window",
 		"previous-window", "refresh-client", "rename-session", "rename-window", "resize-pane", "select-pane",
 		"select-window", "send-keys", "send-prefix", "set-option", "set-window-option", "show-messages",
-		"show-options", "show-window-options", "source-file", "split-window", "unbind-key",
+		"show-options", "show-window-options", "source-file", "split-window", "swap-pane", "unbind-key",
 	}
 	for _, s := range commands.Specs() {
 		switch {

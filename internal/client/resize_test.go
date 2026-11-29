@@ -360,13 +360,6 @@ func TestSetSplitRatioList(t *testing.T) {
 		{"lost", 30, 0, 0, true, resizeKept, -1},
 	} {
 		synctest.Test(t, func(t *testing.T) {
-			var out resizeOutcome
-			resizePaneHook = func(x *Ctx, _ *command.Args) error {
-				b, _ := x.c.lay.Border("s0")
-				out = x.setSplitRatio(b, b.RatioAt(tt.listPos))
-				return nil
-			}
-			t.Cleanup(func() { resizePaneHook = nil })
 			c, _, l := loopClient(t, splitIDs, paneCalls)
 			startLoop(t, c)
 			synctest.Wait()
@@ -382,7 +375,17 @@ func TestSetSplitRatioList(t *testing.T) {
 			if tt.first != 0 {
 				motion(tt.first)
 			}
-			runOnLoop(t, c, SrcKey, "resize-pane ; rename-window marker")
+			// b0's width is the line's column: -x puts the line there.
+			runOnLoop(t, c, SrcKey, fmt.Sprintf("resize-pane -t :.0 -x %d ; rename-window marker", tt.listPos))
+			var out resizeOutcome
+			onLoop(t, c, func() {
+				switch st := c.resizing["s0"]; {
+				case st != nil && st.next != nil:
+					out = resizeKept
+				case st != nil:
+					out = resizeThere
+				}
+			})
 			if tt.then != 0 {
 				motion(tt.then)
 			}
@@ -664,32 +667,6 @@ func TestSetSplitRatioModel(t *testing.T) {
 	}
 }
 
-// hookActions makes resize-pane without -Z act on its -t value through
-// the test-only hook: "a30" asks for split s0's line at column 30, "s+5"
-// shifts it 5 cells, anything else calls other (if not nil) with the
-// value. Each action reads the border from c.lay as the command runs.
-func hookActions(t *testing.T, other func(x *Ctx, v string)) {
-	t.Helper()
-	resizePaneHook = func(x *Ctx, a *command.Args) error {
-		v, _ := a.Get('t')
-		b, ok := x.c.lay.Border("s0")
-		switch {
-		case !ok:
-			t.Errorf("hook %q: no border", v)
-		case strings.HasPrefix(v, "a"):
-			pos, _ := strconv.Atoi(v[1:])
-			x.setSplitRatio(b, b.RatioAt(pos))
-		case strings.HasPrefix(v, "s"):
-			n, _ := strconv.Atoi(v[1:])
-			x.shiftSplit(b, n)
-		case other != nil:
-			other(x, v)
-		}
-		return nil
-	}
-	t.Cleanup(func() { resizePaneHook = nil })
-}
-
 // A list resumed by a view acts on that view's layout: from column 20,
 // resize to 30 then back to 20 ends at 20; two shifts of 5 end at 30.
 func TestSetSplitRatioListResumesOnNewLayout(t *testing.T) {
@@ -698,11 +675,10 @@ func TestSetSplitRatioListResumesOnNewLayout(t *testing.T) {
 		final int
 		calls int
 	}{
-		{"resize-pane -t a30 ; resize-pane -t a20 ; rename-window marker", 20, 2},
-		{"resize-pane -t s+5 ; resize-pane -t s+5 ; rename-window marker", 30, 2},
+		{"resize-pane -t :.0 -x 30 ; resize-pane -t :.0 -x 20 ; rename-window marker", 20, 2},
+		{"resize-pane -t :.0 -R 5 ; resize-pane -t :.0 -R 5 ; rename-window marker", 30, 2},
 	} {
 		synctest.Test(t, func(t *testing.T) {
-			hookActions(t, nil)
 			c, _, l := loopClient(t, splitIDs, paneCalls)
 			startLoop(t, c)
 			synctest.Wait()
@@ -753,7 +729,6 @@ func (l *fakeLink) outPerSplit() map[string]int {
 // behind it, and the line ends at 30.
 func TestSetSplitRatioListAfterNext(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		hookActions(t, nil)
 		c, _, l := loopClient(t, splitIDs, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
@@ -765,7 +740,7 @@ func TestSetSplitRatioListAfterNext(t *testing.T) {
 			})
 		}
 		motion(25)
-		runOnLoop(t, c, SrcKey, "resize-pane -t a25 ; resize-pane -t a30 ; rename-window marker")
+		runOnLoop(t, c, SrcKey, "resize-pane -t :.0 -x 25 ; resize-pane -t :.0 -x 30 ; rename-window marker")
 		motion(27)
 		settle(time.Second)
 		l.applyHeld() // 25 lands and its view comes, unanswered
@@ -792,6 +767,19 @@ func TestSetSplitRatioListAfterNext(t *testing.T) {
 	})
 }
 
+// resizeMarker, set by a test, is what test-resize-marker runs with its
+// argument.
+var resizeMarker func(v string)
+
+func init() {
+	commands.Register(command.Spec{Name: "test-resize-marker", MinArgs: 1, MaxArgs: 1}, func(_ *Ctx, a *command.Args) error {
+		if resizeMarker != nil {
+			resizeMarker(a.Positional[0])
+		}
+		return nil
+	})
+}
+
 // A model of lists of resizes (absolute and shifts) and a marker, mixed
 // with motions, answers in any order, views before answers and views
 // held back, with the list deadline far out: every list finishes, its
@@ -814,10 +802,13 @@ func TestSetSplitRatioListModel(t *testing.T) {
 				exp = min(max(cell, lo), hi)
 				targets = append(targets, exp)
 			}
-			// -t is "a<col>" or "s<cells>", with ":<marker>" on a list's
-			// last request, or "m<n>", the marker
-			resizePaneHook = func(x *Ctx, a *command.Args) error {
-				v, _ := a.Get('t')
+			// each request records its cell; a list's last one then names
+			// its marker, which test-resize-marker checks
+			// test-resize-marker runs before each resize-pane of b0 (:.0)
+			// in a list, with "a<col>" (-x) or "s<cells>" (-L, -R) and
+			// ":<marker>" on a list's last request, recording the request
+			// as its command runs; and last, with "m<n>", the marker.
+			resizeMarker = func(v string) {
 				if strings.HasPrefix(v, "m") {
 					markers[v]++
 					p, ok := linePos(c, "s0"), false
@@ -827,24 +818,20 @@ func TestSetSplitRatioListModel(t *testing.T) {
 					if !ok {
 						t.Errorf("seed %d: marker %s with the line at %d, not at %v", seed, v, p, targets[last[v]:])
 					}
-					return nil
+					return
 				}
 				v, marker, _ := strings.Cut(v, ":")
 				n, _ := strconv.Atoi(v[1:])
-				b, _ := x.c.lay.Border("s0")
 				if v[0] == 'a' {
 					ask(n)
-					x.setSplitRatio(b, b.RatioAt(n))
 				} else {
 					ask(exp + n)
-					x.shiftSplit(b, n)
 				}
 				if marker != "" {
 					last[marker] = len(targets) - 1
 				}
-				return nil
 			}
-			t.Cleanup(func() { resizePaneHook = nil })
+			t.Cleanup(func() { resizeMarker = nil })
 			var f *fakeRex
 			var l *fakeLink
 			c, f, l = loopClient(t, splitIDs, paneCalls)
@@ -854,9 +841,18 @@ func TestSetSplitRatioListModel(t *testing.T) {
 			lists, viewsHeld := 0, false
 			request := func(suffix string) string {
 				if r.Intn(2) == 0 {
-					return fmt.Sprintf("resize-pane -t a%d%s ; ", r.Intn(44)-2, suffix)
+					col := r.Intn(44) - 2
+					return fmt.Sprintf("test-resize-marker a%d%s ; resize-pane -t :.0 -x %d ; ", col, suffix, max(col, 0))
 				}
-				return fmt.Sprintf("resize-pane -t s%+d%s ; ", r.Intn(9)-4, suffix)
+				n := r.Intn(8) - 4 // -4..4 but 0
+				if n >= 0 {
+					n++
+				}
+				flag := "-R"
+				if n < 0 {
+					flag = "-L"
+				}
+				return fmt.Sprintf("test-resize-marker s%d%s ; resize-pane -t :.0 %s %d ; ", n, suffix, flag, max(n, -n))
 			}
 			for op := range 50 {
 				switch k := r.Intn(12); {
@@ -872,7 +868,7 @@ func TestSetSplitRatioListModel(t *testing.T) {
 					if r.Intn(2) == 0 {
 						line = request("")
 					}
-					line += request(":"+m) + "resize-pane -t " + m
+					line += request(":"+m) + "test-resize-marker " + m
 					runOnLoop(t, c, SrcKey, line)
 				case k < 5:
 					pos := r.Intn(44) - 2

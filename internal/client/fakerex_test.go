@@ -951,7 +951,79 @@ func (f *fakeRex) handleGo(l *fakeLink, method string, b []byte) {
 			ratio = *p.Ratio
 		}
 		f.move(p.BlockID, p.Anchor, p.Direction, p.Side, ratio)
+	case "session.swap_blocks":
+		var q struct {
+			Other string `json:"other_block_id"`
+		}
+		json.Unmarshal(b, &q)
+		f.swap(p.BlockID, q.Other)
 	}
+}
+
+// swap is session.swap_blocks as a Rex server does it (checked on rex
+// 0.1.0-preview.25): the two blocks trade places, in their layouts and
+// their layers' block lists; splits stay. In one window the focus stays
+// on its block. Across windows a window's focus on either stays in its
+// place (the block that arrived), but the active window's focused block
+// is followed: its new window becomes active, focused on it. A zoom
+// follows its block within its window and ends across windows.
+func (f *fakeRex) swap(a, b string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	wa, la := f.findBlock(a)
+	wb, lb := f.findBlock(b)
+	if wa < 0 || wb < 0 || a == b {
+		return
+	}
+	other := map[string]string{a: b, b: a}
+	var walk func(n *rex.Node)
+	walk = func(n *rex.Node) {
+		if n == nil {
+			return
+		}
+		if n.Split != nil {
+			walk(&n.Split.Before)
+			walk(&n.Split.After)
+		} else if o, ok := other[n.BlockID]; ok {
+			n.BlockID = o
+		}
+	}
+	for _, wi := range []int{wa, wb} {
+		for li := range f.layout.Windows[wi].Layers {
+			walk(f.layout.Windows[wi].Layers[li].Layout)
+		}
+		if wa == wb {
+			break
+		}
+	}
+	ba := &f.layout.Windows[wa].Layers[la].Blocks
+	bb := &f.layout.Windows[wb].Layers[lb].Blocks
+	ia := slices.IndexFunc(*ba, func(x rex.Block) bool { return x.BlockID == a })
+	ib := slices.IndexFunc(*bb, func(x rex.Block) bool { return x.BlockID == b })
+	(*ba)[ia], (*bb)[ib] = (*bb)[ib], (*ba)[ia]
+	if wa != wb {
+		var followed string
+		for wi := range f.layout.Windows {
+			w := &f.layout.Windows[wi]
+			o, ok := other[w.FocusedBlockID]
+			if !ok || wi != wa && wi != wb {
+				continue
+			}
+			if w.WindowID == f.layout.ActiveWindowID {
+				followed = w.FocusedBlockID
+			}
+			w.FocusedBlockID = o
+			if _, z := other[w.TiledZoomedBlockID]; z {
+				w.TiledZoomedBlockID, w.ZoomedBlockID = "", ""
+			}
+		}
+		if followed != "" {
+			wi, _ := f.findBlock(followed)
+			f.layout.Windows[wi].FocusedBlockID = followed
+			f.layout.ActiveWindowID = f.layout.Windows[wi].WindowID
+		}
+	}
+	f.changed()
 }
 
 // move moves block next to anchor, both in a window's layout, as
@@ -1053,6 +1125,24 @@ func (f *fakeRex) refusal(method string, b []byte) error {
 	}
 	if method == "session.resize_pane" {
 		return f.resizePane(b, false)
+	}
+	if method == "session.swap_blocks" {
+		var q struct {
+			Block string `json:"block_id"`
+			Other string `json:"other_block_id"`
+		}
+		json.Unmarshal(b, &q)
+		if q.Block == q.Other {
+			return &rex.APIError{Code: "bad_request", Message: "input: validating: block_id and other_block_id must differ", Status: 400}
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, id := range []string{q.Block, q.Other} {
+			if wi, _ := f.findBlock(id); wi < 0 && f.paneCalls {
+				return &rex.APIError{Code: "not_found", Message: "block " + id + " not found in any window", Status: 404}
+			}
+		}
+		return nil
 	}
 	block := p.BlockID
 	if method == "session.new_split" {

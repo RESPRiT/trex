@@ -3,6 +3,7 @@ package client
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -199,4 +200,75 @@ func checkCommandPrompt(a *command.Args) error {
 		}
 	}
 	return nil
+}
+
+// checkResizePane: unless -M, the adjustment and -x and -y read as tmux
+// 3.4 reads them, with its wording: an adjustment from 1, a size from 0 or a
+// percentage from 0 to 100.
+func checkResizePane(a *command.Args) error {
+	if a.Has('M') {
+		return nil // -M wins, reading nothing else, as in tmux
+	}
+	if len(a.Positional) > 0 {
+		if _, err := resizeAdjustment(a); err != nil {
+			return err
+		}
+	}
+	for _, f := range []byte{'x', 'y'} {
+		if _, err := resizeSize(a, f, 0); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// resizeAdjustment is resize-pane's adjustment: its argument, 1 without
+// one.
+func resizeAdjustment(a *command.Args) (int, error) {
+	if len(a.Positional) == 0 {
+		return 1, nil
+	}
+	n, why := strtonum(a.Positional[0], 1, math.MaxInt32)
+	if why != "" {
+		return 0, errors.New("resize-pane: adjustment " + why)
+	}
+	return n, nil
+}
+
+// resizeSize is resize-pane's -x (or -y, by flag) in cells, -1 without
+// it: a number of cells, or a percentage of total, the window's width
+// (or height), as tmux's args_percentage reads it.
+func resizeSize(a *command.Args, flag byte, total int) (int, error) {
+	s, ok := a.Get(flag)
+	if !ok {
+		return -1, nil
+	}
+	what := map[byte]string{'x': "width", 'y': "height"}[flag]
+	if p, pct := strings.CutSuffix(s, "%"); pct {
+		n, why := strtonum(p, 0, 100)
+		if why != "" {
+			return 0, fmt.Errorf("resize-pane: %s %s", what, why)
+		}
+		return total * n / 100, nil
+	}
+	n, why := strtonum(s, 0, math.MaxInt32)
+	if why != "" {
+		return 0, fmt.Errorf("resize-pane: %s %s", what, why)
+	}
+	return n, nil
+}
+
+// strtonum reads s as a decimal in [lo, hi], or says why not in
+// strtonum(3)'s words: "invalid", "too small" or "too large".
+func strtonum(s string, lo, hi int) (int, string) {
+	n, err := strconv.ParseInt(s, 10, 64)
+	switch {
+	case errors.Is(err, strconv.ErrRange) && strings.HasPrefix(s, "-"), err == nil && n < int64(lo):
+		return 0, "too small"
+	case errors.Is(err, strconv.ErrRange), err == nil && n > int64(hi):
+		return 0, "too large"
+	case err != nil:
+		return 0, "invalid"
+	}
+	return int(n), ""
 }

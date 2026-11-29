@@ -104,7 +104,7 @@ func TestPrefixQuestionHelp(t *testing.T) {
 	if !strings.HasPrefix(rows[0], "prefix") || !strings.HasSuffix(rows[0], fmt.Sprintf("[%d/%d]", h.maxTop(c), h.maxTop(c))) {
 		t.Errorf("row 0 %q", rows[0])
 	}
-	if !slices.Contains(rows, "C-b %     Split window horizontally") {
+	if !slices.Contains(rows, "C-b %       Split window horizontally") {
 		t.Errorf("rows %q", rows)
 	}
 	if !strings.Contains(rows[23], "work") {

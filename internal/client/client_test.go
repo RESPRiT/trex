@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -360,7 +361,7 @@ func TestCommandArgs(t *testing.T) {
 			t.Errorf("%s: error %v, want %q", tt.cmd, err, tt.err)
 		}
 	}
-	for _, cmd := range []string{"split-window -l 1", "resize-pane -U", "kill-pane -a", "new-window x", "detach-client -a", "select-window 1"} {
+	for _, cmd := range []string{"split-window -l 1", "resize-pane -T", "kill-pane -a", "new-window x", "detach-client -a", "select-window 1"} {
 		if _, err := commands.Parse(cmd); err == nil {
 			t.Errorf("Parse(%q) accepted an unsupported flag or argument", cmd)
 		}
@@ -404,6 +405,9 @@ func TestDefaultBindings(t *testing.T) {
 		"%": "split-window -h", `"`: "split-window -v", "o": "select-pane -t :.+",
 		"Up": "select-pane -U", "Down": "select-pane -D", "Left": "select-pane -L", "Right": "select-pane -R",
 		"z": "resize-pane -Z", "x": "kill-pane", "r": "refresh-client", "C-b": "send-prefix",
+		"C-Up": "resize-pane -U", "C-Down": "resize-pane -D", "C-Left": "resize-pane -L", "C-Right": "resize-pane -R",
+		"M-Up": "resize-pane -U 5", "M-Down": "resize-pane -D 5", "M-Left": "resize-pane -L 5", "M-Right": "resize-pane -R 5",
+		"{": "swap-pane -U", "}": "swap-pane -D",
 		"l": "last-window", ";": "last-pane",
 		"[": "copy-mode", "PPage": "copy-mode -u",
 		":": "command-prompt", "?": "list-keys -N",
@@ -428,6 +432,16 @@ func TestDefaultBindings(t *testing.T) {
 		}
 		if w, ok := want[b.Key]; !ok || b.Cmds.String() != w {
 			t.Errorf("binding %s = %q, want %q", b.Key, b.Cmds.String(), w)
+		}
+		// tmux's -r: the arrows, plain, with C- and with M-.
+		if rep := strings.HasSuffix(b.Key, "Up") || strings.HasSuffix(b.Key, "Down") || strings.HasSuffix(b.Key, "Left") || strings.HasSuffix(b.Key, "Right"); b.Repeat != rep {
+			t.Errorf("binding %s: repeat %v, want %v", b.Key, b.Repeat, rep)
+		}
+	}
+	// rotate-window isn't built: tmux's keys for it stay unbound.
+	for _, k := range []string{"C-o", "M-o"} {
+		if b := tables.Find("prefix").Lookup(k); b != nil {
+			t.Errorf("%s bound to %q", k, b.Cmds.String())
 		}
 	}
 

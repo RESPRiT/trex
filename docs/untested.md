@@ -32,3 +32,12 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - `status-position` or `status` changed during a mouse drag: the gesture's owner keeps its last rect (mouseLayoutChanged), not checked with the row moving under it.
 - A one-row terminal with `status-position top` or `status off`: help, the prompt and a message share the only row; not a default terminal size.
 - A format inside a key, `bg=#{?x,red,blue}`: the format is skipped and `bg=` is skipped with it; rare in real configs.
+
+## Resizing and swapping panes (resize-pane, swap-pane)
+
+- resize-pane in a split already too small for both sides' minimums: the window has to be shrunk below them first; RatioFor's widening is pinned by the layout tests.
+- resize-pane -t on a pane of a window other than the current one: the layout is computed in the current window's area, as that window would be drawn; the fake checks no area.
+- resize-pane or swap-pane when the window's focused pane is floating and the layout is zoomed (TODO in resizeTiled): the unzoom names the window, whose floating zoom the server would toggle instead; needs a captured view with both zooms.
+- swap-pane's focus in a window that is neither current nor holds the focused pane: tmux sets that window's active pane without switching; trex leaves it to the server, and the fake models only the probed cases.
+- swap-pane -Z -d: the server ends a layout's zoom when focus moves to another of its panes; the fake doesn't model that, and it was checked only against the reference.
+- The kitty protocol's repeat and release forms of ctrl/alt+arrow (CSI 1;5:2C, CSI 1;3:3D): event types are #37's (skipped); only the legacy and press (:1) forms were fed.

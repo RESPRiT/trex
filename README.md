@@ -89,6 +89,8 @@ apply). trex's own commands follow tmux's defaults, after the prefix
 | `o`, arrows | next pane / pane in that direction |
 | `;` | the last pane (the one focused before) |
 | `z` | zoom the focused pane |
+| `C-`arrows / `M-`arrows | resize the focused pane 1 / 5 cells that way (repeatable) |
+| `{` / `}` | swap the focused pane with the previous / next one |
 | `x` | close the focused pane |
 | `,` / `$` | rename the window / the session |
 | `r` | redraw |
@@ -210,6 +212,47 @@ the moved pane had the focus, putting it back takes a second call),
 (say `-l 30%`), and tmux's `move-pane`. `break-pane` (tmux's `prefix
 !`) isn't there either, and `prefix !` is unbound, until Rex can move a
 pane into a new window in one call.
+
+`prefix C-`arrow moves the focused pane's border a cell that way and
+`prefix M-`arrow five, and both repeat as tmux's do (`bind -r`: more
+arrows within `repeat-time` need no prefix). They run `resize-pane
+[-DLMRU] [-x width] [-y height] [-t target-pane] [adjustment]`
+(`resizep`), which moves the border tmux moves: the pane's right (or
+bottom) one, or its left (top) one for the last pane of its row
+(column), by `adjustment` cells, 1 by default; of two directions, tmux's
+first (`-L`, `-R`, `-U`, `-D`) counts, and a pane with no border that
+way changes nothing, as in tmux. `-x` and `-y` (cells, or a percentage
+of the window) move the same border so the pane gets that size. Presses
+quicker than the server add up, and in a list the next command sees the
+resize (`resize-pane -R 5 ; split-window`). A zoomed window is unzoomed
+first, as in tmux; `-Z` zooms, as before. Where it differs from tmux:
+the line stops where a side reaches its minimum, where tmux goes on to
+shrink the panes beyond it; and the splits inside each side keep their
+ratios, so the panes past a nested split share the change, where tmux
+takes it from the pane next to the border (`-x` and `-y` included, so a
+pane with a nested split beside it can end a cell off the size asked).
+A floating pane isn't resized (`resize-pane: floating panes are not
+supported yet`). `-M` is the mouse's border drag (below) and wins over the
+other flags, as in tmux. Not built: `-T` (trimming the lines below the
+cursor).
+
+`prefix {` and `prefix }` swap the focused pane with the one before or
+after it in pane order (the order `-t .+` counts, wrapping around), as
+`swap-pane [-dDUZ] [-s src-pane] [-t dst-pane]` (`swapp`): `-U` and
+`-D` take `-t`'s pane (the focused one by default) and its neighbour,
+`-s` and `-t` name both (`-s` defaults to the focused pane: trex has no
+marked pane), and the panes can be in different windows. Focus goes
+where tmux puts it: with the pane for `-U` and `-D`, to the `-t` pane
+for `-s`/`-t`; with `-d` the focused pane keeps focus if it is `-s`'s
+(where it went), and if it is `-t`'s (as with `-U` and `-D`) the pane
+that arrived in its place takes it; across windows the focused place
+stays focused, with the pane that arrived there, and the current window
+stays current. A zoomed window is unzoomed first, as in tmux, unless
+`-Z`, which keeps the zoom on its pane; `-Z -d` ends the zoom, where
+tmux zooms the pane now focused. A floating pane on either side isn't
+swapped (`swap-pane: floating panes are not supported yet`). Not built:
+`rotate-window` (`prefix C-o` and `M-o` are unbound): Rex's splits are
+binary, and rotating its panes is a swap per pane, not one server call.
 
 In `command-prompt`'s `-p` and `-I` fields, `#S` (the session's
 name), `#W` (the window's name as the status line shows it), `#I` (its
@@ -384,8 +427,8 @@ arguments, trex reports that line and carries on with the rest. Each
 problem is reported as `file:line: message`: as an error if tmux would
 refuse it too (an unknown command, a bad flag, a bad option or value, a
 failed bind), or as skipped if only trex can't do it: a tmux command
-trex doesn't have (`run-shell`, `swap-pane`...), a flag tmux takes and
-trex doesn't (`resize-pane -L: not supported in trex`), a command given
+trex doesn't have (`run-shell`, `rotate-window`...), a flag tmux takes and
+trex doesn't (`resize-pane -T: not supported in trex`), a command given
 to `new-window` or `split-window` (`trex runs no command given to it`),
 `send-keys` with keys, a copy-mode command tmux has and trex doesn't,
 `if-shell` without `-F` or with a format trex can't judge,
@@ -605,7 +648,7 @@ characters in names and messages are shown as `^X`, and invalid bytes as
 `�`.
 
 Commands take tmux's `-t` targets (`select-window`, `rename-window`,
-`last-pane`, `select-pane`, `kill-pane`, `split-window`, `resize-pane`, `copy-mode`,
+`last-pane`, `select-pane`, `kill-pane`, `split-window`, `resize-pane`, `swap-pane`, `copy-mode`,
 `send-keys -X`, `if-shell -F`, and `join-pane`'s `-s` and `-t`), in the forms Rex's windows and panes can express. A window
 target is `[session:]window`, split at the first `:`; a pane target is
 `[session:]window.pane`, `.pane`, or a bare word, split at the last `.`

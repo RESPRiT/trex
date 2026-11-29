@@ -130,7 +130,7 @@ feature request.
 
 ### #12 Resize panes from the keyboard
 
-**Status Quo:** None.
+**Status Quo:** `prefix C-`arrow (1 cell) and `prefix M-`arrow (5), repeatable (`-r`), tmux's notes, run `resize-pane [-DLMRUZ] [-x width] [-y height] [-t target-pane] [adjustment]` (`resizep`; internal/client/commands_pane.go `cmdResizePane`, `resizeTiled`): `layout.PaneBorder` picks the border tmux moves and `shiftSplit` moves it (`session.resize_pane`, one call out per split, presses adding up, a list waiting for the resize it asked); `-x`/`-y` (cells or a percentage) put the same border where the pane gets that size (`setSplitRatio`). Of two directions tmux's first counts; no border that way changes nothing (tmux 3.4). A zoomed window is unzoomed first (`zoom_block`, `zoom:false`), as in tmux; `-Z` is as before. A floating target is refused. Differs from tmux: the line stops at the sides' minimums (tmux shrinks the panes beyond); nested splits keep their ratios. `-M` is #10's border drag and wins over the other flags, as in tmux. Not built: `-T` (trim).
 
 **Proposed Change:** `prefix ctrl+arrow` (1 cell) and `prefix alt+arrow` (5 cells) call `session.resize_pane`.
 
@@ -140,7 +140,7 @@ feature request.
 
 ### #13 Swap and rotate panes
 
-**Status Quo:** None.
+**Status Quo:** `prefix {` / `prefix }` (tmux's notes) run `swap-pane [-dDUZ] [-s src-pane] [-t dst-pane]` (`swapp`; internal/client/commands_pane.go `cmdSwapPane`): one `session.swap_blocks`, `-U`/`-D` with the previous/next pane in `paneOrder` (wrapping, as `{previous}`/`{next}`), `-s` defaulting to the focused pane, panes of different windows in the same call. Rex moves focus with the focused block (its window becoming active), and keeps a zoom on its block; trex adds at most one `session.focus_block` so the active pane ends where tmux 3.4 puts it (the `-t` pane; with `-d` the focused pane if it is `-s`'s, else the pane that arrived in its place; across windows the focused place, in the current window), and unzooms first unless `-Z`. A floating pane on either side is refused. Differs from tmux: `-Z -d` ends the zoom (tmux zooms the newly active pane); a swap in a window other than the current one leaves that window's active pane to the server. Not built: `rotate-window` (`prefix C-o`, `M-o` unbound: a rotation of a binary tree is not one server call), a marked pane as `-s`'s default.
 
 **Proposed Change:** `prefix {` / `prefix }` swap with the previous/next pane via `session.swap_blocks`.
 

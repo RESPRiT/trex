@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/RESPRiT/trex/internal/command"
+	"github.com/RESPRiT/trex/internal/layout"
 	"github.com/RESPRiT/trex/internal/rex"
 )
 
@@ -16,7 +17,9 @@ func init() {
 		Usage: "[-hv] [-c start-directory] [-t target-pane]", ViewChanging: true, Check: checkNoShellCommand("split-window")}, cmdSplitWindow)
 	commands.Register(command.Spec{Name: "select-pane", Alias: "selectp", Flags: "DLlRUZt:", Usage: "[-DLlRUZ] [-t target-pane]", ViewChanging: true, Check: checkSelectPane}, cmdSelectPane)
 	commands.Register(command.Spec{Name: "last-pane", Alias: "lastp", Flags: "Zt:", Usage: "[-Z] [-t target-window]", ViewChanging: true}, cmdLastPane)
-	commands.Register(command.Spec{Name: "resize-pane", Alias: "resizep", Flags: "MZt:", Usage: "[-MZ] [-t target-pane]", ViewChanging: true}, cmdResizePane)
+	commands.Register(command.Spec{Name: "resize-pane", Alias: "resizep", Flags: "DLMRUZt:x:y:", MaxArgs: 1,
+		Usage: "[-DLMRUZ] [-x width] [-y height] [-t target-pane] [adjustment]", ViewChanging: true, Check: checkResizePane}, cmdResizePane)
+	commands.Register(command.Spec{Name: "swap-pane", Alias: "swapp", Flags: "dDs:t:UZ", Usage: "[-dDUZ] [-s src-pane] [-t dst-pane]", ViewChanging: true}, cmdSwapPane)
 	commands.Register(command.Spec{Name: "kill-pane", Alias: "killp", Flags: "t:", Usage: "[-t target-pane]", ViewChanging: true}, cmdKillPane)
 	commands.Register(command.Spec{Name: "join-pane", Alias: "joinp", Flags: "bhvl:p:s:t:",
 		Usage: "[-bhv] [-l size%] [-p percentage] [-s src-pane] [-t dst-pane]", ViewChanging: true, Check: checkJoinPane}, cmdJoinPane)
@@ -32,6 +35,16 @@ func init() {
 	bindDefaultRepeat("prefix", "Left", "select-pane -L", "Select the pane to the left of the active pane")
 	bindDefaultRepeat("prefix", "Right", "select-pane -R", "Select the pane to the right of the active pane")
 	bindDefault("prefix", "z", "resize-pane -Z", "Zoom the active pane")
+	bindDefaultRepeat("prefix", "C-Up", "resize-pane -U", "Resize the pane up")
+	bindDefaultRepeat("prefix", "C-Down", "resize-pane -D", "Resize the pane down")
+	bindDefaultRepeat("prefix", "C-Left", "resize-pane -L", "Resize the pane left")
+	bindDefaultRepeat("prefix", "C-Right", "resize-pane -R", "Resize the pane right")
+	bindDefaultRepeat("prefix", "M-Up", "resize-pane -U 5", "Resize the pane up by 5")
+	bindDefaultRepeat("prefix", "M-Down", "resize-pane -D 5", "Resize the pane down by 5")
+	bindDefaultRepeat("prefix", "M-Left", "resize-pane -L 5", "Resize the pane left by 5")
+	bindDefaultRepeat("prefix", "M-Right", "resize-pane -R 5", "Resize the pane right by 5")
+	bindDefault("prefix", "{", "swap-pane -U", "Swap the active pane with the pane above")
+	bindDefault("prefix", "}", "swap-pane -D", "Swap the active pane with the pane below")
 	bindDefault("prefix", "x", "kill-pane", "Kill the active pane")
 
 	// tmux's, but for its menus and paste buffers, which trex lacks:
@@ -255,12 +268,113 @@ func (c *Client) focusShown() {
 	}
 }
 
-// resizePaneHook, set only by tests, runs for resize-pane without -Z,
-// standing in for the resize flags still to come (#12), so tests can
-// drive setSplitRatio from a command in a list.
-var resizePaneHook func(x *Ctx, a *command.Args) error
+// cmdResizePane zooms with -Z, drags a border with -M
+// (resizePaneMouse), or moves a tiled pane's border: as in
+// tmux, the zoom of the pane's window ends first, then -x and -y size the
+// pane, then -L, -R, -U or -D (the first of them, in that order, as
+// tmux takes it) moves its border by the adjustment, 1 cell by default.
+func cmdResizePane(x *Ctx, a *command.Args) error {
+	if a.Has('Z') {
+		return zoomPane(x, a)
+	}
+	// TODO: resize-pane -M -Z toggles the zoom (-Z is handled first),
+	// where tmux lets -M win; and -M -t nosuch is silent.
+	if a.Has('M') {
+		return resizePaneMouse(x, a) // -M wins over the other flags, as in tmux
+	}
+	block, err := x.Pane(a)
+	win := x.c.windowOf(block)
+	if err != nil || block == "" || win == nil {
+		return err
+	}
+	if !tiledBlock(win, block) {
+		return errors.New("resize-pane: floating panes are not supported yet")
+	}
+	return resizeTiled(x, a, win, block)
+}
 
-// cmdResizePane only zooms so far; without -Z it does nothing. It
+// resizeDirs are resize-pane's directions, in the order tmux takes the
+// first of them given.
+var resizeDirs = []struct {
+	flag byte
+	dir  layout.Dir
+}{{'L', layout.Left}, {'R', layout.Right}, {'U', layout.Up}, {'D', layout.Down}}
+
+// resizeTiled is resize-pane for block, a pane of win's layout. A zoomed
+// window is unzoomed (zoom_block, as -Z sends it for the focused pane),
+// as tmux unzooms it, and the borders are the layout's without the
+// zoom. Each size or direction moves one of the pane's own borders
+// (Result.PaneBorder): -x and -y put it where the pane gets that many
+// cells (setSplitRatio), a direction shifts it (shiftSplit), so
+// presses quicker than the view add up and a list waits for the resize
+// it asked. A pane with no border that way changes nothing, as in tmux.
+func resizeTiled(x *Ctx, a *command.Args, win *rex.Window, block string) error {
+	c := x.c
+	n, err := resizeAdjustment(a)
+	if err != nil {
+		return err
+	}
+	area := c.paneArea() // the window as relayout lays it out
+	cols, err := resizeSize(a, 'x', area.W)
+	if err != nil {
+		return err
+	}
+	rows, err := resizeSize(a, 'y', area.H)
+	if err != nil {
+		return err
+	}
+	if win.TiledZoomedBlockID != "" {
+		// TODO: with the window's focus on a floating pane, this names
+		// the floating layers' zoom, not the layout's: repro: zoom a
+		// tiled pane, focus a float, resize-pane -t :.0 -R.
+		x.goView("session.zoom_block", map[string]any{"session_id": c.session, "window_id": win.WindowID, "zoom": false})
+	}
+	unzoomed := *win
+	unzoomed.TiledZoomedBlockID = ""
+	lay := layout.Compute(&unzoomed, area)
+	pane := slices.IndexFunc(lay.Panes, func(p layout.Pane) bool { return p.BlockID == block })
+	if pane < 0 {
+		return nil // too small to show
+	}
+	r := lay.Panes[pane].Rect
+	for _, s := range []struct {
+		dir    layout.Dir
+		size   int
+		start  int
+		extent int
+	}{{layout.Right, cols, r.X, r.W}, {layout.Down, rows, r.Y, r.H}} {
+		b, _, ok := lay.PaneBorder(block, s.dir)
+		if s.size < 0 || !ok {
+			continue
+		}
+		// The line after the pane, or before it when the pane is the
+		// last of its row (column), as tmux's layout_resize_pane_to.
+		pos := s.start + s.size
+		if b.Pos() < s.start {
+			pos = s.start + s.extent - 1 - s.size
+		}
+		x.setSplitRatio(b, b.RatioAt(pos))
+	}
+	for _, d := range resizeDirs {
+		if !a.Has(d.flag) {
+			continue
+		}
+		if b, sign, ok := lay.PaneBorder(block, d.dir); ok {
+			x.shiftSplit(b, sign*n)
+		}
+		break
+	}
+	return nil
+}
+
+// tiledBlock reports whether block is in win's layout, not a floating
+// layer.
+func tiledBlock(win *rex.Window, block string) bool {
+	t := win.Tiled()
+	return t != nil && slices.ContainsFunc(t.Blocks, func(b rex.Block) bool { return b.BlockID == block })
+}
+
+// zoomPane is resize-pane -Z. It
 // toggles the zoom of the block's layer, the layout's or the floating
 // layers', in the block's window. For the window's focused block it names
 // the window, which leaves the focus and the active window alone, and
@@ -269,18 +383,7 @@ var resizePaneHook func(x *Ctx, a *command.Args) error
 // window; that focus can end a zoom, so the zoom wanted is sent as the
 // view shows it: off if the block's layer is zoomed, as tmux unzooms a
 // zoomed window whichever pane -t names.
-func cmdResizePane(x *Ctx, a *command.Args) error {
-	if !a.Has('Z') {
-		// TODO: resize-pane -M -Z toggles the zoom (this branch is
-		// inside !Z), where tmux lets -M win; and -M -t nosuch is silent.
-		if a.Has('M') {
-			return resizePaneMouse(x, a)
-		}
-		if resizePaneHook != nil {
-			return resizePaneHook(x, a)
-		}
-		return nil
-	}
+func zoomPane(x *Ctx, a *command.Args) error {
 	block, err := x.Pane(a)
 	win := x.c.windowOf(block)
 	if err != nil || block == "" || win == nil {
@@ -296,6 +399,89 @@ func cmdResizePane(x *Ctx, a *command.Args) error {
 		zoomed = win.ZoomedBlockID != "" && win.ZoomedBlockID != win.TiledZoomedBlockID
 	}
 	x.goView("session.zoom_block", map[string]any{"session_id": x.c.session, "block_id": block, "zoom": !zoomed})
+	return nil
+}
+
+// cmdSwapPane swaps two panes' places (session.swap_blocks, one call):
+// -t's pane (the current one without it) with -s's (the current one), or
+// with -D the pane after it in pane order (paneOrder, wrapping around,
+// as {next} counts), with -U the one before it; -D wins, and -s is
+// ignored with either, as in tmux. The two may be in different windows.
+// The same pane twice changes nothing, as in tmux.
+//
+// Focus ends where tmux 3.4 puts the active pane. The server moves
+// focus with the focused block (and its window becomes active). In one
+// window tmux makes the -t pane active, wherever it went; with -d the
+// focused pane keeps focus if it is -s's, and if it is -t's the pane
+// that arrived in its place takes it. Across windows the focused place
+// stays focused, with the pane that arrived there, and the current
+// window stays current. Where these differ, one session.focus_block
+// after the swap focuses tmux's pane.
+//
+// As in tmux, the zoom of each window ends first, unless -Z: then the
+// server keeps the zoom on its block, which stays zoomed.
+func cmdSwapPane(x *Ctx, a *command.Args) error {
+	c := x.c
+	dst, err := x.Pane(a)
+	dw := c.windowOf(dst)
+	if err != nil || dst == "" || dw == nil {
+		return err
+	}
+	src := ""
+	if a.Has('D') || a.Has('U') {
+		// TODO: with a floating pane in the window, the wrap from the
+		// last tiled pane lands on it and is refused: repro: a window
+		// with a float, prefix } on the last tiled pane; walk the tiled
+		// order once floats are swapped.
+		order := paneOrder(dw)
+		i := slices.Index(order, dst)
+		if i < 0 {
+			return nil
+		}
+		step := -1
+		if a.Has('D') {
+			step = 1
+		}
+		src = order[wrap(i, step, len(order))]
+	} else if src, err = x.PaneArg(a, 's'); err != nil || src == "" {
+		return err
+	}
+	sw := c.windowOf(src)
+	if sw == nil || src == dst {
+		return nil
+	}
+	if !tiledBlock(sw, src) || !tiledBlock(dw, dst) {
+		return errors.New("swap-pane: floating panes are not supported yet")
+	}
+	if !a.Has('Z') {
+		ws := []*rex.Window{dw}
+		if sw != dw {
+			ws = append(ws, sw)
+		}
+		for _, w := range ws {
+			if w.TiledZoomedBlockID != "" {
+				x.goView("session.zoom_block", map[string]any{"session_id": c.session, "window_id": w.WindowID, "zoom": false})
+			}
+		}
+	}
+	focused := ""
+	aw := c.activeWindow()
+	if aw != nil {
+		focused = aw.FocusedBlockID
+	}
+	x.goView("session.swap_blocks", map[string]any{"session_id": c.session, "block_id": src, "other_block_id": dst})
+	// TODO: across windows with neither pane focused, tmux makes the
+	// pane that arrived in the current window active; trex leaves focus
+	// to the server: repro: focus pane 1 of window 0, swap-pane -s :0.0
+	// -t :1.0.
+	switch {
+	case focused == src && (!a.Has('d') || sw != dw):
+		x.focusBlock(dst) // the -t pane, or across windows the one now in the focused place
+	case focused == dst && (a.Has('d') || sw != dw):
+		x.focusBlock(src)
+	case focused != dst && !a.Has('d') && sw == dw && dw == aw:
+		x.focusBlock(dst)
+	}
 	return nil
 }
 
