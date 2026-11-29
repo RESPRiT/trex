@@ -246,13 +246,20 @@ func (h *Help) rex(c *Client, heading func(string), add func(key, text string)) 
 	}
 }
 
-// rows is how many rows help covers: all but the status line, or the one
-// row of a one-row terminal.
+// rows is how many rows help covers: all but the status line (all with
+// status off), or the one row of a one-row terminal; y0 is the first.
 func (h *Help) rows(c *Client) int {
-	if c.h > 1 {
-		return c.h - 1
+	if a := c.paneArea(); a.H > 0 {
+		return a.H
 	}
 	return max(c.h, 0)
+}
+
+func (h *Help) y0(c *Client) int {
+	if a := c.paneArea(); a.H > 0 {
+		return a.Y
+	}
+	return 0
 }
 
 // maxTop is the furthest down the first line shown can be.
@@ -328,18 +335,20 @@ func (h *Help) Draw(c *Client, f *render.Frame) error {
 		h.lines, h.wrapW = wrapHelp(h.raw, w), w
 	}
 	h.top = min(max(h.top, 0), h.maxTop(c))
-	f.Fill(0, 0, w, rows, render.Cell{Text: " ", Width: 1})
+	y0 := h.y0(c)
+	rows = min(rows, f.H-y0)
+	f.Fill(0, y0, w, rows, render.Cell{Text: " ", Width: 1})
 	ind := fmt.Sprintf("[%d/%d]", h.maxTop(c)-h.top, h.maxTop(c))
 	if len(ind) > w {
 		ind = ""
 	}
-	for y := range rows {
-		i := h.top + y
+	for r := range rows {
+		i, y := h.top+r, y0+r
 		if i >= len(h.lines) {
 			break
 		}
 		end := w
-		if y == 0 {
+		if r == 0 {
 			end = w - len(ind) // row 0's text stops where the indicator starts
 		}
 		l := h.lines[i]
@@ -362,7 +371,7 @@ func (h *Help) Draw(c *Client, f *render.Frame) error {
 		}
 	}
 	if ind != "" {
-		f.Text(w-len(ind), 0, ind, stylePrompt)
+		f.Text(w-len(ind), y0, ind, stylePrompt)
 	}
 	return nil
 }

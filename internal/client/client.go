@@ -249,6 +249,9 @@ type Client struct {
 	// the parser's Mouse off a while after it stops (mouseDrainTime).
 	mouseReporting bool
 	mouseDrain     *timer
+	// statusStyle is the status line's style from status-style, status-bg
+	// and status-fg (statusopts.go), nil for the default.
+	statusStyle *render.Style
 	// title is the outer terminal's title as trex set it (passthrough.go).
 	title titleState
 	// focusWarn is what the last frame found the user can see of the
@@ -1064,8 +1067,8 @@ func (c *Client) installView(v *rex.View) {
 }
 
 // relayout lays out the active window of the view for the client's size
-// (c.lay, ComputeWindow: its tiled and floating layers), above the status
-// line, and notes the window it is of (c.layWin); without a view or an
+// (c.lay, ComputeWindow: its tiled and floating layers), in the pane
+// area (paneArea: all but the status line's row), and notes the window it is of (c.layWin); without a view or an
 // active window there is no layout, and without a size an empty one
 // (ComputeWindow gives an empty Result for an area with no cells). It
 // logs, once per revision, blocks the view places more than once. It is
@@ -1080,7 +1083,7 @@ func (c *Client) relayout() {
 	if win == nil {
 		return
 	}
-	c.lay = layout.ComputeWindow(win, layout.Rect{X: 0, Y: 0, W: c.w, H: c.h - 1})
+	c.lay = layout.ComputeWindow(win, c.paneArea())
 	c.layWin = win.WindowID
 	if len(c.lay.Dups) > 0 && c.dupsLogged != c.view.Revision {
 		c.dupsLogged = c.view.Revision

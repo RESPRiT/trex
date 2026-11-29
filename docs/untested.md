@@ -26,3 +26,9 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - Four panes side by side, an inner border dragged to its limit: the last pane is hidden until dragged back (Compute divides inner splits by ratio, not by their minimums; see the TODO at minExtent).
 - `resize-pane -M` from the prompt (`prefix :`): no mouse event, so it does nothing like any other non-mouse run, but no test opens the prompt for it.
 - Rebinding `MouseDrag1Border` to another command, or `resize-pane -M` to another mouse key: only the default binding is tested.
+
+## Status line
+
+- `status-position` or `status` changed during a mouse drag: the gesture's owner keeps its last rect (mouseLayoutChanged), not checked with the row moving under it.
+- A one-row terminal with `status-position top` or `status off`: help, the prompt and a message share the only row; not a default terminal size.
+- A format inside a key, `bg=#{?x,red,blue}`: the format is skipped and `bg=` is skipped with it; rare in real configs.

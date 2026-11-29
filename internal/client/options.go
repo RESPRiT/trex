@@ -55,6 +55,8 @@ import (
 //   - bell-action: which bells ring the outer terminal (bellRings): any,
 //     none, current (the active window's) or other (the other windows').
 //     The status line's bell mark doesn't depend on it.
+//   - status, status-position, status-style, status-bg, status-fg: the
+//     status line's row and colours (statusopts.go).
 //
 // The option values belong to the loop.
 
@@ -354,6 +356,14 @@ func (c *Client) optionChanged(x *Ctx, name string) {
 		if c.r != nil {
 			c.setMouse(c.opt.Flag("mouse"))
 		}
+	case "status", "status-position", "status-style", "status-bg", "status-fg":
+		// What trex doesn't take: a skip line from a config file, else a
+		// message, as a refused value's.
+		skip := func(msg string) { logSkip(msg); c.flash(msg) }
+		if x != nil && x.Src == SrcFile {
+			skip = x.reportSkip
+		}
+		c.statusOptionChanged(name, skip)
 	}
 }
 

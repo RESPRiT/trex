@@ -97,6 +97,22 @@ apply). trex's own commands follow tmux's defaults, after the prefix
 | `?` | list the key bindings |
 | prefix twice | send the prefix key itself |
 
+The status line follows `status` (`off` gives its row to the panes),
+`status-position` (`top` or `bottom`) and the row's colours from
+`status-style`, `status-bg` and `status-fg`, as in tmux: `status-bg` and
+`status-fg`, unless `default`, win over `status-style`'s colours; the
+active window is the row's style in bold, a window with a bell it
+reversed. Unlike tmux, `status` 2 to 5 shows one line; in a style trex
+takes `fg=`, `bg=`, `default` and attributes, and passes over formats
+(`#{…}`), `align`, `range` and the like, and colour names other than
+tmux's eight (each a skipped line in a config file); the rest of the
+status options (`status-left`, `status-right`, `window-status-*`,
+`status-justify`) have no effect. With `status off`, as in tmux, a
+message or the prompt takes the row the status line would have, over
+the panes, while it shows, and the pending prefix doesn't show; the
+focus warning (`focus: hidden pane`) does the same, for as long as it
+holds, hiding the pane row and any cursor under it.
+
 `prefix :` opens tmux's command prompt on the status line. Type a
 command line in tmux's syntax, such as `split-window -h` or
 `select-window -t 2`; several commands can be joined with ` ; `. The
@@ -270,7 +286,9 @@ trex's default: programs' copies and copy mode's reach your terminal;
 once (`set -g mouse` toggles; a gesture in progress ends as if the
 pointer had left the terminal: the program gets its release, a
 copy-mode drag stops where it was; `-mouse=false` keeps it off whatever
-config files say, and `set -gu mouse` goes back to that). `mode-keys` takes only `vi` and `renumber-windows` only `on`;
+config files say, and `set -gu mouse` goes back to that), and the
+status line's `status`, `status-position`, `status-style`, `status-bg`
+and `status-fg` (below). `mode-keys` takes only `vi` and `renumber-windows` only `on`;
 another value is logged and ignored. A value trex refuses says why on the status line
 (`mode-keys: trex has vi keys only`); the rest of tmux's options are
 kept with no effect, silently. `show-options` (`show`) shows them as
@@ -304,13 +322,13 @@ terminal) or close the terminal, then attach again (with `-f
 
 ### Config files
 
-trex reads tmux's config syntax at startup, before it connects: the
-first of `~/.tmux.conf`, `$XDG_CONFIG_HOME/tmux/tmux.conf` and
-`~/.config/tmux/tmux.conf` that exists (tmux reads every one of them
-that exists; trex, so far, one), then its own,
+trex reads tmux's config syntax at startup, before it connects: each of
+`~/.tmux.conf`, `$XDG_CONFIG_HOME/tmux/tmux.conf` and
+`~/.config/tmux/tmux.conf` that exists, in that order, as tmux does,
+then its own,
 `$XDG_CONFIG_HOME/trex/trex.conf` or `~/.config/trex/trex.conf`, so
 trex's file can change what tmux's did. Never the system's tmux file.
-`-tmux-conf=false` skips tmux's file; `-f FILE` (repeatable) reads the
+`-tmux-conf=false` skips tmux's files; `-f FILE` (repeatable) reads the
 files named instead of all of these, and one that doesn't exist stops
 trex; `-f /dev/null` reads nothing. Only a regular file is read (a FIFO,
 a device or a socket is refused, never opened); a default file that
@@ -397,7 +415,7 @@ binding removed from the file stays bound until unbound.
 
 Known limits: values expanded from variables appear in error messages
 and in the log; the startup message lasts `display-time` like any
-other; only the first of tmux's files is read.
+other.
 
 What this changed at the prompt, and in a binding's command string, as
 tmux parses them: `~` and `$VAR` expand (`'$VAR'` doesn't); `\101` is an

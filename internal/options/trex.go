@@ -43,4 +43,11 @@ var trexOptions = map[string]struct {
 	"pane-base-index": {},
 	// Which bells ring the outer terminal (internal/client's bellRings).
 	"bell-action": {},
+	// The status line (internal/client/statusopts.go): on or off (2 to 5
+	// count as on), top or bottom, and the row's colours.
+	"status":          {},
+	"status-position": {},
+	"status-style":    {},
+	"status-bg":       {},
+	"status-fg":       {},
 }

@@ -279,6 +279,17 @@ func CheckSet(name, value string, hasValue bool, f Flags) error {
 	return err
 }
 
+// appendValue is set -a's new value: a string's added as it is, a
+// style's after a comma, as tmux 3.8 joins them (measured: status-style
+// bg=blue then -a fg=white is bg=blue,fg=white; status-left ab then -a
+// cd is abcd).
+func appendValue(d *Def, cur, add string) string {
+	if d.Type == Style && cur != "" && add != "" {
+		return cur + "," + add
+	}
+	return cur + add
+}
+
 // Set sets the option name (Lookup) to value, as set-option does;
 // hasValue is false when no value was given, which toggles a flag (and
 // a choice between its first two values: a choice at a later value
@@ -352,7 +363,7 @@ func (v *Values) Set(name, value string, hasValue bool, f Flags) (Result, error)
 		}
 	}
 	if f.Append && (d.Type == String || d.Type == Style) {
-		nv = cur + nv
+		nv = appendValue(d, cur, nv)
 	}
 	r.Changed = nv != cur || d.Class == User && !set
 	v.vals[d.Name] = nv
@@ -402,7 +413,7 @@ func (v *Values) setArray(t target, r Result, value string, hasValue bool, f Fla
 		old, ok := a.elems[t.index]
 		nv := value
 		if f.Append && ok && (d.Type == String || d.Type == Style) {
-			nv = old + value
+			nv = appendValue(d, old, value)
 		}
 		a.elems[t.index] = nv
 		r.Changed = !ok || old != nv

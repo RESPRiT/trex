@@ -176,6 +176,13 @@ func TestSet(t *testing.T) {
 	if r := mustSet(t, v, "status-left", "", Flags{Unset: true}); !r.Changed || v.IsSet("status-left") {
 		t.Errorf("-u: %+v", r)
 	}
+	// Styles append after a comma, as tmux 3.8 joins them (measured).
+	mustSet(t, v, "status-style", "bold", Flags{Append: true})
+	mustSet(t, v, "window-status-style", "fg=red", Flags{})
+	mustSet(t, v, "window-status-style", "bg=green", Flags{Append: true})
+	if a, b := v.String("status-style"), v.String("window-status-style"); a != "bg=themegreen,fg=themeblack,bold" || b != "fg=red,bg=green" {
+		t.Errorf("styles appended: %q, %q", a, b)
+	}
 	// Keys: any spelling, a code point, None.
 	for in, want := range map[string]string{"c-A": "C-S-a", "ctrl+a": "C-a", "0x41": "A", "none": "None", "NONE": "None", "M-Up": "M-Up"} {
 		mustSet(t, v, "prefix", in, Flags{})

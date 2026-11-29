@@ -91,7 +91,7 @@ func (c *Client) hit(x, y int) hit {
 	if x < 0 || x >= c.w || y < 0 || y >= c.h {
 		return hit{Window: -1}
 	}
-	if y == c.h-1 {
+	if y == c.statusHitRow() {
 		h := hit{Kind: hitStatus, Window: -1, Place: keys.LocStatusDefault}
 		for i, s := range c.mouse.spans {
 			if x >= s.Start && x < s.End {
@@ -254,6 +254,8 @@ type mouseState struct {
 
 	freshened bool // the gesture's first drag applied the queued output
 
+	statusY  int           // the row the status line was drawn on, -1 for none (once drawn)
+	drawn    bool          // a frame set statusY
 	spans    []status.Span // where the windows' names were, nil while a message showed
 	list     status.Span   // the window list's columns, between the session and the indicators
 	msgShown bool          // a message covered the status line
@@ -698,7 +700,7 @@ func (c *Client) handleMouse(ev uv.MouseEvent) {
 // does, and reports whether the event was on the message itself, which
 // it does nothing else.
 func (c *Client) dismissMessage(me *mouseEvent) bool {
-	if c.mouse.msgShown && me.Y == c.h-1 {
+	if c.mouse.msgShown && me.Y == c.statusHitRow() {
 		c.message, c.dirty = "", true
 		return true
 	}
@@ -1152,4 +1154,14 @@ func coalesceMotion(evs []uv.Event) []uv.Event {
 		out = append(out, ev)
 	}
 	return out
+}
+
+// statusHitRow is the row a click hits the status line on: where the
+// last frame drew it (-1 if it drew none), or before any frame where it
+// goes.
+func (c *Client) statusHitRow() int {
+	if c.mouse.drawn {
+		return c.mouse.statusY
+	}
+	return c.statusRow()
 }

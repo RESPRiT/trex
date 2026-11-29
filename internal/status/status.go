@@ -60,6 +60,30 @@ type Model struct {
 	// before the indicators, ahead of a message, and in place of the
 	// session and the window list if the row is too narrow for them.
 	Alert []string
+	// Style, if set, is the row's style (status-style): the session, the
+	// windows, the spaces and the cut marks. The active window's is it
+	// in bold and a bell's it reversed, as with the default. Nil is
+	// tmux's default, green.
+	Style *render.Style
+}
+
+// rowStyles are the styles of a row's parts.
+type rowStyles struct{ status, active, bell render.Style }
+
+// styles is m's rowStyles: from m.Style, or the default ones.
+func (m *Model) styles() rowStyles {
+	if m.Style == nil {
+		return rowStyles{styleStatus, styleActive, styleBell}
+	}
+	st := *m.Style
+	// TODO: a row style that is already bold (or reverse) makes the
+	// active (or a bell's) window look like the rest but for its flag;
+	// tmux's window-status-current-style and -bell-style would tell them
+	// apart.
+	active, bell := st, st
+	active.Attrs |= render.AttrBold
+	bell.Attrs |= render.AttrInverse
+	return rowStyles{st, active, bell}
 }
 
 // Span is the columns a window's entry takes on the status line, from
@@ -131,7 +155,8 @@ func Draw(f *render.Frame, y int, m Model) Layout {
 		l.text(clip(m.Message, f.W), styleRight)
 		return Layout{}
 	}
-	f.Fill(0, y, f.W, 1, render.Cell{Text: " ", Width: 1, Style: styleStatus})
+	rs := m.styles()
+	f.Fill(0, y, f.W, 1, render.Cell{Text: " ", Width: 1, Style: rs.status})
 	// The session and each window are drawn in parts, so a long name is
 	// never copied.
 	session := clip(m.Session, f.W)
@@ -167,14 +192,14 @@ func Draw(f *render.Frame, y int, m Model) Layout {
 		l.text(alert, styleRight)
 		left.end = x
 	}
-	left.text("[", styleStatus)
-	left.text(session, styleStatus)
-	left.text("] ", styleStatus)
+	left.text("[", rs.status)
+	left.text(session, rs.status)
+	left.text("] ", rs.status)
 	if left.cut {
 		return Layout{List: Span{left.x, left.x}} // the session took the row
 	}
 	return Layout{
-		Windows: list(f, y, left.x, left.end, f.W, m.Windows, m.Base),
+		Windows: list(f, y, left.x, left.end, f.W, m.Windows, m.Base, rs),
 		List:    Span{left.x, left.end},
 	}
 }
@@ -307,7 +332,7 @@ func runeCut(s string, n int) int {
 // Cost: finding the active window reads every Window (no text); beyond
 // that only the entries within about one row's width of it are measured
 // and drawn, each read no further than clip allows.
-func list(f *render.Frame, y, x0, end, full int, ws []Window, base int) []Span {
+func list(f *render.Frame, y, x0, end, full int, ws []Window, base int, rs rowStyles) []Span {
 	area, wide := end-x0, full-x0
 	if area <= 0 || len(ws) == 0 {
 		return nil
@@ -373,12 +398,12 @@ func list(f *render.Frame, y, x0, end, full int, ws []Window, base int) []Span {
 		// The space after a window is in the status style, as tmux's
 		// window-status-separator is, except after the active window,
 		// whose bold a space doesn't show.
-		st, sep := styleStatus, styleStatus
+		st, sep := rs.status, rs.status
 		switch {
 		case w.Active:
-			st, sep = styleActive, styleActive
+			st, sep = rs.active, rs.active
 		case w.Bell:
-			st = styleBell
+			st = rs.bell
 		}
 		flag := flags(w)
 		s.from, s.to = -1, -1
@@ -399,10 +424,10 @@ func list(f *render.Frame, y, x0, end, full int, ws []Window, base int) []Span {
 		s.text(" ", sep)
 	}
 	if lt {
-		f.Set(x0, y, render.Cell{Text: "<", Width: 1, Style: styleStatus})
+		f.Set(x0, y, render.Cell{Text: "<", Width: 1, Style: rs.status})
 	}
 	if gt {
-		f.Set(end-1, y, render.Cell{Text: ">", Width: 1, Style: styleStatus})
+		f.Set(end-1, y, render.Cell{Text: ">", Width: 1, Style: rs.status})
 	}
 	return spans
 }

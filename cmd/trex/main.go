@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -321,10 +322,11 @@ func defaultConfigFiles(home, xdg string, tmuxConf bool, exists func(string) boo
 	return paths
 }
 
-// tmuxConfigFiles is which of tmux's config files trex reads: the first
+// tmuxConfigFiles is which of tmux's config files trex reads: every one
 // that exists of ~/.tmux.conf, $XDG_CONFIG_HOME/tmux/tmux.conf and
-// ~/.config/tmux/tmux.conf (docs/PLAN.md: "or"). tmux reads every one
-// that exists, in that order (measured): to do so, return them all.
+// ~/.config/tmux/tmux.conf, in that order, as tmux 3.8 reads them
+// (measured), a file reached by two of them (named twice, or through a
+// symbolic link) read once. Never the system's file.
 func tmuxConfigFiles(home, xdg string, exists func(string) bool) []string {
 	var cands []string
 	if home != "" {
@@ -336,12 +338,24 @@ func tmuxConfigFiles(home, xdg string, exists func(string) bool) []string {
 	if home != "" {
 		cands = append(cands, filepath.Join(home, ".config", "tmux", "tmux.conf"))
 	}
+	var out []string
 	for _, p := range cands {
-		if exists(p) {
-			return []string{p}
+		if p = filepath.Clean(p); exists(p) && !slices.ContainsFunc(out, func(q string) bool { return q == p || sameFile(q, p) }) {
+			out = append(out, p)
 		}
 	}
-	return nil
+	return out
+}
+
+// sameFile reports whether paths a and b are the same file, links
+// followed.
+func sameFile(a, b string) bool {
+	sa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	sb, err := os.Stat(b)
+	return err == nil && os.SameFile(sa, sb)
 }
 
 func exists(path string) bool {

@@ -52,10 +52,34 @@ func (c *Client) frame() (*render.Frame, error) {
 			c.focusWarn = c.focusState(win, fi)
 		}
 	}
-	// What the status line shows is what a click on it hits (hit).
+	// What the status line shows is what a click on it hits (hit). With
+	// status off, a message, as in tmux, and the focus alert and a dropped
+	// connection, by the same rule, take the row it would have, over the
+	// panes, for as long as they show: the pane row under it is hidden,
+	// its cursor too, and a click there is on the status line. The
+	// pending prefix doesn't show.
 	sm := c.statusModel()
-	lay := status.Draw(f, c.h-1, sm)
+	row := c.statusRow()
+	over := row < 0 && (sm.Message != "" || len(sm.Alert) > 0 || c.rc.down)
+	if over {
+		row = c.barRow()
+	}
+	var lay status.Layout
+	if row >= 0 {
+		dm := sm
+		switch {
+		case over && dm.Message == "" && c.rc.down:
+			dm.Message = "reconnecting…"
+		case over && dm.Message == "":
+			dm.Message = " " // the alert alone, on a row like a message's
+		}
+		lay = status.Draw(f, row, dm)
+	}
+	c.mouse.statusY, c.mouse.drawn = row, true
 	c.mouse.spans, c.mouse.list, c.mouse.msgShown = lay.Windows, lay.List, sm.Message != ""
+	if over && cursor.Y == row {
+		cursor.Visible = false
+	}
 	f.Cursor = cursor
 	if o := c.overlay; o != nil {
 		if err := o.Draw(c, f); err != nil {
@@ -64,9 +88,10 @@ func (c *Client) frame() (*render.Frame, error) {
 		// A message shows over a prompt on the status row, as in tmux;
 		// the prompt's cursor there is hidden until the message clears.
 		if m := c.statusModel(); m.Message != "" {
-			status.Draw(f, c.h-1, m)
-			c.mouse.spans, c.mouse.msgShown = nil, true
-			if f.Cursor.Y == c.h-1 {
+			row := c.barRow()
+			status.Draw(f, row, m)
+			c.mouse.statusY, c.mouse.spans, c.mouse.msgShown = row, nil, true
+			if f.Cursor.Y == row {
 				f.Cursor.Visible = false
 			}
 		}
@@ -339,7 +364,7 @@ func (c *Client) pane(block string) *pane.Pane {
 }
 
 func (c *Client) statusModel() status.Model {
-	m := status.Model{Session: c.view.Label, Base: c.windowNumbers().shown(0)}
+	m := status.Model{Session: c.view.Label, Base: c.windowNumbers().shown(0), Style: c.statusStyle}
 	last := c.lastWindow()
 	for i := range c.view.Windows {
 		w := &c.view.Windows[i]

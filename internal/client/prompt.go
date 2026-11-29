@@ -304,7 +304,7 @@ func (p *Prompt) Close(c *Client) {
 // part of it) is drawn on the status row, so it never paints over a pane
 // in front nor puts the cursor on a cell not its own.
 func (p *Prompt) Draw(c *Client, f *render.Frame) error {
-	x0, y, w, fill := 0, c.h-1, f.W, true
+	x0, y, w, fill := 0, c.barRow(), f.W, true
 	if p.opts.Pane != "" {
 		found := false
 		if c.lay != nil {
@@ -322,7 +322,7 @@ func (p *Prompt) Draw(c *Client, f *render.Frame) error {
 		if !c.rowInFront(p.opts.Pane, x0, y, w) {
 			// Part of the pane's last row is under a floating layer:
 			// the prompt goes on the status row, as one without a pane.
-			x0, y, w, fill = 0, c.h-1, f.W, true
+			x0, y, w, fill = 0, c.barRow(), f.W, true
 		} else {
 			// tmux doesn't fill a pane's prompt row with message-style,
 			// but it does clear it: the pane's text and highlights

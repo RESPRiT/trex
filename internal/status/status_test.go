@@ -18,8 +18,12 @@ import (
 // row renders row y as text and as a style code per cell: '-' plain status,
 // 'B' active window, 'I' window with a bell, 'M' message/indicator. A wide character's text is
 // followed by "|" for its spacer cell, whose style code is still written.
-func row(t *testing.T, f *render.Frame, y int) (text, styles string) {
+func row(t *testing.T, f *render.Frame, y int, ms ...Model) (text, styles string) {
 	t.Helper()
+	rs := (&Model{}).styles() // the styles of ms[0], if given
+	if len(ms) > 0 {
+		rs = ms[0].styles()
+	}
 	var tb, sb strings.Builder
 	for x := 0; x < f.W; x++ {
 		c := f.At(x, y)
@@ -40,11 +44,11 @@ func row(t *testing.T, f *render.Frame, y int) (text, styles string) {
 			t.Fatalf("cell %d has width %d", x, c.Width)
 		}
 		switch c.Style {
-		case styleStatus:
+		case rs.status:
 			sb.WriteByte('-')
-		case styleActive:
+		case rs.active:
 			sb.WriteByte('B')
-		case styleBell:
+		case rs.bell:
 			sb.WriteByte('I')
 		case styleRight:
 			sb.WriteByte('M')
@@ -896,6 +900,9 @@ func TestDrawProperty(t *testing.T) {
 			n = 1
 		}
 		m := Model{Session: label(), Windows: make([]Window, n), Base: []int{0, 0, 1, 5, 98, 9999}[r.IntN(6)]}
+		if r.IntN(3) == 0 {
+			m.Style = &render.Style{Fg: render.Color{Kind: render.ColorRGB, V: 0xff0000}, Bg: render.Color{Kind: render.ColorPalette, V: uint32(r.IntN(256))}, Attrs: render.Attr(r.IntN(4))}
+		}
 		for i := range m.Windows {
 			m.Windows[i] = Window{Label: label(), Bell: r.IntN(5) == 0, Last: r.IntN(5) == 0}
 		}
@@ -953,7 +960,7 @@ func TestDrawProperty(t *testing.T) {
 				}
 			}
 		}
-		row(t, f, 1) // wide cells have spacers
+		row(t, f, 1, m) // wide cells have spacers
 		func() {
 			defer func() {
 				if t.Failed() {
@@ -1195,5 +1202,51 @@ func TestAlert(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%d columns, prefix %v, message %q:\n got %q\nwant %q", tc.w, tc.m.Indicators, tc.m.Message, got, tc.want)
 		}
+	}
+}
+
+// Model.Style: the default style given explicitly draws exactly what nil
+// does; another colours every cell of the row but a message's and the
+// indicators', the active window in bold and a bell reversed.
+func TestDrawStyle(t *testing.T) {
+	ws := labeled(1, "a", "b", "c")
+	ws[2].Bell = true
+	m := Model{Session: "s", Windows: ws, Indicators: []string{"^B"}}
+	f, g := render.NewFrame(30, 1), render.NewFrame(30, 1)
+	Draw(f, 0, m)
+	def := styleStatus
+	m.Style = &def
+	Draw(g, 0, m)
+	for x := range 30 {
+		if f.At(x, 0) != g.At(x, 0) {
+			t.Fatalf("cell %d: %+v with nil, %+v with the default given", x, f.At(x, 0), g.At(x, 0))
+		}
+	}
+	red := render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 7}, Bg: render.Color{Kind: render.ColorPalette, V: 1}}
+	m.Style = &red
+	h := render.NewFrame(30, 1)
+	lay := Draw(h, 0, m)
+	checkSpans(t, h, 0, m, lay.Windows)
+	bold, inv := red, red
+	bold.Attrs |= render.AttrBold
+	inv.Attrs |= render.AttrInverse
+	for x := range 30 {
+		got, want := h.At(x, 0).Style, red
+		switch {
+		case x >= lay.List.End:
+			want = styleRight // the indicators keep message-style
+		case x >= lay.Windows[1].Start && x <= lay.Windows[1].End:
+			want = bold // the active entry and the space after it
+		case x >= lay.Windows[2].Start && x < lay.Windows[2].End:
+			want = inv
+		}
+		if got != want {
+			t.Errorf("cell %d %q: %+v, want %+v (row %q)", x, h.At(x, 0).Text, got, want, plain(h, 0))
+		}
+	}
+	m.Message = "hi"
+	Draw(h, 0, m)
+	if h.At(0, 0).Style != styleRight {
+		t.Errorf("a message's style: %+v", h.At(0, 0).Style)
 	}
 }
