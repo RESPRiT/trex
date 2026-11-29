@@ -200,7 +200,7 @@ feature request.
 
 ### #19 Move and reorder windows
 
-**Status Quo:** None.
+**Status Quo:** `move-window` (`movew`) `[-abdr] [-s src-window] [-t dst-window]` and `swap-window` (`swapw`) `[-d] [-s src-window] [-t dst-window]` reorder windows through `session.move_window` (internal/client/commands_window.go); `prefix .` prompts for where to move the current window, tmux's note. Windows are numbered by place, so `-t N` puts the window at place N and the others shift; any other window target means its place; `-b`/`-a` before/after it; a number past the last window means the end, one below base-index the start; no `-t`, the end. The moved window is selected unless `-d`; `swap-window` leaves the current place current (`-d`: the `-s` window); `-r` does nothing (always dense). Not built: `move-window -k` (refused), moving to another session, tmux's sparse numbers.
 
 **Proposed Change:** `move-window`/`swap-window` from the command prompt via `session.move_window`.
 

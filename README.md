@@ -93,6 +93,7 @@ apply). trex's own commands follow tmux's defaults, after the prefix
 | `{` / `}` | swap the focused pane with the previous / next one |
 | `x` | close the focused pane |
 | `,` / `$` | rename the window / the session |
+| `.` | move the window (prompts for where) |
 | `r` | redraw |
 | `[` / `PgUp` | copy mode / copy mode, scrolled up a page |
 | `:` | command prompt |
@@ -253,6 +254,35 @@ tmux zooms the pane now focused. A floating pane on either side isn't
 swapped (`swap-pane: floating panes are not supported yet`). Not built:
 `rotate-window` (`prefix C-o` and `M-o` are unbound): Rex's splits are
 binary, and rotating its panes is a swap per pane, not one server call.
+
+`move-window` (`movew`) and `swap-window` (`swapw`) reorder the
+session's windows, `prefix .` prompting for where to move the current
+one (tmux's `command-prompt -T target`). `move-window [-abdr] [-s
+src-window] [-t dst-window]` moves the `-s` window (the current one) to
+the `-t` window's place, one call to the server: Rex's windows have no
+numbers of their own, only places in a row (see below), so `-t 0` puts
+the window first and the windows from there on move up one, where tmux
+refuses a number in use unless `-k` kills the window holding it (`-k`
+is refused: `move-window -k: not supported in trex`). `-t` can name the
+place by number or by any other window target (`-t logs`, `-t :$`); a
+number past the last window puts it at the end, and one below
+`base-index` at the start, where tmux gives it that number; without
+`-t`, or with a session alone (`-t work:`), it goes to the end, as to
+tmux's next free number. `-b` puts it just before the `-t` window (the
+current one without `-t`), `-a` just after (`-b` wins, as in tmux).
+As in tmux the moved window becomes the current one unless `-d`, and
+`-r` (renumber) succeeds doing nothing, the windows being numbered
+without gaps already. `swap-window [-d] [-s src-window] [-t
+dst-window]` swaps two windows' places, and as in tmux the current
+place stays current: if one of the two was the current window, the
+other one is now, and with `-d` the `-s` window is. Rex has no swap,
+so two windows side by side take one call and others two, the second
+sent once the first is answered: if the second is refused, the first
+has happened and only one of the two has moved. Moving a window to
+another session can't be done (`can't find session`). The last window
+(`-`) is followed by window, not number, so a move leaves it the same
+window; but after a swap that involves the current window, the window
+swapped away becomes the last one (tmux keeps the last window).
 
 In `command-prompt`'s `-p` and `-I` fields, `#S` (the session's
 name), `#W` (the window's name as the status line shows it), `#I` (its
@@ -649,7 +679,7 @@ characters in names and messages are shown as `^X`, and invalid bytes as
 
 Commands take tmux's `-t` targets (`select-window`, `rename-window`,
 `last-pane`, `select-pane`, `kill-pane`, `split-window`, `resize-pane`, `swap-pane`, `copy-mode`,
-`send-keys -X`, `if-shell -F`, and `join-pane`'s `-s` and `-t`), in the forms Rex's windows and panes can express. A window
+`send-keys -X`, `if-shell -F`, and `join-pane`'s, `move-window`'s and `swap-window`'s `-s` and `-t`), in the forms Rex's windows and panes can express. A window
 target is `[session:]window`, split at the first `:`; a pane target is
 `[session:]window.pane`, `.pane`, or a bare word, split at the last `.`
 after the `:` (tmux splits at the first). `session` can be empty, or the
@@ -678,7 +708,10 @@ are numbered by position from `base-index` (0 by default), with no
 gaps, as in tmux with `renumber-windows on`: closing a window renumbers
 the ones after it, so a number can name a different window than it
 would in tmux; and changing `base-index` renumbers every window at once
-(tmux keeps the existing windows' numbers and uses it for new ones). Panes
+(tmux keeps the existing windows' numbers and uses it for new ones).
+Moving a window (`move-window -t 2`) shifts the windows between its old
+and new places by one, and a number outside the windows moves it to the
+end or the start (above). Panes
 are numbered from `pane-base-index`, as in tmux. The status line, the
 title, `#I`, `#P` and every target use these numbers; `prefix 0` to `9`
 are `select-window -t :=0` to `:=9` whatever `base-index` is, as in tmux,

@@ -857,6 +857,7 @@ func TestViewCommandsUseGoView(t *testing.T) {
 		"resize-pane":    {"resize-pane -Z", "resize-pane -R"},
 		"join-pane":      {"join-pane -s :1"},
 		"swap-pane":      {"swap-pane -D"},
+		"swap-window":    {"swap-window -t 1"},
 		"rename-window":  {"rename-window x"},
 		"rename-session": {"rename-session x"},
 	}

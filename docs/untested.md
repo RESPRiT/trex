@@ -41,3 +41,11 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - swap-pane's focus in a window that is neither current nor holds the focused pane: tmux sets that window's active pane without switching; trex leaves it to the server, and the fake models only the probed cases.
 - swap-pane -Z -d: the server ends a layout's zoom when focus moves to another of its panes; the fake doesn't model that, and it was checked only against the reference.
 - The kitty protocol's repeat and release forms of ctrl/alt+arrow (CSI 1;5:2C, CSI 1;3:3D): event types are #37's (skipped); only the legacy and press (:1) forms were fed.
+
+## Moving windows
+
+- A window opened or closed by another client between the view and a `move-window` or `swap-window` call: the IDs sent stay valid or are refused (`not_found`), the shared refusal path; too narrow a race to stage on the fake.
+- `move-window -s =` or `-t =` from a status-line click: no default binding runs it, and the mouse target is the same `WindowArg` path `select-window -t =` tests (only the no-mouse error is tested).
+- `swap-window`'s first call refused: nothing more is sent, by the same `then` check as the second's; only the second's refusal is tested.
+- `move-window` from a prompt whose pane has closed since it opened: the shared `errCtxPaneClosed` path, tested for other commands.
+- An empty answer at `prefix .` does nothing (tmux moves the window to the end): not tested as a difference, left as the prompt's general rule.

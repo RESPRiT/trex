@@ -878,6 +878,7 @@ func (f *fakeRex) handleGo(l *fakeLink, method string, b []byte) {
 		Ratio     *float64 `json:"ratio"`
 		Direction string   `json:"direction"`
 		WindowID  string   `json:"window_id"`
+		Before    string   `json:"before_window_id"`
 		Wrap      bool     `json:"wrap"`
 		Label     string   `json:"label"`
 		Args      struct {
@@ -921,6 +922,8 @@ func (f *fakeRex) handleGo(l *fakeLink, method string, b []byte) {
 		}
 	case "session.set_window_label", "session.set_label":
 		f.setLabel(p.WindowID, p.Label)
+	case "session.move_window":
+		f.moveWindow(p.WindowID, p.Before)
 	case "session.new_window":
 		f.mu.Lock()
 		f.newBlocks++
@@ -1084,6 +1087,56 @@ func (f *fakeRex) move(block, anchor, direction, side string, ratio float64) {
 	f.changed()
 }
 
+// moveWindow moves window just before the window before, or to the end
+// for "", as session.move_window does (as probed on a Rex server): the
+// active window, the focus and the blocks stay; a window already in
+// place changes nothing, revision included. Refusals are
+// moveWindowRefusal's.
+func (f *fakeRex) moveWindow(window, before string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ws := f.layout.Windows
+	i := windowIndex(ws, window)
+	if i < 0 || before == window || before != "" && windowIndex(ws, before) < 0 {
+		return
+	}
+	w := ws[i]
+	moved := slices.Delete(slices.Clone(ws), i, i+1)
+	j := len(moved)
+	if before != "" {
+		j = windowIndex(moved, before)
+	}
+	moved = slices.Insert(moved, j, w)
+	if slices.EqualFunc(moved, ws, func(a, b rex.Window) bool { return a.WindowID == b.WindowID }) {
+		return
+	}
+	f.layout.Windows = moved
+	f.changed()
+}
+
+// moveWindowRefusal is the server's refusal of a session.move_window
+// call, in its words, or nil.
+func (f *fakeRex) moveWindowRefusal(b []byte) error {
+	var p struct {
+		WindowID string `json:"window_id"`
+		Before   string `json:"before_window_id"`
+	}
+	json.Unmarshal(b, &p)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	// TODO: the real server words a missing before_window_id "before
+	// window X not found": repro: move_window with an unknown before_window_id.
+	for _, id := range []string{p.WindowID, p.Before} {
+		if id != "" && windowIndex(f.layout.Windows, id) < 0 {
+			return &rex.APIError{Code: "not_found", Message: "window " + id + " not found", Status: 404}
+		}
+	}
+	if p.Before == p.WindowID {
+		return &rex.APIError{Code: "bad_request", Message: "input: validating: before_window_id must identify a different window", Status: 400}
+	}
+	return nil
+}
+
 // mustWindowOf is the index of the window holding block. Call with f.mu
 // held.
 func (f *fakeRex) mustWindowOf(block string) int {
@@ -1143,6 +1196,9 @@ func (f *fakeRex) refusal(method string, b []byte) error {
 			}
 		}
 		return nil
+	}
+	if method == "session.move_window" {
+		return f.moveWindowRefusal(b)
 	}
 	block := p.BlockID
 	if method == "session.new_split" {
