@@ -288,6 +288,7 @@ func TestFloatLayerGone(t *testing.T) {
 	w.Layers = w.Layers[:2] // B closed
 	v.Revision++
 	c.view = v
+	setWin(c, c.view.ActiveWindowID)
 	c.claimWhy = claimUse
 	c.applyView()
 	if c.lay.Shown(blkB1) || c.lay.Shown(blkB2) || len(c.lay.Floats) != 1 {

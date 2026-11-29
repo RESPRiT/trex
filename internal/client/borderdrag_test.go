@@ -186,14 +186,15 @@ func TestBorderClickNoResize(t *testing.T) {
 func TestBorderDragEndsEarly(t *testing.T) {
 	for _, tt := range []struct {
 		name         string
-		change, back func(v *rex.View)
+		change, back func(c *Client)
 	}{
-		{"window", func(v *rex.View) { v.ActiveWindowID = "w1" }, func(v *rex.View) { v.ActiveWindowID = "w0" }},
-		{"zoom", func(v *rex.View) { v.Windows[0].TiledZoomedBlockID, v.Windows[0].ZoomedBlockID = "b0", "b0" },
-			func(v *rex.View) { v.Windows[0].TiledZoomedBlockID, v.Windows[0].ZoomedBlockID = "", "" }},
-		{"split gone", func(v *rex.View) {
+		{"window", func(c *Client) { setWin(c, "w1") }, func(c *Client) { setWin(c, "w0") }},
+		{"zoom", func(c *Client) { v := c.view; v.Windows[0].TiledZoomedBlockID, v.Windows[0].ZoomedBlockID = "b0", "b0" },
+			func(c *Client) { v := c.view; v.Windows[0].TiledZoomedBlockID, v.Windows[0].ZoomedBlockID = "", "" }},
+		{"split gone", func(c *Client) {
+			v := c.view
 			v.Windows[0].Layers[0].Layout = &rex.Node{BlockID: "b0"}
-		}, func(v *rex.View) { v.Windows[0].Layers[0].Layout = testView().Windows[0].Layers[0].Layout }},
+		}, func(c *Client) { v := c.view; v.Windows[0].Layers[0].Layout = testView().Windows[0].Layers[0].Layout }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c, rec := mouseClient(t)
@@ -206,9 +207,9 @@ func TestBorderDragEndsEarly(t *testing.T) {
 				t.Fatalf("first drag: %+v", got)
 			}
 			rec.calls = nil
-			tt.change(c.view)
+			tt.change(c)
 			c.applyView()
-			tt.back(c.view)
+			tt.back(c)
 			c.view.Windows[0].Layers[0].Layout.Split.SplitID = "s0"
 			c.applyView()
 			mdrag(c, 28, 3)

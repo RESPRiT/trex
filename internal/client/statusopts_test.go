@@ -141,11 +141,18 @@ func TestStatusRowMouse(t *testing.T) {
 	redraw(t, c)
 	rec.calls = nil
 	click(c, 15, 0, left, 0) // "1:zsh" on row 0
-	checkCalls(t, "click on 1:zsh at the top", rec.calls, call{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`})
-	c.view.ActiveWindowID = "w0"
+	// The switch is trex's alone: w1's pane sized, no call.
+	checkCalls(t, "click on 1:zsh at the top", rec.calls, resizeB1)
+	if c.win != "w1" {
+		t.Errorf("click on 1:zsh at the top shows %s", c.win)
+	}
+	setWin(c, "w0")
 	rec.calls = nil
 	c.handleInput(uv.MouseWheelEvent{X: 15, Y: 0, Button: uv.MouseWheelDown})
-	checkCalls(t, "wheel on the status row", rec.calls, call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`})
+	checkCalls(t, "wheel on the status row", rec.calls)
+	if c.win != "w1" {
+		t.Errorf("wheel on the status row shows %s", c.win)
+	}
 	if h := c.hit(5, 9); h.Kind == hitStatus {
 		t.Error("row 9 is the status line with it at the top")
 	}

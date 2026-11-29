@@ -46,6 +46,17 @@ func moveWin(window, before string) call {
 	return call{"session.move_window", moveWinJSON(window, before)}
 }
 
+// shownAsFocus is calls but resizes, with trex's window change from
+// before, if any, as the focusWin call that stood for it when a window
+// change was a session.focus_window (it is trex's alone now: ownwin.go).
+func shownAsFocus(c *Client, before string, calls []call) []call {
+	out := withoutResizes(calls)
+	if c.win != before {
+		out = append(out, focusWin(c.win))
+	}
+	return out
+}
+
 func focusWin(window string) call {
 	return call{"session.focus_window", `{"session_id":"sess","window_id":"` + window + `"}`}
 }
@@ -90,7 +101,7 @@ func TestMoveWindowEveryPair(t *testing.T) {
 			for to := range 4 {
 				c, rec := fourWindowClient(t)
 				mustRun(t, c, "set -g base-index "+strconv.Itoa(base))
-				c.view.ActiveWindowID = ids[from]
+				setWin(c, ids[from])
 				rec.calls = nil
 				line := "move-window -t " + strconv.Itoa(to+base)
 				if err := runCmd(c, SrcPrompt, line); err != nil {
@@ -123,7 +134,7 @@ func TestMoveWindowEveryPair(t *testing.T) {
 		{1, "move-window -t 1", nil},
 	} {
 		c, rec := fourWindowClient(t)
-		c.view.ActiveWindowID = ids[tc.from]
+		setWin(c, ids[tc.from])
 		rec.calls = nil
 		runCmd(c, SrcPrompt, tc.line)
 		checkCalls(t, fmt.Sprintf("%s from %d", tc.line, tc.from), rec.calls, tc.want...)
@@ -197,11 +208,11 @@ func TestMoveWindowCalls(t *testing.T) {
 	} {
 		c, rec := fourWindowClient(t)
 		mustRun(t, c, "set -g base-index "+strconv.Itoa(tc.base))
-		c.view.ActiveWindowID = "w1"
+		setWin(c, "w1")
 		rec.calls = nil
 		err := runCmd(c, SrcPrompt, tc.line)
 		what := fmt.Sprintf("base %d: %s", tc.base, tc.line)
-		checkCalls(t, what, rec.calls, tc.want...)
+		checkCalls(t, what, shownAsFocus(c, "w1", rec.calls), tc.want...)
 		if msg := fmt.Sprint(err); err != nil && msg != tc.err || err == nil && tc.err != "" {
 			t.Errorf("%s: error %v, want %q", what, err, tc.err)
 		}
@@ -264,13 +275,13 @@ func TestSwapWindowCalls(t *testing.T) {
 		{"swap-window -d -s b -t 1", nil, ids},
 	} {
 		c, rec := fourWindowClient(t)
-		c.view.ActiveWindowID = "w1"
+		setWin(c, "w1")
 		rec.calls = nil
 		if err := runCmd(c, SrcPrompt, tc.line); err != nil {
 			t.Errorf("%s: %v", tc.line, err)
 		}
 		pump(c) // the second call goes out from the first's answer
-		checkCalls(t, tc.line, rec.calls, tc.want...)
+		checkCalls(t, tc.line, shownAsFocus(c, "w1", rec.calls), tc.want...)
 		if got := applyMoves(t, ids, rec.calls); !slices.Equal(got, tc.order) {
 			t.Errorf("%s: order %v, want %v", tc.line, got, tc.order)
 		}
@@ -296,18 +307,23 @@ func fourWindows(f *fakeRex) {
 	f.layout.Windows = append(f.layout.Windows, oneBlockWindow("w2", "b3", ""), oneBlockWindow("w3", "b4", ""))
 }
 
-// orderOf is the fake server's window order, the active window marked
-// with *.
+// orderOf is the fake server's window order. (Which window is the
+// session's active one doesn't follow trex's window changes: ownwin.go.)
 func orderOf(f *fakeRex) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []string
 	for _, w := range f.layout.Windows {
-		s := w.WindowID
-		if w.WindowID == f.layout.ActiveWindowID {
-			s += "*"
-		}
-		out = append(out, s)
+		out = append(out, w.WindowID)
+	}
+	return out
+}
+
+// unstarred is order without the * marking trex's window.
+func unstarred(order []string) []string {
+	var out []string
+	for _, s := range order {
+		out = append(out, strings.TrimSuffix(s, "*"))
 	}
 	return out
 }
@@ -337,11 +353,7 @@ func checkSynced(t *testing.T, c *Client, f *fakeRex) {
 	onLoop(t, c, func() {
 		var got []string
 		for _, w := range c.view.Windows {
-			s := w.WindowID
-			if w.WindowID == c.view.ActiveWindowID {
-				s += "*"
-			}
-			got = append(got, s)
+			got = append(got, w.WindowID)
 		}
 		if c.view.Revision != rev || !slices.Equal(got, want) {
 			t.Errorf("view %d %v, server %d %v", c.view.Revision, got, rev, want)
@@ -349,9 +361,9 @@ func checkSynced(t *testing.T, c *Client, f *fakeRex) {
 	})
 }
 
-// On the fake server: the active window and the last window are by ID,
-// so they follow the windows moved; a window moved by -s is selected,
-// and the one it replaces becomes the last.
+// On the fake server: trex's window (* in the orders) and the last
+// window are by ID, so they follow the windows moved; a window moved by
+// -s is selected, and the one it replaces becomes the last.
 func TestMoveWindowOnServer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, f, _ := moveClient(t)
@@ -371,7 +383,7 @@ func TestMoveWindowOnServer(t *testing.T) {
 				t.Fatal(err)
 			}
 			settle(time.Second)
-			if got := orderOf(f); !slices.Equal(got, s.order) {
+			if got := orderOf(f); !slices.Equal(got, unstarred(s.order)) {
 				t.Errorf("%s: server %v, want %v", s.line, got, s.order)
 			}
 			checkSynced(t, c, f)
@@ -395,9 +407,9 @@ func TestMoveWindowList(t *testing.T) {
 		{"move-window -t 0 -s 2 -d ; rename-window -t 0 x", 1,
 			[]string{"session.move_window w2", "session.set_window_label w2"}},
 		{"swap-window -s 0 -t 3 ; rename-window -t 0 x", 2,
-			[]string{"session.move_window w3", "session.move_window w0", "session.focus_window w3", "session.set_window_label w3"}},
+			[]string{"session.move_window w3", "session.move_window w0", "session.set_window_label w3"}},
 		{"swap-window -s 0 -t 1 ; rename-window -t 0 x", 1,
-			[]string{"session.move_window w1", "session.focus_window w1", "session.set_window_label w1"}},
+			[]string{"session.move_window w1", "session.set_window_label w1"}},
 	} {
 		t.Run(tc.line, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -442,11 +454,14 @@ func TestSwapWindowSecondRefused(t *testing.T) {
 		settle(time.Second)
 		l.refuseHeld(&rex.APIError{Code: "not_found", Message: "window w0 not found", Status: 404})
 		settle(time.Second)
-		// The focus goes out with the second move, and stands.
-		if got, want := viewCallsOf(l.sent()), []string{"session.move_window w3", "session.move_window w0", "session.focus_window w3"}; !slices.Equal(got, want) {
+		// The selection goes with the second move (trex's alone), and stands.
+		if got, want := viewCallsOf(l.sent()), []string{"session.move_window w3", "session.move_window w0"}; !slices.Equal(got, want) {
 			t.Errorf("sent %v, want %v", got, want)
 		}
-		if got, want := orderOf(f), []string{"w3*", "w0", "w1", "w2"}; !slices.Equal(got, want) {
+		if st := stateOf(t, c); st.active != "w3" {
+			t.Errorf("shown %s, want w3", st.active)
+		}
+		if got, want := orderOf(f), []string{"w3", "w0", "w1", "w2"}; !slices.Equal(got, want) {
 			t.Errorf("server %v, want %v", got, want)
 		}
 		checkSynced(t, c, f)
@@ -460,7 +475,7 @@ func TestSwapWindowSecondRefused(t *testing.T) {
 // moves the current window there; help shows tmux's note.
 func TestMoveWindowPrefixDot(t *testing.T) {
 	c, rec := fourWindowClient(t)
-	c.view.ActiveWindowID = "w2"
+	setWin(c, "w2")
 	press(c, "ctrl+b", ".")
 	p, ok := c.overlay.(*Prompt)
 	if !ok {

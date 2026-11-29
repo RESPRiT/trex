@@ -71,8 +71,8 @@ func TestPrefix2(t *testing.T) {
 	press(c, "C-s", "c")
 	checkCalls(t, "C-s c", rec.calls, call{"session.new_window", `{"layout":` + shellJSON + `,"session_id":"sess"}`})
 	rec.calls = nil
-	press(c, "C-b", "n") // prefix still works
-	checkCalls(t, "C-b n", rec.calls, call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`})
+	press(c, "C-b", "z") // prefix still works
+	checkCalls(t, "C-b z", rec.calls, call{"session.zoom_block", `{"session_id":"sess","window_id":"w0"}`})
 	rec.calls = nil
 	// send-prefix -2 sends prefix2; bound to it, the key as pressed.
 	mustRun(t, c, "bind C-s send-prefix -2")
@@ -152,10 +152,10 @@ func TestRefusedBind(t *testing.T) {
 		`bind c if -F "#{pane_current_path}" next`:                   "if-shell: unsupported format: #{pane_current_path}",
 		`bind c if -F 1 "if 'true' next" prev`:                       "if-shell without -F runs a shell command: not supported in trex",
 		`bind c if -F 1 "nosuch" prev`:                               "if-shell: unknown command: nosuch",
-		"bind Nope next-window":                                      "unknown key: Nope",
-		"bind None next-window":                                      "unknown key: None",
-		`bind c "next-window ; new"`:                                 "not supported in trex: new-session",
-		"bind c next-window \\; run-shell 'echo hi'":                 "not supported in trex: run-shell",
+		"bind Nope test-next-window":                                 "unknown key: Nope",
+		"bind None test-next-window":                                 "unknown key: None",
+		`bind c "test-next-window ; new"`:                            "not supported in trex: new-session",
+		"bind c test-next-window \\; run-shell 'echo hi'":            "not supported in trex: run-shell",
 		"bind -n C-h if-shell '$is_vim' 'send C-h' 'select-pane -L'": "if-shell without -F runs a shell command: not supported in trex",
 	} {
 		if err := runCmd(c, SrcPrompt, line); err == nil || err.Error() != want {
@@ -180,23 +180,23 @@ func TestBind(t *testing.T) {
 	mustRun(t, c,
 		`bind | split-window -h -c "#{pane_current_path}"`, // -c accepted, ignored
 		`bind -N "Split and go left" S split-window \; select-pane -L`,
-		`bind -n M-n next-window`,
+		`bind -n M-n test-next-window`,
 		`bind -T copy-mode-vi v send -X begin-selection`,
-		`bind -n -T mytable z next-window`, // -T wins over -n
+		`bind -n -T mytable z test-next-window`, // -T wins over -n
 		`bind m if -F "#{pane_in_mode}" "next" "prev"`,
-		`bind Q "next-window ; previous-window"`,
-		`bind 0x41 next-window`,
-		`bind -n C-MouseDown1Pane next-window`,
+		`bind Q "test-next-window ; test-previous-window"`,
+		`bind 0x41 test-next-window`,
+		`bind -n C-MouseDown1Pane test-next-window`,
 	)
 	for _, tc := range []struct{ table, key, cmds, note string }{
 		{"prefix", "|", `split-window -h -c '#{pane_current_path}'`, ""},
 		{"prefix", "S", "split-window ; select-pane -L", "Split and go left"},
-		{"root", "M-n", "next-window", ""},
+		{"root", "M-n", "test-next-window", ""},
 		{"copy-mode-vi", "v", "send -X begin-selection", ""},
-		{"mytable", "z", "next-window", ""},
-		{"prefix", "Q", "next-window ; previous-window", ""},
-		{"prefix", "A", "next-window", ""},
-		{"root", "C-MouseDown1Pane", "next-window", ""},
+		{"mytable", "z", "test-next-window", ""},
+		{"prefix", "Q", "test-next-window ; test-previous-window", ""},
+		{"prefix", "A", "test-next-window", ""},
+		{"root", "C-MouseDown1Pane", "test-next-window", ""},
 	} {
 		b := c.binding(tc.table, tc.key)
 		if b == nil || b.Cmds.String() != tc.cmds || b.Note != tc.note || b.Repeat {
@@ -210,12 +210,12 @@ func TestBind(t *testing.T) {
 	checkCalls(t, "split with -c", rec.calls, call{"session.new_split", `{"anchor_id":"b0","direction":"horizontal","focus":true,"layout":` + shellJSON + `,"session_id":"sess","side":"after"}`})
 
 	// A binding replaced without -N loses its note, as in tmux.
-	mustRun(t, c, "bind S next-window")
+	mustRun(t, c, "bind S test-next-window")
 	if b := c.binding("prefix", "S"); b.Note != "" {
 		t.Errorf("note %q kept", b.Note)
 	}
 	// Help lists a user binding with its -N note, and not one without.
-	mustRun(t, c, `bind -N "My own note" y next-window`, "bind w next-window", "list-keys -N")
+	mustRun(t, c, `bind -N "My own note" y test-next-window`, "bind w test-next-window", "list-keys -N")
 	h := openedHelp(t, c)
 	if !hasLine(h, "C-b y", "My own note") || hasLine(h, "C-b w", "") {
 		t.Errorf("help %+v", h.lines)
@@ -359,7 +359,7 @@ func TestShadowsRelogged(t *testing.T) {
 	if len(c.keymap.logged) != 1 || !strings.Contains(c.keymap.logged[0], "taken by trex's prefix key C-a") {
 		t.Errorf("after set prefix: %q", c.keymap.logged)
 	}
-	mustRun(t, c, "bind -n M-n next-window")
+	mustRun(t, c, "bind -n M-n test-next-window")
 	if len(c.keymap.logged) != 2 || !strings.Contains(c.keymap.logged[1], "shadowed by trex's root table binding for M-n") {
 		t.Errorf("after bind -n: %q", c.keymap.logged)
 	}
@@ -419,16 +419,16 @@ func TestSendPrefixRule(t *testing.T) {
 
 	// Once the user rebinds the key, it is theirs: nothing follows.
 	c, rec = testClient(t, "C-a")
-	mustRun(t, c, "bind C-a next-window", "set -g prefix C-s")
-	if b := c.binding("prefix", "C-a"); b == nil || b.Cmds.String() != "next-window" || c.binding("prefix", "C-s") != nil {
+	mustRun(t, c, "bind C-a test-next-window", "set -g prefix C-s")
+	if b := c.binding("prefix", "C-a"); b == nil || b.Cmds.String() != "test-next-window" || c.binding("prefix", "C-s") != nil {
 		t.Errorf("user's C-a %+v, C-s %+v", b, c.binding("prefix", "C-s"))
 	}
 	// A user's binding on the flag's key is never replaced: -prefix d
 	// over a user's d isn't possible at startup, but a later move onto a
 	// key the user bound keeps theirs.
 	c, rec = testClient(t, "C-a")
-	mustRun(t, c, "bind C-s next-window", "set -g prefix C-s")
-	if b := c.binding("prefix", "C-s"); b.Cmds.String() != "next-window" {
+	mustRun(t, c, "bind C-s test-next-window", "set -g prefix C-s")
+	if b := c.binding("prefix", "C-s"); b.Cmds.String() != "test-next-window" {
 		t.Errorf("C-s replaced: %+v", b)
 	}
 

@@ -945,6 +945,7 @@ func (c *Client) forwardMouse(me *mouseEvent) {
 		}
 		g.sent |= buttonBit(me.Button)
 		c.use()
+		c.assertWin() // a click makes trex's window the session's
 	case keys.MouseUp, keys.MouseDragEnd:
 		if block != g.owner || g.sent&buttonBit(me.Button) == 0 {
 			return

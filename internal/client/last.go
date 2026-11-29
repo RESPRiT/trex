@@ -15,20 +15,22 @@ import (
 // The last window is the top of the first, a window's last pane the top
 // of its own. They are updated as each view is installed (installView),
 // before anything can run against it, so a command after another in a
-// list sees the stacks of the view the first one made. Both follow what
-// the view shows, whoever changed it: this
-// client's commands, another client, a click, a Lua binding, or the
-// server picking a window or a pane after a close. Only changes between
-// two views trex installed are seen: a window active in between, which
-// no view of trex's showed, isn't pushed.
+// list sees the stacks of the view the first one made, and whenever
+// trex's own window changes (showWin). The window stack follows trex's
+// own window (ownwin.go), which only trex changes, so the last window is
+// this client's, as in tmux it is the session's; the pane stacks follow
+// each window's focused block as the views show it, whoever changed it:
+// this client's commands, another client, a click, a Lua binding, or the
+// server picking a pane after a close. Only changes between two views
+// trex installed are seen: a pane focused in between, which no view of
+// trex's showed, isn't pushed.
 //
 // When a window becomes current it leaves the stack, and the window it
 // replaced, if it is still there, goes on top. A window that closes
 // leaves the stack, so the next one down becomes the last, as in tmux;
-// when the current window closes, the server picks the new current one
-// (Rex: the one active before it, as tmux pops its stack, though Rex's
-// API reference says the window after it), which then leaves the stack,
-// and the next one down is the last. Panes go the same way within their
+// when the current window closes, trex makes the last window current,
+// as tmux pops its stack (settleWin), which then leaves the stack, and
+// the next one down is the last. Panes go the same way within their
 // window, and a pane moved to another window leaves the old window's
 // stack. The stacks are by ID, so reordering or renumbering windows
 // changes nothing; they live in the session state, so they survive a
@@ -36,14 +38,15 @@ import (
 // them aside for a switch back (switchState.tracks). The
 // first view after attaching has no last window or pane.
 type focusTrack struct {
-	active  string              // the active window the last view showed, "" before the first
+	active  string              // trex's window when last tracked, "" before the first
 	windows []string            // the windows current before it, most recent first
 	focused map[string]string   // each window's focused block, as the last view showed it
 	panes   map[string][]string // each window's blocks focused before that one, most recent first
 }
 
-// trackFocus updates the stacks from the view installed (installView).
-// A view that changes no active window and no focused block changes
+// trackFocus updates the stacks from the view installed (installView)
+// and trex's window (Client.win). A view that changes no window and no
+// focused block changes
 // nothing; entries for windows and blocks gone are dropped. Between
 // views the stacks hold only live IDs, without duplicates, and never a
 // window's current window or block.
@@ -66,7 +69,7 @@ func (c *Client) trackFocus() {
 	}
 	exists := func(id string) bool { _, ok := blocks[id]; return ok }
 	t.windows = slices.DeleteFunc(t.windows, func(id string) bool { return !exists(id) })
-	if a := v.ActiveWindowID; a != t.active {
+	if a := c.win; a != t.active {
 		if t.active != "" && exists(t.active) {
 			t.windows = push(t.windows, t.active)
 		}

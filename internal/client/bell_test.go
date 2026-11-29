@@ -107,12 +107,12 @@ func TestBellRateLimit(t *testing.T) {
 func TestBellMarks(t *testing.T) {
 	c, _ := testClient(t, "ctrl+b")
 	c.handleEvent(bellEvent("b1"))
-	c.view.ActiveWindowID = "w1"
+	setWin(c, "w1")
 	c.applyView()
 	if got := windowBells(c); got[0] || got[1] || len(c.bells) != 0 {
 		t.Errorf("switched to it: marks %v, bells %v", got, c.bells)
 	}
-	c.view.ActiveWindowID = "w0"
+	setWin(c, "w0")
 	c.applyView()
 	if got := windowBells(c); got[1] {
 		t.Errorf("switched back: marks %v", got)
@@ -183,14 +183,18 @@ func TestBellLoop(t *testing.T) {
 		if calls, reqs := l.sent(), l.requested()[n:]; len(calls) != 0 || len(reqs) != 0 {
 			t.Errorf("calls %v, requests %v", calls, reqs)
 		}
-		f.mu.Lock()
-		f.layout.ActiveWindowID = "w1"
-		f.changed()
-		f.mu.Unlock()
+		f.setActive("w1") // another client: trex still shows w0
+		settle(time.Second)
+		onLoop(t, c, func() {
+			if !c.bells["w1"] {
+				t.Errorf("switched by another client: bells %v, want w1's kept", c.bells)
+			}
+		})
+		send(t, c, "ctrl+b", "1")
 		settle(time.Second)
 		onLoop(t, c, func() {
 			if len(c.bells) != 0 {
-				t.Errorf("switched by another client: bells %v", c.bells)
+				t.Errorf("switched in trex: bells %v", c.bells)
 			}
 		})
 	})
@@ -225,8 +229,8 @@ func TestBellClickStatus(t *testing.T) {
 		c.inputCh <- uv.MouseReleaseEvent{X: x, Y: c.h - 1, Button: uv.MouseLeft}
 		settle(time.Second)
 		onLoop(t, c, func() {
-			if c.view.ActiveWindowID != "w1" || len(c.bells) != 0 {
-				t.Errorf("after the click: active %s, bells %v", c.view.ActiveWindowID, c.bells)
+			if c.win != "w1" || len(c.bells) != 0 {
+				t.Errorf("after the click: active %s, bells %v", c.win, c.bells)
 			}
 		})
 	})

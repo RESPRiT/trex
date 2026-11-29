@@ -83,7 +83,7 @@ func TestCtxTargets(t *testing.T) {
 	if w, err := x.WindowArg(one, 's'); err != nil || w.WindowID != "w0" {
 		t.Errorf("WindowArg(no -s) = %v, %v", w, err)
 	}
-	c.view.ActiveWindowID = ""
+	setWin(c, "")
 	if b, err := x.Pane(nil); err != nil || b != "" {
 		t.Errorf("Pane() with no window = %q, %v", b, err)
 	}
@@ -132,7 +132,7 @@ func TestCtxPaneTargets(t *testing.T) {
 	check("pane in the active window", "", "w0", "b2")
 	check("pane in the active window", ".+", "can't find window: .+", "b0")
 
-	c.view.ActiveWindowID = "w1" // another client switched windows
+	setWin(c, "w1") // trex's window changed since
 	check("after a switch", "-", "w0", "b2")
 	check("after a switch", "+", "w1", "b0")
 	check("after a switch", ":", "w0", "b2")
@@ -182,13 +182,13 @@ func TestBindingCtx(t *testing.T) {
 // from a key's list is.
 func TestRunListStops(t *testing.T) {
 	c, rec := testClient(t, "ctrl+b")
-	err := runCmd(c, SrcConfig, "test-fail; next-window")
+	err := runCmd(c, SrcConfig, "test-fail; test-next-window")
 	if err == nil || err.Error() != "failed" {
 		t.Errorf("error %v", err)
 	}
 	checkCalls(t, "stop at error", rec.calls)
 
-	err = runCmd(c, SrcConfig, "next-window; test-fail; previous-window")
+	err = runCmd(c, SrcConfig, "test-next-window; test-fail; test-previous-window")
 	pump(c)
 	if err != nil || c.message != "failed" {
 		t.Errorf("after a wait: error %v, message %q", err, c.message)
@@ -204,7 +204,7 @@ func TestRunListStops(t *testing.T) {
 	}
 
 	rec.calls = nil
-	if err := runCmd(c, SrcConfig, "detach-client; next-window"); err != nil {
+	if err := runCmd(c, SrcConfig, "detach-client; test-next-window"); err != nil {
 		t.Fatal(err)
 	}
 	if c.quit != errDetached || len(rec.calls) != 0 {
@@ -215,11 +215,11 @@ func TestRunListStops(t *testing.T) {
 func TestSuspend(t *testing.T) {
 	c, rec := testClient(t, "ctrl+b")
 	x := c.newCtx(SrcPrompt)
-	l, _ := commands.Parse("next-window; test-suspend; previous-window; test-suspend; new-window")
+	l, _ := commands.Parse("test-next-window; test-suspend; test-previous-window; test-suspend; new-window")
 	if err := c.runList(x, l); err != nil {
 		t.Fatal(err)
 	}
-	pump(c) // next-window's view (waitView)
+	pump(c) // test-next-window's view (waitView)
 	checkCalls(t, "before resume", rec.calls, call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`})
 
 	// resume runs the rest on the loop, up to the next suspension.
@@ -241,7 +241,7 @@ func TestSuspend(t *testing.T) {
 	}
 	lastResume()
 	pump(c)
-	pump(c) // previous-window's view (waitView)
+	pump(c) // test-previous-window's view (waitView)
 	if len(rec.calls) != 3 || rec.calls[2].Method != "session.new_window" {
 		t.Errorf("after second resume: %v", rec.calls)
 	}
@@ -260,7 +260,7 @@ func TestSuspend(t *testing.T) {
 
 	// After the session state is replaced, the rest is dropped.
 	rec.calls = nil
-	l, _ = commands.Parse("test-suspend; next-window")
+	l, _ = commands.Parse("test-suspend; test-next-window")
 	c.runList(c.newCtx(SrcPrompt), l)
 	c.setSession(newSessionState("sess", testView()))
 	lastResume()
@@ -315,11 +315,11 @@ func TestResumeErrorFlashes(t *testing.T) {
 // remainder, and the outer one carries on.
 func TestSuspendInSubList(t *testing.T) {
 	c, rec := testClient(t, "ctrl+b")
-	l, _ := commands.Parse(`test-sublist "next-window; test-suspend; new-window"; previous-window`)
+	l, _ := commands.Parse(`test-sublist "test-next-window; test-suspend; new-window"; test-previous-window`)
 	if err := c.runList(c.newCtx(SrcPrompt), l); err != nil {
 		t.Fatal(err)
 	}
-	pump(c) // next-window's view (waitView)
+	pump(c) // test-next-window's view (waitView)
 	checkCalls(t, "before resume", rec.calls,
 		call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`},
 		call{"session.focus_previous_window", `{"session_id":"sess","wrap":true}`})
@@ -335,14 +335,14 @@ func TestSuspendInSubList(t *testing.T) {
 func TestListWhileSuspended(t *testing.T) {
 	c, rec := testClient(t, "ctrl+b")
 	x := c.newCtx(SrcKey)
-	l, _ := commands.Parse("test-suspend; previous-window")
+	l, _ := commands.Parse("test-suspend; test-previous-window")
 	c.runList(x, l)
 	resume := lastResume
-	accepted, _ := commands.Parse("next-window; new-window")
+	accepted, _ := commands.Parse("test-next-window; new-window")
 	if err := c.runList(x, accepted); err != nil {
 		t.Fatal(err)
 	}
-	pump(c) // next-window's view (waitView)
+	pump(c) // test-next-window's view (waitView)
 	checkCalls(t, "accepted", rec.calls,
 		call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`},
 		call{"session.new_window", `{"layout":` + shellJSON + `,"session_id":"sess"}`})
@@ -357,7 +357,7 @@ func TestListWhileSuspended(t *testing.T) {
 // resume a later suspension of the same list.
 func TestSuspendTwice(t *testing.T) {
 	c, rec := testClient(t, "ctrl+b")
-	l, _ := commands.Parse("test-suspend2; next-window; test-suspend; new-window")
+	l, _ := commands.Parse("test-suspend2; test-next-window; test-suspend; new-window")
 	c.runList(c.newCtx(SrcPrompt), l)
 	spare, first := spareResume, lastResume
 	first()

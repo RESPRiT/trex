@@ -113,7 +113,7 @@ func TestRexLuaActionKeyPriority(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, rec := copyClient(t)
 		logs := captureLog(t)
-		mustBind(t, c, "root", "F6", "next-window")
+		mustBind(t, c, "root", "F6", "test-next-window")
 		setKeymapNow(t, c, rec, luaKeymap)
 		if got := c.rexStatus(c.keymap.bindings[0]); got != "shadowed by a trex root binding" {
 			t.Errorf("root shadow mark %q", got)

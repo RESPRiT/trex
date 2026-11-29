@@ -625,6 +625,7 @@ func TestCopyModeLeavesView(t *testing.T) {
 	w0.Layers[0].Blocks = w0.Layers[0].Blocks[:1]
 	w0.FocusedBlockID = "b0"
 	c.view = v
+	setWin(c, c.view.ActiveWindowID)
 	c.applyView()
 	if tf, rf := fr.freed(m); c.paneModes["b2"] != nil || tf != 1 || rf != 1 {
 		t.Errorf("mode %v, freed %d and %d", c.paneModes["b2"], tf, rf)

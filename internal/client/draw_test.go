@@ -41,7 +41,7 @@ func legacyDrawStatus(c *Client, f *render.Frame) {
 		}
 		s := strconv.Itoa(i) + ":" + label
 		st := styleStatus
-		if w.WindowID == c.view.ActiveWindowID {
+		if w.WindowID == c.win {
 			s += "*"
 			st = styleStatusActive
 		}
@@ -64,8 +64,8 @@ func TestStatusMatchesLegacy(t *testing.T) {
 	type setup func(c *Client)
 	cases := map[string]setup{
 		"plain":   func(c *Client) {},
-		"active":  func(c *Client) { c.view.ActiveWindowID = "w1" },
-		"prefix":  func(c *Client) { c.view.ActiveWindowID = "w0"; c.table = "prefix" },
+		"active":  func(c *Client) { setWin(c, "w1") },
+		"prefix":  func(c *Client) { setWin(c, "w0"); c.table = "prefix" },
 		"expired": func(c *Client) { c.message, c.msgUntil = "old", time.Now().Add(-time.Second) },
 		"expired with prefix": func(c *Client) {
 			c.table = "prefix"
@@ -115,13 +115,13 @@ func TestStatusMatchesLegacyRandom(t *testing.T) {
 			id := "w" + strconv.Itoa(i)
 			c.view.Windows = append(c.view.Windows, rex.Window{WindowID: id, Label: word(1 + rng.IntN(10))})
 		}
-		c.view.ActiveWindowID = "w" + strconv.Itoa(rng.IntN(9))
+		setWin(c, "w"+strconv.Itoa(rng.IntN(9)))
 		// The list's true width: its entries, the active one's '*', and a
 		// space between each two (not after the last).
 		fit := len("[" + c.view.Label + "] ")
 		for i, w := range c.view.Windows {
 			fit += len(strconv.Itoa(i) + ":" + w.Label)
-			if w.WindowID == c.view.ActiveWindowID {
+			if w.WindowID == c.win {
 				fit++
 			}
 			if i > 0 {
@@ -167,7 +167,7 @@ func TestStatusMatchesLegacyRandom(t *testing.T) {
 func TestStatusMessageTakesRow(t *testing.T) {
 	c, _ := testClient(t, "ctrl+b")
 	c.w = 20
-	c.view.ActiveWindowID = "w0"
+	setWin(c, "w0")
 	c.table = "prefix"
 	c.flash("clipboard text too large: 1.5 MiB (limit 768 KiB)")
 	f, err := c.frame()

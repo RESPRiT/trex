@@ -25,23 +25,23 @@ func TestIfShell(t *testing.T) {
 		want []call
 		err  string
 	}{
-		{`if -F 1 next-window previous-window`, []call{nextW}, ""},
-		{`if-shell -F 0 next-window previous-window`, []call{prevW}, ""},
-		{`if -F 0 next-window`, nil, ""},
-		{`if -F "" next-window; new-window`, []call{newW}, ""},
-		{`if -F 1 "next-window; new-window"; previous-window`, []call{nextW, newW, prevW}, ""},
+		{`if -F 1 test-next-window test-previous-window`, []call{nextW}, ""},
+		{`if-shell -F 0 test-next-window test-previous-window`, []call{prevW}, ""},
+		{`if -F 0 test-next-window`, nil, ""},
+		{`if -F "" test-next-window; new-window`, []call{newW}, ""},
+		{`if -F 1 "test-next-window; new-window"; test-previous-window`, []call{nextW, newW, prevW}, ""},
 		// Nested, each running before what follows it.
-		{`if -F 1 "if -F 0 'next-window' 'new-window'; next-window"; previous-window`, []call{newW, nextW, prevW}, ""},
-		{`if -F '#{||:0,#{&&:1,1}}' "if -F '#{!:1}' 'next-window'"; previous-window`, []call{prevW}, ""},
+		{`if -F 1 "if -F 0 'test-next-window' 'new-window'; test-next-window"; test-previous-window`, []call{newW, nextW, prevW}, ""},
+		{`if -F '#{||:0,#{&&:1,1}}' "if -F '#{!:1}' 'test-next-window'"; test-previous-window`, []call{prevW}, ""},
 		// A branch that fails stops the list there: an error before the
 		// list waits for a view is returned, and one after it is shown.
-		{`if -F 1 "test-fail; new-window"; previous-window`, nil, "failed"},
-		{`if -F 1 "next-window; test-fail; new-window"; previous-window`, []call{nextW}, "shown: failed"},
-		{`if -F 1 "next-window; no-such-command"; previous-window`, nil, "if-shell: unknown command: no-such-command"},
+		{`if -F 1 "test-fail; new-window"; test-previous-window`, nil, "failed"},
+		{`if -F 1 "test-next-window; test-fail; new-window"; test-previous-window`, []call{nextW}, "shown: failed"},
+		{`if -F 1 "test-next-window; no-such-command"; test-previous-window`, nil, "if-shell: unknown command: no-such-command"},
 		// Refused before anything runs (checkIfShell).
-		{`next-window; if-shell 1 new-window; previous-window`, nil, "if-shell without -F runs a shell command: not supported in trex"},
+		{`test-next-window; if-shell 1 new-window; test-previous-window`, nil, "if-shell without -F runs a shell command: not supported in trex"},
 		{`if -F 1`, nil, "command if-shell: too few arguments"},
-		{`if -F -t = 1 next-window`, nil, "if-shell: no mouse target"},
+		{`if -F -t = 1 test-next-window`, nil, "if-shell: no mouse target"},
 	} {
 		c, rec := testClient(t, "ctrl+b")
 		err := runCmd(c, SrcPrompt, tc.line)
@@ -61,10 +61,10 @@ func TestIfShell(t *testing.T) {
 // quitting in a branch stops everything.
 func TestIfShellSuspendAndQuit(t *testing.T) {
 	c, rec := testClient(t, "ctrl+b")
-	if err := runCmd(c, SrcPrompt, `if -F 1 "next-window; test-suspend; new-window"; previous-window`); err != nil {
+	if err := runCmd(c, SrcPrompt, `if -F 1 "test-next-window; test-suspend; new-window"; test-previous-window`); err != nil {
 		t.Fatal(err)
 	}
-	pump(c) // next-window's view (waitView)
+	pump(c) // test-next-window's view (waitView)
 	checkCalls(t, "before resume", rec.calls, nextW)
 	lastResume()
 	pump(c)
@@ -72,7 +72,7 @@ func TestIfShellSuspendAndQuit(t *testing.T) {
 
 	// Suspending in a nested branch.
 	rec.calls = nil
-	runCmd(c, SrcPrompt, `if -F 1 "if -F 1 'test-suspend; next-window'; new-window"; previous-window`)
+	runCmd(c, SrcPrompt, `if -F 1 "if -F 1 'test-suspend; test-next-window'; new-window"; test-previous-window`)
 	checkCalls(t, "nested, before resume", rec.calls)
 	lastResume()
 	pump(c)
@@ -80,7 +80,7 @@ func TestIfShellSuspendAndQuit(t *testing.T) {
 	checkCalls(t, "nested, after resume", rec.calls, nextW, newW, prevW)
 
 	rec.calls = nil
-	if err := runCmd(c, SrcConfig, `if -F 1 "detach-client; next-window"; previous-window`); err != nil {
+	if err := runCmd(c, SrcConfig, `if -F 1 "detach-client; test-next-window"; test-previous-window`); err != nil {
 		t.Fatal(err)
 	}
 	if c.quit != errDetached || len(rec.calls) != 0 {
@@ -179,7 +179,7 @@ func TestCondBounded(t *testing.T) {
 // if-shell fails on an unsupported format, naming it.
 func TestIfShellUnsupported(t *testing.T) {
 	c, rec := testClient(t, "ctrl+b")
-	err := runCmd(c, SrcPrompt, `if -F "#{pane_active}" next-window previous-window; new-window`)
+	err := runCmd(c, SrcPrompt, `if -F "#{pane_active}" test-next-window test-previous-window; new-window`)
 	if err == nil || err.Error() != "if-shell: unsupported format: #{pane_active}" || len(rec.calls) != 0 {
 		t.Errorf("error %v, calls %v", err, rec.calls)
 	}
@@ -241,7 +241,7 @@ func TestSelectPaneFocusDedupe(t *testing.T) {
 	sel(SrcKey, "b0") // focused in the view, but b2's call will move focus: sent
 	sel(SrcKey, "b1") // another block: sent
 	sel(SrcKey, "b2")
-	checkCalls(t, "other blocks", rec.calls, focusCall("b2"), focusCall("b0"), focusCall("b1"), focusCall("b2"))
+	checkCalls(t, "other blocks", withoutResizes(rec.calls), focusCall("b2"), focusCall("b0"), focusCall("b1"), focusCall("b2"))
 
 	// The answer clears it (the fake answers at once; the loop takes it).
 	rec.calls = nil
@@ -278,9 +278,11 @@ func TestSelectPaneFocusDedupe(t *testing.T) {
 }
 
 // Any other view-changing call (which may move focus) invalidates the
-// focus call in flight: select-pane of its block sends again.
+// focus call in flight: select-pane of its block sends again. (A window
+// change in trex makes no call, so it doesn't: the call in flight still
+// focuses the block, and trex shows its window again.)
 func TestFocusDedupeInvalidated(t *testing.T) {
-	for _, other := range []string{"select-pane -R", "select-pane -t :.+", "next-window", "select-pane -t =", "select-window -t 1"} {
+	for _, other := range []string{"select-pane -R", "select-pane -t :.+", "test-next-window", "select-pane -t =", "split-window"} {
 		c, rec := testClient(t, "ctrl+b")
 		c.opts.Mouse, c.mouseReporting = true, true
 		sel := func(line string) {

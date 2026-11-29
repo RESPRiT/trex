@@ -481,7 +481,7 @@ func TestGestureAbandoned(t *testing.T) {
 func TestReleaseOwed(t *testing.T) {
 	c, rec := mouseClient(t)
 	c.handleInput(uv.MouseClickEvent{X: 25, Y: 3, Button: right})
-	c.view.ActiveWindowID = "w1"
+	setWin(c, "w1")
 	c.applyView()
 	redraw(t, c)
 	c.handleInput(uv.MouseMotionEvent{X: 2, Y: 2, Button: right}) // over b1 now, still b2's
@@ -613,10 +613,12 @@ func TestWheel(t *testing.T) {
 	// On the list's columns but no window's name: still steps, where
 	// tmux does nothing.
 	c.handleInput(uv.MouseWheelEvent{X: 30, Y: 9, Button: uv.MouseWheelUp})
-	checkCalls(t, "wheel on the status line", rec.calls,
-		call{"session.focus_previous_window", `{"session_id":"sess","wrap":true}`},
-		call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`},
-		call{"session.focus_previous_window", `{"session_id":"sess","wrap":true}`})
+	// Window changes are trex's alone: w1 (sized the first time it
+	// shows), w0, w1.
+	checkCalls(t, "wheel on the status line", rec.calls, resizeB1)
+	if c.win != "w1" {
+		t.Errorf("after the wheel on the status line: %s shown, want w1", c.win)
+	}
 }
 
 // A click on a window's name selects it; elsewhere on the status line it
@@ -624,7 +626,12 @@ func TestWheel(t *testing.T) {
 func TestClickStatusAndBorder(t *testing.T) {
 	c, rec := mouseClient(t)
 	click(c, 15, 9, left, 0)
-	checkCalls(t, "window 1", rec.calls, call{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`})
+	checkCalls(t, "window 1", rec.calls, resizeB1) // the switch is trex's alone
+	if c.win != "w1" {
+		t.Errorf("window 1: %s shown", c.win)
+	}
+	setWin(c, "w0")
+	c.applyView()
 	rec.calls = nil
 	click(c, 30, 9, left, 0)
 	click(c, 3, 9, left, 0)
@@ -658,26 +665,43 @@ func TestClickCutStatusList(t *testing.T) {
 	click(c, 17, 9, left, 0) // '>'
 	checkCalls(t, "'>'", rec.calls)
 	c.handleInput(uv.MouseWheelEvent{X: 17, Y: 9, Button: uv.MouseWheelDown})
-	checkCalls(t, "wheel on '>'", rec.calls, call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`})
+	checkCalls(t, "wheel on '>'", rec.calls, call{"com.superlogical.terminal.resize", `{"args":{"columns":18,"rows":9},"block_id":"b1","session_id":"sess"}`})
+	if c.win != "w1" {
+		t.Errorf("wheel on '>': %s shown", c.win)
+	}
+	setWin(c, "w0")
 	rec.calls = nil
 	click(c, 16, 9, left, 0) // the z of zsh
-	checkCalls(t, "window 1, cut", rec.calls, call{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`})
+	checkCalls(t, "window 1, cut", rec.calls)
+	if c.win != "w1" {
+		t.Errorf("window 1, cut: %s shown", c.win)
+	}
 	rec.calls = nil
-	c.view.ActiveWindowID = "w1"
-	if got := statusRow(t, c); got != "[work] <one 1:zsh*" {
+	setWin(c, "w1")
+	if got := statusRow(t, c); got != "[work] <ne- 1:zsh*" { // w0 the last window, from the click
+
 		t.Fatalf("status line %q", got)
 	}
 	click(c, 7, 9, left, 0)  // '<'
 	click(c, 11, 9, left, 0) // the space between
 	checkCalls(t, "'<'", rec.calls)
 	c.handleInput(uv.MouseWheelEvent{X: 7, Y: 9, Button: uv.MouseWheelUp})
-	checkCalls(t, "wheel on '<'", rec.calls, call{"session.focus_previous_window", `{"session_id":"sess","wrap":true}`})
-	rec.calls = nil
+	if c.win != "w0" {
+		t.Errorf("wheel on '<': %s shown", c.win)
+	}
+	setWin(c, "w1")
 	click(c, 8, 9, left, 0) // the 'o' of one, its index cut off
-	checkCalls(t, "window 0, cut", rec.calls, call{"session.focus_window", `{"session_id":"sess","window_id":"w0"}`})
-	rec.calls = nil
+	if c.win != "w0" {
+		t.Errorf("window 0, cut: %s shown", c.win)
+	}
+	setWin(c, "w1")
 	c.handleInput(uv.MouseWheelEvent{X: 17, Y: 9, Button: uv.MouseWheelUp}) // the active window's flag
-	checkCalls(t, "wheel on window 1", rec.calls, call{"session.focus_previous_window", `{"session_id":"sess","wrap":true}`})
+	if c.win != "w0" {
+		t.Errorf("wheel on window 1: %s shown", c.win)
+	}
+	if fw := focusWindows(rec.calls); len(fw) != 0 {
+		t.Errorf("focus calls %v (window changes are trex's alone)", fw)
+	}
 }
 
 // A click on a message dismisses it and does nothing else; elsewhere it
@@ -871,7 +895,7 @@ func TestHiddenOwnerPlacedWhereLastShown(t *testing.T) {
 	c.handleInput(uv.MouseClickEvent{X: 25, Y: 3, Button: right})
 	c.view.Windows[0].TiledZoomedBlockID = "b2" // now at x=0, nothing sent
 	c.applyView()
-	c.view.ActiveWindowID = "w1"
+	setWin(c, "w1")
 	c.applyView()
 	redraw(t, c)
 	c.handleInput(uv.MouseReleaseEvent{X: 12, Y: 3, Button: right})
@@ -1209,10 +1233,10 @@ func TestRandomGestures(t *testing.T) {
 					if c.mouse.drag != nil {
 						counts["window switched while dragging"]++
 					}
-					if c.view.ActiveWindowID == "w0" {
-						c.view.ActiveWindowID = "w1"
+					if c.win == "w0" {
+						setWin(c, "w1")
 					} else {
-						c.view.ActiveWindowID = "w0"
+						setWin(c, "w0")
 					}
 				case v == 1 && !gone["b2"]:
 					step = "zoom"
@@ -1473,18 +1497,18 @@ func TestWheelThroughCutList(t *testing.T) {
 	for x := 7; x < 40; x++ {
 		active := 0
 		for n := range 120 {
-			c.view.ActiveWindowID = "w" + strconv.Itoa(active)
+			setWin(c, "w"+strconv.Itoa(active))
 			row := statusRow(t, c)
 			rec.calls = nil
-			b, method, step := uv.MouseWheelDown, "session.focus_next_window", 1
+			b, step := uv.MouseWheelDown, 1
 			if n >= 60 {
-				b, method, step = uv.MouseWheelUp, "session.focus_previous_window", -1
+				b, step = uv.MouseWheelUp, -1
 			}
 			c.handleInput(uv.MouseWheelEvent{X: x, Y: 9, Button: b})
-			if len(rec.calls) != 1 || rec.calls[0].Method != method {
-				t.Fatalf("column %d, notch %d, window %d active, row %q: calls %v", x, n, active, row, rec.calls)
-			}
 			active = (active + step + 30) % 30
+			if want := "w" + strconv.Itoa(active); c.win != want || len(rec.calls) != 0 {
+				t.Fatalf("column %d, notch %d, row %q: %s shown, calls %v, want %s", x, n, row, c.win, rec.calls, want)
+			}
 		}
 		if active != 0 {
 			t.Fatalf("column %d: back at window %d", x, active)
@@ -1501,7 +1525,7 @@ func TestIndicatorKeepsCutList(t *testing.T) {
 	for i := range 30 {
 		ws = append(ws, rex.Window{WindowID: "w" + strconv.Itoa(i), Label: "w"})
 	}
-	c.view.Windows, c.view.ActiveWindowID, c.w = ws, "w15", 40
+	c.view.Windows, c.win, c.w = ws, "w15", 40
 	for _, tc := range []struct {
 		name  string
 		set   func()

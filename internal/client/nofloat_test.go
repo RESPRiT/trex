@@ -28,7 +28,7 @@ func TestNoFloatFramesUnchanged(t *testing.T) {
 			c.panes["b0"], c.panes["b2"] = &paneState{}, &paneState{}
 		}},
 		{"zoomed", 40, 10, func(t *testing.T, c *Client) {
-			c.view.ActiveWindowID = "w1"
+			setWin(c, "w1")
 			c.applyView()
 		}},
 		{"tiled-focus-b2", 40, 10, func(t *testing.T, c *Client) {

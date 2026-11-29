@@ -42,7 +42,7 @@ func countOwn(calls []call) (owns, resizes int) {
 // it, the panes have trex's size and keys go straight through.
 func TestKeyBurstTakesOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t)
+		c, f, l := loopClient(t, switchKeys)
 		startLoop(t, c)
 		synctest.Wait()
 		othersTake(f, "b0", 50, 20)
@@ -76,7 +76,7 @@ func TestKeyBurstTakesOnce(t *testing.T) {
 // take goes ahead of the key.
 func TestKeyAfterTakeAtOurSize(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t)
+		c, f, l := loopClient(t, switchKeys)
 		startLoop(t, c)
 		synctest.Wait()
 		othersTake(f, "b0", 50, 20)
@@ -99,7 +99,7 @@ func TestKeyAfterTakeAtOurSize(t *testing.T) {
 // sent it a size.
 func TestNoTakeOnOtherClientsSplit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t)
+		c, f, l := loopClient(t, switchKeys)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -122,7 +122,7 @@ func TestNoTakeOnOtherClientsSplit(t *testing.T) {
 // counts as use.
 func TestOwnSplitSizedWithoutTake(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t)
+		c, f, l := loopClient(t, switchKeys)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -140,13 +140,14 @@ func TestOwnSplitSizedWithoutTake(t *testing.T) {
 }
 
 // A pane nobody owns that the view shows gets trex's size, which applies
-// at once, but no claim: when another client that owned it leaves, and
-// when another client switches to a window whose pane has no owner.
+// at once, but no claim, when another client that owned it leaves; when
+// another client switches to a window whose pane has no owner, trex
+// keeps its own window (ownwin.go), and sends nothing.
 func TestUnownedSizedNotClaimed(t *testing.T) {
 	for _, how := range []string{"owner leaves", "switch"} {
 		t.Run(how, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c, f, l := loopClient(t, func(f *fakeRex) {
+				c, f, l := loopClient(t, switchKeys, func(f *fakeRex) {
 					f.layout.Windows[1].Layers[0].Blocks[0].Owner = ""
 				})
 				startLoop(t, c)
@@ -163,6 +164,12 @@ func TestUnownedSizedNotClaimed(t *testing.T) {
 					f.setActive("w1")
 				}
 				settle(time.Second)
+				if how == "switch" {
+					if calls := l.sent(); len(calls) != 0 {
+						t.Errorf("another client's switch: sent %v, want nothing", calls)
+					}
+					return
+				}
 				if calls := l.sent(); len(calls) != 1 || !isResize(calls[0], block) {
 					t.Errorf("sent %v, want only %s sized", calls, block)
 				}
@@ -180,7 +187,7 @@ func TestUnownedSizedNotClaimed(t *testing.T) {
 // passed.
 func TestClaimLostWithConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t)
+		c, f, l := loopClient(t, switchKeys)
 		startLoop(t, c)
 		synctest.Wait()
 		othersTake(f, "b0", 50, 20)
@@ -216,7 +223,7 @@ func TestClaimLostWithConnection(t *testing.T) {
 // next key takes again.
 func TestClaimRefused(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t)
+		c, f, l := loopClient(t, switchKeys)
 		startLoop(t, c)
 		synctest.Wait()
 		othersTake(f, "b0", 50, 20)
@@ -246,7 +253,7 @@ func TestClaimRefused(t *testing.T) {
 // key sends it again.
 func TestClaimTimesOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t)
+		c, f, l := loopClient(t, switchKeys)
 		startLoop(t, c)
 		synctest.Wait()
 		othersTake(f, "b0", 50, 20)
@@ -274,7 +281,7 @@ func TestClaimTimesOut(t *testing.T) {
 // key takes again at once.
 func TestPendingClearedByOtherOwner(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t)
+		c, f, l := loopClient(t, switchKeys)
 		startLoop(t, c)
 		synctest.Wait()
 		othersTake(f, "b0", 50, 20)
@@ -299,7 +306,7 @@ func TestPendingClearedByOtherOwner(t *testing.T) {
 // A paste forwarded to the pane is use: it takes the panes first.
 func TestPasteTakes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t)
+		c, f, l := loopClient(t, switchKeys)
 		startLoop(t, c)
 		synctest.Wait()
 		othersTake(f, "b0", 50, 20)
@@ -319,7 +326,7 @@ func TestPasteTakes(t *testing.T) {
 // so a view change right after either claims nothing.
 func TestCopyModeOnOthersPane(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t)
+		c, f, l := loopClient(t, switchKeys)
 		addDrawer(t, c)
 		startLoop(t, c)
 		synctest.Wait()
@@ -366,7 +373,7 @@ func TestCopyModeOnOthersPane(t *testing.T) {
 // only the accepted template can claim.
 func TestPromptCommandIsUse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, func(f *fakeRex) {
+		c, _, l := loopClient(t, switchKeys, func(f *fakeRex) {
 			f.layout.Windows[1].Layers[0].Blocks[0].Owner = "rex-app"
 		})
 		startLoop(t, c)
@@ -394,9 +401,8 @@ func TestPromptCommandIsUse(t *testing.T) {
 		send(t, c, "enter")
 		settle(time.Second)
 		calls := l.sent()
-		if len(calls) != 3 || calls[0] != (call{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`}) ||
-			calls[1] != take("b1") || !isResize(calls[2], "b1") {
-			t.Errorf("select-window from the prompt sent %v, want the switch, then b1 taken and sized", calls)
+		if len(calls) != 2 || calls[0] != take("b1") || !isResize(calls[1], "b1") {
+			t.Errorf("select-window from the prompt sent %v, want b1 taken and sized (the switch is trex's alone)", calls)
 		}
 	})
 }
@@ -405,7 +411,7 @@ func TestPromptCommandIsUse(t *testing.T) {
 // and leaves another client's alone: neither taken nor sized.
 func TestNewClientRequestsUnowned(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, withLayout(ownersView("me", "me", "rex-app")))
+		c, f, l := loopClient(t, switchKeys, withLayout(ownersView("me", "me", "rex-app")))
 		f.setPlan(dialStep{err: errRefused})
 		startLoop(t, c)
 		synctest.Wait()
@@ -470,7 +476,7 @@ func checkTakeOf(t *testing.T, what string, calls []call, block string) {
 // the new window's pane is taken.
 func TestCommandClaimsItsOwnView(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, w1Others)
+		c, f, l := loopClient(t, switchKeys, w1Others)
 		startLoop(t, c)
 		synctest.Wait()
 		othersTake(f, "b2", 50, 20)
@@ -494,13 +500,13 @@ func TestCommandClaimsItsOwnView(t *testing.T) {
 // second is still out, so nothing is claimed until it is answered too.
 func TestNextNextSkipsIntermediate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, w1Others, withWindow("w2", "b9", "rex-app"))
+		c, _, l := loopClient(t, switchKeys, w1Others, withWindow("w2", "b9", "rex-app"))
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
 		hold(l, "session.focus_next_window")
 		onLoop(t, c, func() {
-			if err := runCmd(c, SrcKey, "next-window ; next-window"); err != nil {
+			if err := runCmd(c, SrcKey, "test-switch-next ; test-switch-next"); err != nil {
 				t.Errorf("next-window: %v", err)
 			}
 		})
@@ -524,7 +530,7 @@ func TestNextNextSkipsIntermediate(t *testing.T) {
 // comes, the view it names.
 func TestSlowReplyStillClaims(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, w1Others)
+		c, _, l := loopClient(t, switchKeys, w1Others)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -546,7 +552,7 @@ func TestSlowReplyStillClaims(t *testing.T) {
 // copy-mode, and select-window for a window there isn't.
 func TestNoCallNoClaim(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, w1Others)
+		c, f, l := loopClient(t, switchKeys, w1Others)
 		addDrawer(t, c)
 		startLoop(t, c)
 		synctest.Wait()
@@ -567,7 +573,7 @@ func TestNoCallNoClaim(t *testing.T) {
 // next second. The first client sends nothing.
 func TestOthersTakeAfterNoViewCommand(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t)
+		c, f, l := loopClient(t, switchKeys)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -581,18 +587,23 @@ func TestOthersTakeAfterNoViewCommand(t *testing.T) {
 	})
 }
 
-// A call the server accepts that changes nothing (select-window for the
-// window shown) takes the panes shown, as a typed key does.
+// A call the server accepts that changes nothing (a focus on the window
+// shown) takes the panes shown, as a typed key does.
 func TestNoopCallTakesCurrent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t)
+		c, f, l := loopClient(t, switchKeys)
 		startLoop(t, c)
 		synctest.Wait()
 		othersTake(f, "b2", 50, 20)
 		settle(time.Second)
 		l.sent()
 		rev := f.revision()
-		send(t, c, "ctrl+b", "0")
+		// select-window for the window shown made this call before trex
+		// kept its own window; any accepted call that changes nothing
+		// does the same.
+		onLoop(t, c, func() {
+			c.newCtx(SrcKey).goView("session.focus_window", map[string]any{"session_id": "sess", "window_id": "w0"})
+		})
 		settle(time.Second)
 		calls := l.sent()
 		if len(calls) != 2 || calls[0].Method != "session.focus_window" || calls[1] != take("b2") {
@@ -608,7 +619,7 @@ func TestNoopCallTakesCurrent(t *testing.T) {
 // takes the panes before the key goes.
 func TestSendPrefixTakesFirst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t)
+		c, f, l := loopClient(t, switchKeys)
 		startLoop(t, c)
 		synctest.Wait()
 		othersTake(f, "b0", 50, 20)
@@ -662,7 +673,7 @@ func TestModePromptNotUse(t *testing.T) {
 // which shows the switch; nothing is owed after that.
 func TestReplyLostResumedTakes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, w1Others)
+		c, f, l := loopClient(t, switchKeys, w1Others)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -695,7 +706,7 @@ func TestReplyLostResumedTakes(t *testing.T) {
 // new client does, and takes nothing.
 func TestReplyLostNewClientRequests(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, w1Others)
+		c, f, l := loopClient(t, switchKeys, w1Others)
 		f.setPlan(dialStep{}, dialStep{forget: true})
 		startLoop(t, c)
 		synctest.Wait()
@@ -717,7 +728,7 @@ func TestReplyLostNewClientRequests(t *testing.T) {
 // for the reply, then takes that view.
 func TestViewBeforeReply(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, w1Others)
+		c, _, l := loopClient(t, switchKeys, w1Others)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -726,8 +737,8 @@ func TestViewBeforeReply(t *testing.T) {
 		l.applyHeld()
 		settle(time.Second)
 		onLoop(t, c, func() {
-			if c.view.ActiveWindowID != "w1" {
-				t.Errorf("the switch's view isn't in: active %q", c.view.ActiveWindowID)
+			if c.win != "w1" {
+				t.Errorf("the switch's view isn't in: active %q", c.win)
 			}
 		})
 		if calls := l.sent(); len(calls) != 1 {
@@ -743,7 +754,7 @@ func TestViewBeforeReply(t *testing.T) {
 // the reply's revision.
 func TestReplyBeforeView(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, w1Others)
+		c, f, l := loopClient(t, switchKeys, w1Others)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -767,7 +778,7 @@ func TestViewCallCountSettles(t *testing.T) {
 	for _, how := range []string{"reply", "refusal", "lost resumed", "lost new client", "session replaced"} {
 		t.Run(how, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c, f, l := loopClient(t, w1Others)
+				c, f, l := loopClient(t, switchKeys, w1Others)
 				if how == "lost new client" {
 					f.setPlan(dialStep{}, dialStep{forget: true})
 				}
@@ -848,6 +859,13 @@ func TestViewCommandsUseGoView(t *testing.T) {
 		"session.set_layer_state": true, "session.set_window_label": true, "session.set_block_label": true,
 		"session.set_label": true, "client.undo_close": true, "client.action": true,
 	}
+	// Commands whose window change is trex's own, with no call
+	// (ownwin.go): marked ViewChanging all the same, they count as
+	// reaching it when they change trex's window.
+	localView := map[string]bool{
+		"select-window": true, "next-window": true, "previous-window": true,
+		"last-window": true, "switch-client": true,
+	}
 	// Arguments that make a command send its call; a command not listed
 	// runs bare.
 	variants := map[string][]string{
@@ -878,7 +896,11 @@ func TestViewCommandsUseGoView(t *testing.T) {
 				addFloat(c)
 			}
 			rec.calls = nil
+			before := c.win
 			runCmd(c, SrcKey, line)
+			if localView[spec.Name] && c.win != before {
+				reached = true // a window change, trex's alone (ownwin.go)
+			}
 			var sent []string
 			for _, cl := range rec.calls {
 				if viewMethods[cl.Method] {
@@ -911,7 +933,7 @@ func TestViewCommandsUseGoView(t *testing.T) {
 // last heard from trex.
 func TestLostResizeResent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t)
+		c, f, l := loopClient(t, switchKeys)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -971,7 +993,7 @@ var errViewTimeout = errors.New("session.view: context deadline exceeded")
 // claim a window switch owes fires at the view it made.
 func TestViewFetchRetried(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, w1Others)
+		c, _, l := loopClient(t, switchKeys, w1Others)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -993,7 +1015,7 @@ func TestViewFetchRetried(t *testing.T) {
 // reconnect.
 func TestOwedDroppedWhenViewNeverComes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, w1Others)
+		c, f, l := loopClient(t, switchKeys, w1Others)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -1023,17 +1045,17 @@ func TestOwedDroppedWhenViewNeverComes(t *testing.T) {
 // call's late reply then counts for nothing.
 func TestViewCallsWrittenOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, w1Others)
+		c, f, l := loopClient(t, switchKeys, w1Others)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
 		hold(l, "session.focus_next_window")
 		send(t, c, "ctrl+b", "n")
 		settle(viewCallTimeout)
-		send(t, c, "ctrl+b", "p") // wraps to w1
+		send(t, c, "ctrl+b", "z") // on w1, which the first switch showed
 		settle(time.Second)
 		calls := l.sent()
-		if len(calls) != 4 || calls[1].Method != "session.focus_previous_window" || calls[2] != take("b1") {
+		if len(calls) != 4 || calls[1].Method != "session.zoom_block" || calls[2] != take("b1") {
 			t.Errorf("a command after the write-off sent %v, want the switches, then b1 taken and sized", calls)
 		}
 		othersTake(f, "b0", 50, 20)
@@ -1049,7 +1071,7 @@ func TestViewCallsWrittenOff(t *testing.T) {
 // a pane shown is another client's.
 func TestRefusedCommandTakesNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, w1Others)
+		c, f, l := loopClient(t, switchKeys, w1Others)
 		startLoop(t, c)
 		synctest.Wait()
 		othersTake(f, "b2", 50, 20)
@@ -1071,7 +1093,7 @@ func TestRefusedCommandTakesNothing(t *testing.T) {
 // the new one's claim still waits for its own reply, and then fires.
 func TestOldReplyAfterReattachIgnored(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, w1Others)
+		c, f, l := loopClient(t, switchKeys, w1Others)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -1087,9 +1109,13 @@ func TestOldReplyAfterReattachIgnored(t *testing.T) {
 		if !nl.Resumed() {
 			t.Fatal("not resumed")
 		}
+		// The resumed attach claimed w1, which the first switch showed;
+		// another client takes b1 back.
+		othersTake(f, "b1", 50, 20)
+		settle(time.Second)
 		nl.sent()
-		hold(nl, "session.focus_next_window")
-		send(t, c, "ctrl+b", "n")
+		hold(nl, "session.zoom_block")
+		send(t, c, "ctrl+b", "z") // on w1
 		old.then(json.RawMessage(`{"revision":1000}`), nil)
 		synctest.Wait()
 		onLoop(t, c, func() {
@@ -1099,8 +1125,10 @@ func TestOldReplyAfterReattachIgnored(t *testing.T) {
 		})
 		nl.releaseHeld()
 		settle(time.Second)
-		if calls := nl.sent(); len(calls) != 3 || calls[1] != take("b1") {
-			t.Errorf("the new command sent %v, want the switch, then b1 taken and sized", calls)
+		// (b1 has trex's size kept from the resumed attach's claim: the take
+		// applies it, so no resize need follow.)
+		if calls := nl.sent(); len(calls) < 2 || calls[0].Method != "session.zoom_block" || calls[1] != take("b1") {
+			t.Errorf("the new command sent %v, want the zoom, then b1 taken", calls)
 		}
 	})
 }
@@ -1113,7 +1141,7 @@ func TestNoRevisionClaimsFetchedView(t *testing.T) {
 	for _, inFlight := range []bool{false, true} {
 		t.Run(map[bool]string{false: "plain", true: "fetch in flight"}[inFlight], func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c, f, l := loopClient(t, w1Others)
+				c, f, l := loopClient(t, switchKeys, w1Others)
 				startLoop(t, c)
 				synctest.Wait()
 				othersTake(f, "b2", 50, 20)
@@ -1161,21 +1189,21 @@ func TestNoRevisionClaimsFetchedView(t *testing.T) {
 	}
 }
 
-// refusedLater runs "next-window ; select-window -t 0": next-window is
+// refusedLater runs "test-switch-next ; rename-window x": the switch is
 // answered at once and its view (w1, another client's pane) arrives;
-// select-window is held, then refused after delay, with an unrelated view
+// rename-window is held, then refused after delay, with an unrelated view
 // change just before (which consults the debt while the call is out). It
 // returns what trex sent.
 func refusedLater(t *testing.T, delay time.Duration) []call {
 	var out []call
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, w1Others)
+		c, f, l := loopClient(t, switchKeys, w1Others)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
-		hold(l, "session.focus_window")
+		hold(l, "session.set_window_label")
 		onLoop(t, c, func() {
-			if err := runCmd(c, SrcKey, "next-window ; select-window -t 0"); err != nil {
+			if err := runCmd(c, SrcKey, "test-switch-next ; rename-window x"); err != nil {
 				t.Errorf("run: %v", err)
 			}
 		})
@@ -1183,8 +1211,8 @@ func refusedLater(t *testing.T, delay time.Duration) []call {
 		f.touch()
 		settle(time.Second)
 		onLoop(t, c, func() {
-			if c.view.ActiveWindowID != "w1" {
-				t.Errorf("active %q, want w1", c.view.ActiveWindowID)
+			if c.win != "w1" {
+				t.Errorf("active %q, want w1", c.win)
 			}
 		})
 		l.mu.Lock()
@@ -1226,7 +1254,7 @@ func TestRefusedLaterCallStillTakes(t *testing.T) {
 // before sending the second (waitView), which never comes here.
 func TestOwedClockFromLastAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, w1Others, withWindow("w2", "b9", "rex-app"))
+		c, f, l := loopClient(t, switchKeys, w1Others, withWindow("w2", "b9", "rex-app"))
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -1251,7 +1279,7 @@ func TestOwedClockFromLastAnswer(t *testing.T) {
 // doesn't use up the new call's count, nor claim at its own view.
 func TestWrittenOffReplyWhileNewOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, w1Others)
+		c, _, l := loopClient(t, switchKeys, w1Others)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -1280,7 +1308,7 @@ func TestWrittenOffReplyWhileNewOut(t *testing.T) {
 // is retried as usual.
 func TestRetryStoppedAtReattach(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, w1Others)
+		c, f, l := loopClient(t, switchKeys, w1Others)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -1328,7 +1356,7 @@ func countViews(l *fakeLink, n int) int {
 // again: its failed fetch is retried.
 func TestNewChangeResetsRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, w1Others)
+		c, f, l := loopClient(t, switchKeys, w1Others)
 		startLoop(t, c)
 		synctest.Wait()
 		setErr(l, "session.view", errViewTimeout)
@@ -1354,7 +1382,7 @@ func TestOneRetryChain(t *testing.T) {
 	for _, secondFails := range []bool{false, true} {
 		t.Run(map[bool]string{false: "newer fetch succeeds", true: "newer fetch fails"}[secondFails], func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c, f, l := loopClient(t, w1Others)
+				c, f, l := loopClient(t, switchKeys, w1Others)
 				startLoop(t, c)
 				synctest.Wait()
 				l.sent()

@@ -590,7 +590,7 @@ func (c *Client) titleString() string {
 	t := c.view.Label
 	for i := range c.view.Windows {
 		w := &c.view.Windows[i]
-		if w.WindowID != c.view.ActiveWindowID {
+		if w.WindowID != c.win {
 			continue
 		}
 		t += fmt.Sprintf(":%d:%s", c.windowNumbers().shown(i), c.windowLabel(w))
@@ -700,7 +700,7 @@ func (c *Client) bell(block string) {
 	if win == nil {
 		return
 	}
-	if win.WindowID != c.view.ActiveWindowID && !c.bells[win.WindowID] {
+	if win.WindowID != c.win && !c.bells[win.WindowID] {
 		c.bells[win.WindowID] = true
 		c.dirty = true
 	}
@@ -721,9 +721,9 @@ func (c *Client) bellRings(win *rex.Window, block string) bool {
 	case "none":
 		return false
 	case "current":
-		return win.WindowID == c.view.ActiveWindowID
+		return win.WindowID == c.win
 	case "other":
-		return win.WindowID != c.view.ActiveWindowID
+		return win.WindowID != c.win
 	}
 	return true
 }
@@ -743,13 +743,12 @@ func (c *Client) ringBell(now time.Time) {
 	c.dirty = true
 }
 
-// settleBells clears the bell marks of the active window, which the user
+// settleBells clears the bell marks of trex's window, which the user
 // now sees, and of windows the view no longer has. applyView calls it, so
-// a mark is cleared whichever way its window became active: a command
-// here, or another client's switch that the view brought.
+// a mark is cleared whichever way its window became trex's.
 func (c *Client) settleBells() {
 	for id := range c.bells {
-		if id == c.view.ActiveWindowID || c.view.Window(id) == nil {
+		if id == c.win || c.view.Window(id) == nil {
 			delete(c.bells, id)
 		}
 	}

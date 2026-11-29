@@ -57,7 +57,7 @@ func TestTitleOff(t *testing.T) {
 	for range 3 {
 		mustDraw(t, c)
 	}
-	c.view.ActiveWindowID = "w1"
+	setWin(c, "w1")
 	c.applyView()
 	mustDraw(t, c)
 	if got := sent(c); len(got) != 0 {
@@ -117,7 +117,7 @@ func testTitleFollows(t *testing.T) {
 			}
 		}, ""},
 		{"window switch", func() {
-			c.view.ActiveWindowID = "w1"
+			setWin(c, "w1")
 			c.applyView()
 		}, "work:1:zsh"},
 		{"window rename", func() {
@@ -130,7 +130,7 @@ func testTitleFollows(t *testing.T) {
 		}, "play:1:logs"},
 		{"back, the pane titled meanwhile", func() {
 			setPaneTitle(t, c, "b2", "top")
-			c.view.ActiveWindowID = "w0"
+			setWin(c, "w0")
 			c.applyView()
 		}, `play:0:one - "top"`},
 	}

@@ -290,10 +290,14 @@ func cmdNewPane(x *Ctx, a *command.Args) error {
 	if t, ok := a.Get('T'); ok && t != "" {
 		block["label"] = t
 	}
-	x.goView("session.new_layer", map[string]any{
+	var then func(json.RawMessage, error)
+	if !a.Has('d') {
+		then = x.followWindow(w.WindowID) // focus makes w the session's active window
+	}
+	x.goViewThen("session.new_layer", map[string]any{
 		"session_id": x.c.session, "window_id": w.WindowID, "bounds": x.c.bounds(r),
 		"layout": map[string]any{"block": block}, "focus": !a.Has('d'),
-	})
+	}, then)
 	return nil
 }
 
@@ -561,15 +565,17 @@ func resizeFloat(x *Ctx, a *command.Args, win *rex.Window, block string) error {
 // the owner's choice): prefix o and the other + and - targets pass it
 // by (walkOrder), so only its number (.N) reaches it.
 func cmdMinimizePane(x *Ctx, a *command.Args) error {
-	_, l, _, _, err := x.floatOf(a, 't')
+	w, l, _, _, err := x.floatOf(a, 't')
 	if err != nil {
 		return err
 	}
 	p := map[string]any{"session_id": x.c.session, "layer_id": l.LayerID, "state": "minimized"}
+	var then func(json.RawMessage, error)
 	if l.State == "minimized" {
 		p["state"], p["focus"] = "normal", true
+		then = x.followWindow(w.WindowID) // focus makes w the session's active window
 	}
-	x.goView("session.set_layer_state", p)
+	x.goViewThen("session.set_layer_state", p, then)
 	return nil
 }
 

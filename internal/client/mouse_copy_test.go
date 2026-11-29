@@ -327,7 +327,7 @@ func TestDragEndedEarly(t *testing.T) {
 		case "mode copied":
 			press(c, "Enter")
 		case "window switched":
-			c.view.ActiveWindowID = "w1"
+			setWin(c, "w1")
 			c.view.Windows[0].Layers[0].Blocks = c.view.Windows[0].Layers[0].Blocks[1:]
 			c.applyView()
 		case "quit":

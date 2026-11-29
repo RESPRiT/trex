@@ -29,9 +29,9 @@ func show(c *Client) {
 // views of a visit to w1 and to b2, then back to w0 and b0.
 func withLast(c *Client) {
 	v := c.view
-	v.ActiveWindowID = "w1"
+	setWin(c, "w1")
 	show(c)
-	v.ActiveWindowID = "w0"
+	setWin(c, "w0")
 	v.Windows[0].FocusedBlockID = "b2"
 	show(c)
 	v.Windows[0].FocusedBlockID = "b0"
@@ -72,6 +72,7 @@ func trackClient(t *testing.T, blocks ...[]string) *Client {
 	}
 	c.track = focusTrack{}
 	c.view = v
+	setWin(c, c.view.ActiveWindowID)
 	show(c)
 	return c
 }
@@ -89,7 +90,7 @@ func lastIn(c *Client, id string) string { return c.lastPane(c.view.Window(id)) 
 
 // activate shows window id active, in a view.
 func activate(c *Client, id string) {
-	c.view.ActiveWindowID = id
+	setWin(c, id)
 	show(c)
 }
 
@@ -99,8 +100,9 @@ func focusIn(c *Client, id, block string) {
 	show(c)
 }
 
-// dropWindow takes window id out of the view, making next active if it
-// was, as the server does when it closes.
+// dropWindow takes window id out of the view, making next the session's
+// active window if it was, as the server does when it closes; trex picks
+// its own (settleWin).
 func dropWindow(c *Client, id, next string) {
 	c.view.Windows = slices.DeleteFunc(c.view.Windows, func(w rex.Window) bool { return w.WindowID == id })
 	if c.view.ActiveWindowID == id {
@@ -167,13 +169,13 @@ func TestTrackWindows(t *testing.T) {
 		t.Errorf("last window closed: last %q, want w0", got)
 	}
 	// Visit w3 then w0: current w0, stack w3 w2. The current window
-	// closes and the server picks w2 (not the stack's top): w2 leaves the
-	// stack, and w3 is the last.
+	// closes and, though the server picks w2, trex shows the stack's top,
+	// w3, as tmux: w3 leaves the stack, and w2 is the last.
 	activate(c, "w3")
 	activate(c, "w0")
 	dropWindow(c, "w0", "w2")
-	if got := lastID(c); got != "w3" || c.view.ActiveWindowID != "w2" {
-		t.Errorf("current closed: active %s, last %q, want w2 and w3", c.view.ActiveWindowID, got)
+	if got := lastID(c); got != "w2" || c.win != "w3" {
+		t.Errorf("current closed: active %s, last %q, want w3 and w2", c.win, got)
 	}
 	// Down to one window: none.
 	dropWindow(c, "w3", "")
@@ -183,7 +185,7 @@ func TestTrackWindows(t *testing.T) {
 	// A session with no windows, then one again: nothing to push.
 	dropWindow(c, "w2", "")
 	c.view.Windows = trackView([]string{"x"}).Windows
-	c.view.ActiveWindowID = "w0"
+	setWin(c, "w0")
 	show(c)
 	if got := lastID(c); got != "" || len(c.track.windows) != 0 {
 		t.Errorf("after an empty session: last %q, stack %v", got, c.track.windows)
@@ -214,7 +216,7 @@ func TestTrackPanes(t *testing.T) {
 		t.Errorf("back in w0: last %q, want b", got)
 	}
 	// One focus change in a view that also switches window counts too.
-	c.view.ActiveWindowID = "w1"
+	setWin(c, "w1")
 	c.view.Window("w1").FocusedBlockID = "d"
 	show(c)
 	if got := lastIn(c, "w1"); got != "e" || lastID(c) != "w0" {
@@ -250,8 +252,9 @@ func TestTrackPanes(t *testing.T) {
 	}
 }
 
-// last-window and last-pane through the commands: the calls, and tmux's
-// errors when there is nothing to go to.
+// last-window and last-pane through the commands: the calls, trex's
+// window changes ("show w1", which make no call), and tmux's errors when
+// there is nothing to go to.
 func TestLastCommands(t *testing.T) {
 	for _, tc := range []struct {
 		line  string
@@ -267,24 +270,24 @@ func TestLastCommands(t *testing.T) {
 		{"select-pane -t {last}", false, nil, "can't find pane: !"}, // no fallback for targets, as tmux
 		{"select-window -t ! ", false, nil, "can't find window: !"},
 		{"select-pane -t !", false, nil, "can't find pane: !"},
-		{"select-window -T -t 1", false, []string{"session.focus_window w1"}, ""}, // not current: no last needed
+		{"select-window -T -t 1", false, []string{"show w1"}, ""}, // not current: no last needed
 		{"select-window -T", false, nil, "no last window"},
-		{"last-window", true, []string{"session.focus_window w1"}, ""},
-		{"last", true, []string{"session.focus_window w1"}, ""},
-		{"last-window -t work", true, []string{"session.focus_window w1"}, ""},
-		{"last-window -t work:1", true, []string{"session.focus_window w1"}, ""},
-		{"last-window -t sess", true, []string{"session.focus_window w1"}, ""},
+		{"last-window", true, []string{"show w1"}, ""},
+		{"last", true, []string{"show w1"}, ""},
+		{"last-window -t work", true, []string{"show w1"}, ""},
+		{"last-window -t work:1", true, []string{"show w1"}, ""},
+		{"last-window -t sess", true, []string{"show w1"}, ""},
 		{"last-window -t nope", true, nil, "can't find session: nope"},
-		{"select-window -l", true, []string{"session.focus_window w1"}, ""},
-		{"select-window -l -t 0", true, []string{"session.focus_window w1"}, ""},
+		{"select-window -l", true, []string{"show w1"}, ""},
+		{"select-window -l -t 0", true, []string{"show w1"}, ""},
 		{"select-window -l -t 7", true, nil, "can't find window: 7"},
-		{"select-window -T", true, []string{"session.focus_window w1"}, ""},
-		{"select-window -T -t 0", true, []string{"session.focus_window w1"}, ""},
-		{"select-window -T -t 1", true, []string{"session.focus_window w1"}, ""},
-		{"select-window -t !", true, []string{"session.focus_window w1"}, ""},
-		{"select-window -t :!", true, []string{"session.focus_window w1"}, ""},
-		{"select-window -t {last}", true, []string{"session.focus_window w1"}, ""},
-		{"select-window -t work:{last}", true, []string{"session.focus_window w1"}, ""},
+		{"select-window -T", true, []string{"show w1"}, ""},
+		{"select-window -T -t 0", true, []string{"show w1"}, ""},
+		{"select-window -T -t 1", true, []string{"show w1"}, ""},
+		{"select-window -t !", true, []string{"show w1"}, ""},
+		{"select-window -t :!", true, []string{"show w1"}, ""},
+		{"select-window -t {last}", true, []string{"show w1"}, ""},
+		{"select-window -t work:{last}", true, []string{"show w1"}, ""},
 		{"last-pane", true, []string{"session.focus_block b2"}, ""},
 		{"lastp", true, []string{"session.focus_block b2"}, ""},
 		{"last-pane -t 0", true, []string{"session.focus_block b2"}, ""},
@@ -303,18 +306,23 @@ func TestLastCommands(t *testing.T) {
 		{"select-pane -t :.!", true, []string{"session.focus_block b2"}, ""},
 		{"select-pane -t {last}", true, []string{"session.focus_block b2"}, ""},
 		{"select-pane -t :!.!", true, nil, "can't find pane: !"},
-		{"select-pane -t :!", true, []string{"session.focus_block b1"}, ""},
+		{"select-pane -t :!", true, []string{"session.focus_block b1", "show w1"}, ""},
 	} {
 		c, rec := testClient(t, "ctrl+b")
 		if tc.last {
 			withLast(c)
 		}
 		rec.calls = nil
+		before := c.win
 		err := runCmd(c, SrcKey, tc.line)
 		if msg := errText(err); msg != tc.err {
 			t.Errorf("%s: error %q, want %q", tc.line, msg, tc.err)
 		}
-		if got := viewCallsOf(rec.calls); !slices.Equal(got, tc.calls) {
+		got := viewCallsOf(rec.calls)
+		if c.win != before { // trex's own window change (ownwin.go)
+			got = append(got, "show "+c.win)
+		}
+		if !slices.Equal(got, tc.calls) {
 			t.Errorf("%s: sent %v, want %v", tc.line, got, tc.calls)
 		}
 	}
@@ -398,7 +406,7 @@ func stateOf(t *testing.T, c *Client) state {
 	t.Helper()
 	var s state
 	onLoop(t, c, func() {
-		s.active, s.last = c.view.ActiveWindowID, lastID(c)
+		s.active, s.last = c.win, lastID(c)
 		if w := c.activeWindow(); w != nil {
 			s.focused, s.lastPane = w.FocusedBlockID, c.lastPane(w)
 		}
@@ -463,10 +471,10 @@ func TestLastWindowOnServer(t *testing.T) {
 	})
 }
 
-// The current window closes and the server makes another active: that
-// one leaves the stack, and the last is the next one down. Here 0 -> 2
-// -> 0 -> 1, stack 0 2; w1 closes, the fake picks w2 (after it), so the
-// last is w0 (tmux would pick w0, leaving w2 the last).
+// The current window closes: trex shows the last window, as tmux, which
+// leaves the stack, and the last is the next one down. Here 0 -> 2 -> 0
+// -> 1, stack 0 2; w1 closes (the fake makes w2 the session's), trex
+// shows w0, and w2 is the last.
 func TestLastWindowCurrentClosed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, _, _ := lastClient(t)
@@ -479,20 +487,20 @@ func TestLastWindowCurrentClosed(t *testing.T) {
 		}
 		runOnLoop(t, c, SrcKey, "kill-pane")
 		settle(time.Second)
-		if s := stateOf(t, c); s.active != "w2" || s.last != "w0" {
-			t.Errorf("current closed: %+v, want w2 active, w0 last", s)
+		if s := stateOf(t, c); s.active != "w0" || s.last != "w2" {
+			t.Errorf("current closed: %+v, want w0 active, w2 last", s)
 		}
 	})
 }
 
-// Changes this client didn't make are tracked: another client's switch,
-// and a click on the status line.
+// Another client's switch isn't tracked (trex keeps its own window); a
+// click on the status line is.
 func TestLastWindowOthers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, f, _ := lastClient(t)
 		f.setActive("w2") // another client
 		settle(time.Second)
-		if s := stateOf(t, c); s.active != "w2" || s.last != "w0" {
+		if s := stateOf(t, c); s.active != "w0" || s.last != "" {
 			t.Errorf("another client's switch: %+v", s)
 		}
 		var x int
@@ -506,12 +514,12 @@ func TestLastWindowOthers(t *testing.T) {
 		c.inputCh <- uv.MouseClickEvent{X: x, Y: c.h - 1, Button: uv.MouseLeft}
 		c.inputCh <- uv.MouseReleaseEvent{X: x, Y: c.h - 1, Button: uv.MouseLeft}
 		settle(time.Second)
-		if s := stateOf(t, c); s.active != "w1" || s.last != "w2" {
+		if s := stateOf(t, c); s.active != "w1" || s.last != "w0" {
 			t.Errorf("after a click on window 1: %+v", s)
 		}
 		send(t, c, "ctrl+b", "l")
 		settle(time.Second)
-		if s := stateOf(t, c); s.active != "w2" || s.last != "w1" {
+		if s := stateOf(t, c); s.active != "w0" || s.last != "w1" {
 			t.Errorf("prefix l: %+v", s)
 		}
 	})
@@ -568,8 +576,9 @@ func TestLastPaneOnServer(t *testing.T) {
 	})
 }
 
-// last-window ; split-window splits in the window switched to: the list
-// waits for the view, as after select-window. The same for last-pane.
+// last-window ; split-window splits in the window switched to, at once
+// (the switch is trex's alone). last-pane ; kill-pane waits for the
+// focus's view.
 func TestLastInList(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, _, l := lastClient(t)
@@ -578,15 +587,10 @@ func TestLastInList(t *testing.T) {
 		send(t, c, "ctrl+b", "0")
 		settle(time.Second)
 		l.sent()
-		hold(l, "session.focus_window")
 		runOnLoop(t, c, SrcKey, "last-window ; split-window")
-		if got := viewCallsOf(l.sent()); !slices.Equal(got, []string{"session.focus_window w1"}) {
-			t.Errorf("before the view: sent %v", got)
-		}
-		l.releaseHeld()
 		settle(time.Second)
 		if got := viewCallsOf(l.sent()); !slices.Equal(got, []string{"session.new_split b1"}) {
-			t.Errorf("after the view: sent %v", got)
+			t.Errorf("sent %v", got)
 		}
 		// w1: b1 | n1, n1 focused; last-pane ; kill-pane closes b1.
 		hold(l, "session.focus_block")
@@ -838,7 +842,7 @@ func TestTrackProperty(t *testing.T) {
 			}
 		}
 		for step := range 40 {
-			prevActive := v.ActiveWindowID
+			prevActive := c.win
 			prevFocus := map[string]string{}
 			for _, w := range v.Windows {
 				prevFocus[w.WindowID] = w.FocusedBlockID
@@ -848,11 +852,15 @@ func TestTrackProperty(t *testing.T) {
 				newWindow()
 				if r.IntN(2) == 0 || v.ActiveWindowID == "" {
 					v.ActiveWindowID = v.Windows[len(v.Windows)-1].WindowID
+					c.win = v.ActiveWindowID // trex's new-window
 				}
 			case op == 1:
 				closeWindow(r.IntN(len(v.Windows)))
-			case op == 2:
+			case op == 2: // a switch, trex's or another client's
 				v.ActiveWindowID = pick().WindowID
+				if r.IntN(2) == 0 {
+					c.win = v.ActiveWindowID
+				}
 			case op == 3: // a split, focused or not
 				w := pick()
 				b := newBlock()
@@ -904,6 +912,7 @@ func TestTrackProperty(t *testing.T) {
 				}
 			}
 			c.installView(v)
+			c.trackFocus() // as showWin does for trex's own switch
 			fail := func(format string, args ...any) {
 				t.Helper()
 				t.Fatalf("seed %d step %d: "+format+"\nstack %v panes %v active %s", append(append([]any{seed, step}, args...), c.track.windows, c.track.panes, v.ActiveWindowID)...)
@@ -914,7 +923,7 @@ func TestTrackProperty(t *testing.T) {
 			}
 			seen := map[string]bool{}
 			for _, id := range c.track.windows {
-				if live[id] == nil || seen[id] || id == v.ActiveWindowID {
+				if live[id] == nil || seen[id] || id == c.win {
 					fail("window stack entry %s: dead, repeated or current", id)
 				}
 				seen[id] = true
@@ -938,7 +947,7 @@ func TestTrackProperty(t *testing.T) {
 					fail("pane stack of %s longer than its blocks", id)
 				}
 			}
-			if a := v.ActiveWindowID; a != prevActive && prevActive != "" && live[prevActive] != nil {
+			if a := c.win; a != prevActive && prevActive != "" && live[prevActive] != nil {
 				if got := lastID(c); got != prevActive {
 					fail("last window %q, want %s, the one current before", got, prevActive)
 				}
@@ -955,16 +964,17 @@ func TestTrackProperty(t *testing.T) {
 	}
 }
 
-// A switch made while the connection is down (another client's) is
-// tracked from the view the reconnect brings, before anything else.
+// A switch made while the connection is down (another client's) isn't
+// followed: trex keeps its window, and its last window, through the
+// reconnect.
 func TestLastSwitchWhileDown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, f, l := lastClient(t)
 		l.drop()
 		f.setActive("w2")
 		settle(time.Minute)
-		if s := stateOf(t, c); s.active != "w2" || s.last != "w0" {
-			t.Errorf("after the reconnect: %+v, want w2 active, w0 last", s)
+		if s := stateOf(t, c); s.active != "w0" || s.last != "" {
+			t.Errorf("after the reconnect: %+v, want w0 active, no last", s)
 		}
 	})
 }
@@ -1048,19 +1058,20 @@ func TestLastWithBaseIndex(t *testing.T) {
 	mustRun(t, c, "set -g base-index 1")
 	withLast(c)
 	for _, tc := range []struct{ line, want string }{
-		{"last-window", "session.focus_window w1"},
-		{"select-window -t !", "session.focus_window w1"},
-		{"select-window -t {last}", "session.focus_window w1"},
-		{"select-window -t 2", "session.focus_window w1"},
-		{"select-window -l", "session.focus_window w1"},
+		{"last-window", "w1"},
+		{"select-window -t !", "w1"},
+		{"select-window -t {last}", "w1"},
+		{"select-window -t 2", "w1"},
+		{"select-window -l", "w1"},
 	} {
 		rec.calls = nil
 		if err := runCmd(c, SrcKey, tc.line); err != nil {
 			t.Errorf("%s: %v", tc.line, err)
 		}
-		if got := viewCallsOf(rec.calls); !slices.Equal(got, []string{tc.want}) {
-			t.Errorf("%s: sent %v, want %s", tc.line, got, tc.want)
+		if got := viewCallsOf(rec.calls); len(got) != 0 || c.win != tc.want {
+			t.Errorf("%s: sent %v, shows %s, want %s shown (no call)", tc.line, got, c.win, tc.want)
 		}
+		c.newCtx(SrcKey).selectWindow("w0") // back, w1 the last again
 	}
 	f, err := c.frame()
 	if err != nil {

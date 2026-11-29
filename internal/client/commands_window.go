@@ -50,21 +50,15 @@ func init() {
 // bindings work, and ignored.
 func cmdNewWindow(x *Ctx, a *command.Args) error {
 	ignoreStartDir("new-window", a)
-	x.goView("session.new_window", map[string]any{"session_id": x.c.session, "layout": shellLayout()})
+	x.goViewThen("session.new_window", map[string]any{"session_id": x.c.session, "layout": shellLayout()}, x.newWindowMade)
 	return nil
 }
 
-// cmdNextWindow and cmdPreviousWindow wrap around, as tmux does (the
-// server doesn't unless asked).
-func cmdNextWindow(x *Ctx, _ *command.Args) error {
-	x.goView("session.focus_next_window", map[string]any{"session_id": x.c.session, "wrap": true})
-	return nil
-}
+// cmdNextWindow and cmdPreviousWindow step through the window order from
+// trex's window, wrapping around, as tmux does (selectWindow).
+func cmdNextWindow(x *Ctx, _ *command.Args) error { return x.stepWindow(1) }
 
-func cmdPreviousWindow(x *Ctx, _ *command.Args) error {
-	x.goView("session.focus_previous_window", map[string]any{"session_id": x.c.session, "wrap": true})
-	return nil
-}
+func cmdPreviousWindow(x *Ctx, _ *command.Args) error { return x.stepWindow(-1) }
 
 // cmdSelectWindow switches to the window -t names. As in tmux, -l
 // switches to the last window instead (-t, if given, must still name a
@@ -82,10 +76,10 @@ func cmdSelectWindow(x *Ctx, a *command.Args) error {
 	if err != nil || w == nil {
 		return err
 	}
-	if a.Has('l') || a.Has('T') && w.WindowID == x.c.view.ActiveWindowID {
+	if a.Has('l') || a.Has('T') && w.WindowID == x.c.win {
 		return goLastWindow(x)
 	}
-	x.goView("session.focus_window", map[string]any{"session_id": x.c.session, "window_id": w.WindowID})
+	x.selectWindow(w.WindowID)
 	return nil
 }
 
@@ -101,16 +95,13 @@ func cmdLastWindow(x *Ctx, a *command.Args) error {
 }
 
 // goLastWindow switches to the last window, or fails with tmux's error
-// if there is none. The last window is the view's: pressed again before
-// the server's view of the first switch is in (on a slow link, say), it
-// names the same window again, which changes nothing, where tmux goes
-// back. (Within one list the second waits for the first's view.)
+// if there is none (selectWindow).
 func goLastWindow(x *Ctx) error {
 	w := x.c.lastWindow()
 	if w == nil {
 		return errNoLastWindow
 	}
-	x.goView("session.focus_window", map[string]any{"session_id": x.c.session, "window_id": w.WindowID})
+	x.selectWindow(w.WindowID)
 	return nil
 }
 
@@ -148,10 +139,9 @@ func cmdRenameWindow(x *Ctx, a *command.Args) error {
 // session (-t work:), it goes to the end, as tmux's next free index
 // does. Another session is not found (trex shows one).
 //
-// The server keeps the active window, by ID, so the window shown and
-// the last window (focusTrack) stay put; as tmux selects the moved
-// window unless -d, a second call, session.focus_window, selects it
-// when it isn't the active one. -r renumbers in tmux; here windows are
+// trex's window is kept by ID, so the window shown and the last window
+// (focusTrack) stay put; as tmux selects the moved window unless -d,
+// trex then selects it (selectWindow). -r renumbers in tmux; here windows are
 // always numbered without gaps, so it succeeds doing nothing (its -t
 // must name the attached session). A window already in place sends no
 // move.
@@ -178,7 +168,7 @@ func cmdMoveWindow(x *Ctx, a *command.Args) error {
 		x.goView("session.move_window", moveWindowPayload(x, src.WindowID, before))
 	}
 	if !a.Has('d') {
-		focusWindow(x, src.WindowID)
+		x.selectWindow(src.WindowID)
 	}
 	return nil
 }
@@ -284,14 +274,6 @@ func moveWindowPayload(x *Ctx, window, before string) map[string]any {
 	return p
 }
 
-// focusWindow selects window with session.focus_window, unless it is
-// already the active one.
-func focusWindow(x *Ctx, window string) {
-	if window != x.c.view.ActiveWindowID {
-		x.goView("session.focus_window", map[string]any{"session_id": x.c.session, "window_id": window})
-	}
-}
-
 // cmdSwapWindow swaps the windows -s and -t name (each the current one
 // without it) in the window order, as tmux's swap-window. Rex has no
 // swap: two windows side by side take one session.move_window, the
@@ -303,12 +285,12 @@ func focusWindow(x *Ctx, window string) {
 // happened, and the later window stands before the earlier one only
 // (the focus, sent with the second, stands too).
 //
-// The active window is then as tmux leaves it: the current place stays
-// current, so if one of the two was the active window, the other one
-// becomes it; with -d, the -s window does. A session.focus_window after
-// the last move selects it, when it isn't the active one. The same
-// window twice does nothing, as in tmux.
-// TODO: the focus call reads as a window switch to focusTrack, so the
+// trex's window is then as tmux leaves the current one: the current
+// place stays current, so if one of the two was trex's window, the other
+// one becomes it; with -d, the -s window does. trex selects it after the
+// last move (selectWindow). The same window twice does nothing, as in
+// tmux.
+// TODO: the selection reads as a window switch to focusTrack, so the
 // window swapped away becomes the last one, where tmux keeps the last
 // window: repro: current b, last a, swap-window -s 1 -t 2 (- on b, tmux: a).
 func cmdSwapWindow(x *Ctx, a *command.Args) error {
@@ -323,7 +305,7 @@ func cmdSwapWindow(x *Ctx, a *command.Args) error {
 	if src.WindowID == dst.WindowID {
 		return nil
 	}
-	active := x.c.view.ActiveWindowID
+	active := x.c.win
 	switch {
 	case a.Has('d'):
 		active = src.WindowID
@@ -344,7 +326,7 @@ func cmdSwapWindow(x *Ctx, a *command.Args) error {
 	}
 	if hi == lo+1 {
 		x.goView("session.move_window", moveWindowPayload(x, later, first))
-		focusWindow(x, active)
+		x.selectWindow(active)
 		return nil
 	}
 	x.goViewThen("session.move_window", moveWindowPayload(x, later, first), func(_ json.RawMessage, err error) {
@@ -352,16 +334,16 @@ func cmdSwapWindow(x *Ctx, a *command.Args) error {
 			return // refused (shown), lost or replaced: nothing more
 		}
 		x.goView("session.move_window", moveWindowPayload(x, first, after))
-		focusWindow(x, active)
+		x.selectWindow(active)
 	})
 	return nil
 }
 
 // cmdKillWindow closes the window -t names (the current one without it)
 // and every pane in it, with one session.close_window, undoable as
-// kill-pane's block.close is. The server makes the window after it
-// active, or the one before if it was last, as tmux does. With no window
-// it does nothing. Closing the session's last window empties it, and
+// kill-pane's block.close is. If it was trex's window, trex shows the
+// window tmux would make current (settleWin). With no window it does
+// nothing. Closing the session's last window empties it, and
 // trex then exits (sessionEmptied).
 func cmdKillWindow(x *Ctx, a *command.Args) error {
 	w, err := x.Window(a)

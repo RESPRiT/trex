@@ -199,6 +199,7 @@ func (c *Client) sendPaste(block, text string) {
 		log.Printf("paste of %d bytes not sent: the session and block IDs leave no room for it", len(text))
 		return
 	}
+	c.assertWin() // typing makes trex's window the session's
 	for _, part := range pasteParts(text, budget) {
 		c.link.Go("block.event", pastePayload(c.session, block, part))
 	}
@@ -400,5 +401,11 @@ func (c *Client) sendKey(k uv.Key) {
 		return
 	}
 	ev = c.forKitty(c.focused(), k, ev)
+	// client.key goes to the session's focused block.
+	// TODO: a Lua function the key reaches in the user's Rex config that
+	// switches the session's window doesn't move trex's (the call says only
+	// whether a function took the key): repro: an init.lua binding ctrl+t
+	// to a function calling rex.session focus_window, typed in trex.
+	c.assertWin()
 	c.link.Go("client.key", map[string]any{"session_id": c.session, "key": ev})
 }

@@ -74,7 +74,7 @@ func TestJoinPaneCalls(t *testing.T) {
 	} {
 		c, rec := testClient(t, "ctrl+b")
 		err := runCmd(c, SrcPrompt, tt.cmd)
-		checkCalls(t, tt.cmd, rec.calls, tt.want...)
+		checkCalls(t, tt.cmd, withoutResizes(rec.calls), tt.want...) // a pane joined with its focus shows its new window
 		if msg := fmt.Sprint(err); err != nil && msg != tt.err || err == nil && tt.err != "" {
 			t.Errorf("%s: error %v, want %q", tt.cmd, err, tt.err)
 		}

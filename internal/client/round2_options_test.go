@@ -51,7 +51,7 @@ func TestRepeatEndsIntoOverlay(t *testing.T) {
 func TestRepeatWhileListWaits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, rec := testClient(t, "")
-		mustRun(t, c, "bind -r a new-window \\; next-window")
+		mustRun(t, c, "bind -r a new-window \\; test-next-window")
 		hold(rec, "session.new_window")
 		press(c, "C-b", "a")
 		repeatWait(c, 300*time.Millisecond)

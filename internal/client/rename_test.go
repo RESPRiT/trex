@@ -111,7 +111,8 @@ func TestRenameCommands(t *testing.T) {
 // With no window rename-window does nothing.
 func TestRenameWindowNoWindow(t *testing.T) {
 	c, rec := testClient(t, "ctrl+b")
-	c.view.Windows, c.view.ActiveWindowID = nil, ""
+	c.view.Windows = nil
+	setWin(c, "")
 	if err := runCmd(c, SrcKey, "rename-window x"); err != nil || len(rec.calls) != 0 {
 		t.Errorf("error %v, sent %v", err, rec.calls)
 	}
@@ -174,7 +175,7 @@ func TestPrefixCommaPrompt(t *testing.T) {
 		{[]string{"C-b", "$"}, "w0", "", func(c *Client) { press(c, "C-u"); typeText(c, "dev") }, "work", []labelCall{{"", "dev"}}},
 	} {
 		c, rec := testClient(t, "ctrl+b")
-		c.view.ActiveWindowID = tc.window
+		setWin(c, tc.window)
 		if tc.label != "" {
 			c.view.Windows[0].Label = tc.label
 		}
@@ -304,7 +305,7 @@ func TestCommandPromptFormats(t *testing.T) {
 		t.Errorf("ran %q", promptArgs)
 	}
 	// The formats are for the prompt's pane.
-	c.view.ActiveWindowID = "w1"
+	setWin(c, "w1")
 	p = openPrompt(t, c, `command-prompt -I "#W/#I.#P" "test-prompt-record %%"`)
 	if p.Text() != "zsh/1.0" {
 		t.Errorf("w1: input %q", p.Text())
@@ -523,10 +524,10 @@ func TestRenamePromptPin(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, f, l := renameClient(t)
 		send(t, c, "ctrl+b", ",")
-		f.setActive("window:0123abcd") // another client's switch
+		f.setActive("window:0123abcd") // another client's switch: trex stays
 		settle(time.Second)
-		if s := shownOf(t, c); !strings.HasPrefix(s.title, "work:1:") {
-			t.Fatalf("the switch didn't arrive: %+v", s)
+		if s := shownOf(t, c); !strings.HasPrefix(s.title, "work:0:") {
+			t.Fatalf("another client's switch moved trex: %+v", s)
 		}
 		send(t, c, "ctrl+u", "x", "Enter")
 		settle(time.Second)

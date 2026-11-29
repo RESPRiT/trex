@@ -209,7 +209,8 @@ func TestKillWindowCommand(t *testing.T) {
 		}
 	}
 	c, rec := testClient(t, "ctrl+b")
-	c.view.Windows, c.view.ActiveWindowID = nil, ""
+	c.view.Windows = nil
+	setWin(c, "")
 	if err := runCmd(c, SrcKey, "kill-window"); err != nil || len(rec.calls) != 0 {
 		t.Errorf("no window: error %v, sent %v", err, rec.calls)
 	}
@@ -339,7 +340,8 @@ func TestPrefixXAndAmpersand(t *testing.T) {
 }
 
 // prefix &, then another client switches windows, then y: the window
-// the prompt named closes, not the one now current (withPromptPane).
+// the prompt named closes, which is still the one trex shows: another
+// client's switch doesn't move it (ownwin.go).
 func TestConfirmBeforePinned(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, f, l := loopClient(t)
@@ -349,8 +351,8 @@ func TestConfirmBeforePinned(t *testing.T) {
 		send(t, c, "ctrl+b", "&")
 		f.setActive("w1")
 		settle(time.Second)
-		if s := shownOf(t, c); !strings.HasPrefix(s.title, "work:1:") {
-			t.Fatalf("the switch didn't arrive: %+v", s)
+		if s := shownOf(t, c); !strings.HasPrefix(s.title, "work:0:") {
+			t.Fatalf("another client's switch moved trex: %+v", s)
 		}
 		send(t, c, "y")
 		settle(time.Second)

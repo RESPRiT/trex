@@ -116,7 +116,7 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - Keys typed or commands run between a switch and the server's answer: they act on the old session (a key goes to its pane), where tmux, synchronous, has already switched; lists queued for the old session's view then are dropped at the switch; not tested.
 - The connection lost while a switch waits: the switch fails with a message, but if the server had attached the new session and the connection resumes, the client stays attached there too (nothing detaches it); not tested.
 - The old session's `session.detach` lost with the connection: a resumed client stays attached to the old session, keeping its blocks; not tested.
-- `switch-client -t s:w ; cmd`: the rest runs once trex has switched, before the view of the window selection is in, so `cmd` sees the window active at attach; only the calls sent are tested.
+- `switch-client -t s:w.p ; cmd`: the rest runs once trex has switched and shows window w, before the view of the pane's focus is in, so `cmd` sees w's pane focused before; only the calls sent are tested.
 - Two sessions sharing a label: walked by `-n`/`-p` in the server's order, and `-t` picks the first; only distinct labels are tested.
 - A target holding a `.` but no `:` (`-t 1.0`) is taken as a session name, where tmux reads a pane of the current session; not tried.
 - A mouse gesture in progress at the switch: abandoned, its releases going to the old session's pane before the detach; not tested.
@@ -139,3 +139,15 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - The hold timer choosing the earliest of several active holds: the two-hold test starts them in the order they run out, so a timer armed for the later one first is untested.
 - armHoldTimer's "already armed" guard: no test starts a second hold while the timer is armed for one that runs out sooner and checks that the timer isn't moved.
 - A real outer terminal drawing East Asian Ambiguous characters wide (a CJK locale): the renderer places the cell after one explicitly, checked against libghostty drawing ❤ narrow, not on such a terminal.
+
+## trex's own window (ownwin.go)
+
+- Another client switching the session's window just before a key is typed in trex, before its view reaches trex: the key goes to the other client's window (TODO at assertWin); a race of one view, not staged on the fake or live.
+- A Rex Lua action that switches the session's window, live: the private server's config binds none; only the unit test (TestOwnWindowLuaAction) stands in for its view.
+- A Lua function in the user's Rex config, reached by a typed key, that switches windows (TODO at sendKey): needs a config binding one; not tried.
+- A mouse press forwarded to a program that reports the mouse asserting by itself (forwardMouse): the default binding focuses the pane first, which is what the tests and live run cover; a config without that binding isn't tried.
+- trex's window closed while the connection is down: settleWin replaces it at the reconnect's view as at any view; no test drops the connection first.
+- The window before trex's closed window when the last window stack is empty, against views reused in place (the unit-test show helper): afterClose needs the previous view's order, which only a fresh view (every server view) gives; covered on the fake server only.
+- Two trex clients typing in turn into different windows of one session: each key from the other client's window asserts again, so the session's window flips per keystroke; checked live for a few keys, not under load.
+- swap-pane across windows against tmux's focus: trex asserts its window, then follows the server's focus rule and its own focus call; not compared with tmux pane by pane.
+- Rex sending new_window's view before its answer: handled both ways (newWindowMade, settleWin), but which order Rex uses wasn't measured.

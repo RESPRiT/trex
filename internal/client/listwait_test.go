@@ -82,14 +82,14 @@ func TestListSeesPreviousView(t *testing.T) {
 		{"new-window ; split-window", []string{"session.new_window", "session.new_split n1"}},
 		{"split-window ; kill-pane", []string{"session.new_split b0", "block.close n1"}},
 		{"kill-pane ; kill-pane", []string{"block.close b0", "block.close b2"}},
-		{"select-window -t 1 ; split-window", []string{"session.focus_window w1", "session.new_split b1"}},
+		{"select-window -t 1 ; split-window", []string{"session.new_split b1"}}, // the switch is trex's alone
 		// The split focuses n1, which is .1 then: select-pane sends
 		// nothing, and the zoom is the focused n1's (its window's).
 		{"split-window ; select-pane -t .1 ; resize-pane -Z", []string{"session.new_split b0", "session.zoom_block w0"}},
 	} {
 		t.Run(tc.line, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c, _, l := loopClient(t, paneCalls)
+				c, _, l := loopClient(t, switchKeys, paneCalls)
 				startLoop(t, c)
 				synctest.Wait()
 				l.sent()
@@ -116,7 +116,7 @@ func TestListSeesPreviousView(t *testing.T) {
 // (sessionEmptied).
 func TestKillPaneTwiceLastPane(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, paneCalls, func(f *fakeRex) {
+		c, f, l := loopClient(t, switchKeys, paneCalls, func(f *fakeRex) {
 			f.layout.Windows = f.layout.Windows[1:]
 			f.layout.ActiveWindowID = "w1"
 		})
@@ -140,7 +140,7 @@ func TestKillPaneTwiceLastPane(t *testing.T) {
 // returned and nothing after it is sent.
 func TestListFirstCommandFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -159,7 +159,7 @@ func TestListFirstCommandFails(t *testing.T) {
 // list; a second kill-pane of a block already gone reads as tmux's.
 func TestListCallRefused(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -185,7 +185,7 @@ func TestListCallRefused(t *testing.T) {
 func TestListCallLost(t *testing.T) {
 	for _, forget := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
-			c, f, l := loopClient(t, paneCalls)
+			c, f, l := loopClient(t, switchKeys, paneCalls)
 			f.setPlan(dialStep{}, dialStep{forget: forget})
 			startLoop(t, c)
 			synctest.Wait()
@@ -218,7 +218,7 @@ func TestListCallLost(t *testing.T) {
 // answered, drops the rest too.
 func TestListDropWhileWaitingForView(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, paneCalls)
+		c, f, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -246,7 +246,7 @@ func TestListDropWhileWaitingForView(t *testing.T) {
 // brings it).
 func TestListWaitsForInstalledView(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -268,7 +268,7 @@ func TestListWaitsForInstalledView(t *testing.T) {
 		}
 	})
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, paneCalls)
+		c, f, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -286,7 +286,7 @@ func TestListWaitsForInstalledView(t *testing.T) {
 // after.
 func TestListViewGivenUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, paneCalls)
+		c, f, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -309,7 +309,7 @@ func TestListViewGivenUp(t *testing.T) {
 // cleanup leaves nothing waiting.
 func TestListQuitWhileWaiting(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		stop, _ := startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -330,7 +330,7 @@ func TestListQuitWhileWaiting(t *testing.T) {
 // A session state replaced while a list waits drops it.
 func TestListSessionReplaced(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, paneCalls)
+		c, f, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -356,7 +356,7 @@ func TestListSessionReplaced(t *testing.T) {
 func TestSingleCommandNoWait(t *testing.T) {
 	for _, keys := range [][]string{{"ctrl+b", "c"}, {"ctrl+b", "%"}, {"ctrl+b", "n"}} {
 		synctest.Test(t, func(t *testing.T) {
-			c, _, l := loopClient(t, paneCalls)
+			c, _, l := loopClient(t, switchKeys, paneCalls)
 			startLoop(t, c)
 			synctest.Wait()
 			l.sent()
@@ -379,7 +379,7 @@ func TestSingleCommandNoWait(t *testing.T) {
 		})
 	}
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -401,7 +401,7 @@ func TestSingleCommandNoWait(t *testing.T) {
 // own targets.
 func TestListsInOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -419,7 +419,7 @@ func TestListsInOrder(t *testing.T) {
 		}
 	})
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -457,7 +457,7 @@ func TestListsInOrder(t *testing.T) {
 // prompt waits its turn behind them.
 func TestListInsertedAndPrompt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -468,7 +468,7 @@ func TestListInsertedAndPrompt(t *testing.T) {
 		}
 	})
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -491,7 +491,7 @@ func TestListInsertedAndPrompt(t *testing.T) {
 // the split, left in b0's place), never b0.
 func TestListResolvesAfterWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, paneCalls)
+		c, f, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -514,10 +514,11 @@ func TestListResolvesAfterWait(t *testing.T) {
 }
 
 func init() {
-	// Sends two view-changing calls, as a chain would.
+	// Sends two view-changing calls, as a chain would; each new window
+	// becomes trex's, as new-window's does.
 	commands.Register(command.Spec{Name: "test-two-views", ViewChanging: true}, func(x *Ctx, _ *command.Args) error {
-		x.goView("session.new_window", map[string]any{"session_id": "sess"})
-		x.goView("session.new_window", map[string]any{"session_id": "sess"})
+		x.goViewThen("session.new_window", map[string]any{"session_id": "sess"}, x.newWindowMade)
+		x.goViewThen("session.new_window", map[string]any{"session_id": "sess"}, x.newWindowMade)
 		return nil
 	})
 }
@@ -526,7 +527,7 @@ func init() {
 // view.
 func TestListWaitsForLastCall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -610,7 +611,7 @@ func bindF1(t *testing.T, c *Client) {
 // once, and the late reply changes nothing. No deadline is left.
 func TestListDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -647,7 +648,7 @@ func TestListDeadline(t *testing.T) {
 // as it should leaves no timer.
 func TestListDeadlinePerCommand(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -671,7 +672,7 @@ func TestListDeadlinePerCommand(t *testing.T) {
 		})
 	})
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -691,7 +692,7 @@ func TestListDeadlinePerCommand(t *testing.T) {
 func TestListsThatDontChangeTheView(t *testing.T) {
 	for _, full := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
-			c, f, l := loopClient(t, paneCalls)
+			c, f, l := loopClient(t, switchKeys, paneCalls)
 			addDrawer(t, c)
 			startLoop(t, c)
 			synctest.Wait()
@@ -724,7 +725,7 @@ func TestListsThatDontChangeTheView(t *testing.T) {
 // prefix d detaches at once with a list waiting, at the bound too.
 func TestDetachWhileListsWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		_, finished := startLoop(t, c)
 		synctest.Wait()
 		bindF1(t, c)
@@ -752,9 +753,11 @@ func init() {
 		var next func(json.RawMessage, error)
 		next = func(_ json.RawMessage, err error) {
 			if n--; err == nil && n > 0 {
+				followNext(x)
 				x.goViewThen("session.focus_next_window", p, next)
 			}
 		}
+		followNext(x)
 		x.goViewThen("session.focus_next_window", p, next)
 		return nil
 	})
@@ -769,7 +772,7 @@ func TestListWaitsForChain(t *testing.T) {
 		anchor string
 	}{{"xx", "b9"}, {"xxx", "b0"}} {
 		synctest.Test(t, func(t *testing.T) {
-			c, _, l := loopClient(t, paneCalls, withWindow("w2", "b9", "me"))
+			c, _, l := loopClient(t, switchKeys, paneCalls, withWindow("w2", "b9", "me"))
 			startLoop(t, c)
 			synctest.Wait()
 			l.sent()
@@ -794,7 +797,7 @@ func TestListWaitsForChain(t *testing.T) {
 // dropped with errListsFull.
 func TestPromptRestBounded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		runOnLoop(t, c, SrcKey, `command-prompt "refresh-client" ; split-window`)
@@ -826,7 +829,7 @@ func TestPromptRestBounded(t *testing.T) {
 // and runs once the reply comes.
 func TestListGiveUpWhileCallOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, paneCalls)
+		c, f, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -865,7 +868,7 @@ func TestPromptRestAfterTemplate(t *testing.T) {
 		{`command-prompt "select-window -t 9" ; split-window`, "Enter", []string{"session.new_split b0"}, "can't find window: 9"},
 	} {
 		synctest.Test(t, func(t *testing.T) {
-			c, _, l := loopClient(t, paneCalls)
+			c, _, l := loopClient(t, switchKeys, paneCalls)
 			startLoop(t, c)
 			synctest.Wait()
 			l.sent()
@@ -927,7 +930,7 @@ func mustParse(t *testing.T, line string) command.List {
 // view, so it waits its turn too.
 func TestListsThatRunListsQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -990,7 +993,7 @@ func TestTakesInputWhileListsWait(t *testing.T) {
 	for _, n := range []int{1, maxLists} {
 		for _, k := range []string{":", "?", "["} {
 			synctest.Test(t, func(t *testing.T) {
-				c, f, l := loopClient(t, paneCalls)
+				c, f, l := loopClient(t, switchKeys, paneCalls)
 				addDrawer(t, c)
 				startLoop(t, c)
 				synctest.Wait()
@@ -1065,7 +1068,7 @@ func TestPromptOpensWhileListsWait(t *testing.T) {
 		{"Escape", []string{"session.new_split n1"}},
 	} {
 		synctest.Test(t, func(t *testing.T) {
-			c, _, l := loopClient(t, paneCalls)
+			c, _, l := loopClient(t, switchKeys, paneCalls)
 			startLoop(t, c)
 			synctest.Wait()
 			typeLists(t, c, l, 1)
@@ -1094,7 +1097,7 @@ func TestPromptOpensWhileListsWait(t *testing.T) {
 // list waits is dropped with it.
 func TestPromptWhileListsWaitDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		bindF1(t, c)
@@ -1130,7 +1133,7 @@ func TestPromptWhileListsWaitDeadline(t *testing.T) {
 // its template pinned to that pane though lists wait.
 func TestPromptListWhileListsWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		hold(l, "session.new_window")
@@ -1152,7 +1155,7 @@ func TestPromptListWhileListsWait(t *testing.T) {
 		}
 	})
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		hold(l, "session.new_window")
@@ -1163,7 +1166,7 @@ func TestPromptListWhileListsWait(t *testing.T) {
 		}
 	})
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, paneCalls)
+		c, f, l := loopClient(t, switchKeys, paneCalls)
 		addDrawer(t, c)
 		startLoop(t, c)
 		synctest.Wait()
@@ -1188,7 +1191,7 @@ func TestPromptListWhileListsWait(t *testing.T) {
 		}
 	})
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -1218,7 +1221,7 @@ func TestPromptFollowedOnlyByViewChange(t *testing.T) {
 		wait bool
 	}{{"send-prefix", false}, {"split-window", true}} {
 		synctest.Test(t, func(t *testing.T) {
-			c, _, l := loopClient(t, paneCalls)
+			c, _, l := loopClient(t, switchKeys, paneCalls)
 			startLoop(t, c)
 			synctest.Wait()
 			runOnLoop(t, c, SrcKey, `command-prompt "new-window" ; `+tc.rest)
@@ -1241,7 +1244,7 @@ func TestPromptFollowedOnlyByViewChange(t *testing.T) {
 func TestListDeadlineNotExtended(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logs := captureLog(t)
-		c, f, l := loopClient(t, paneCalls)
+		c, f, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -1281,7 +1284,7 @@ func TestListDeadlineNotExtended(t *testing.T) {
 // fetch is still out; the head's own fetch giving up does.
 func TestListOlderFetchGivesUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t, paneCalls)
+		c, f, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -1326,7 +1329,7 @@ func TestTypedListSeesPreviousView(t *testing.T) {
 		{"kill-pane ; kill-pane", []string{"block.close b0", "block.close b2"}},
 	} {
 		synctest.Test(t, func(t *testing.T) {
-			c, _, l := loopClient(t, paneCalls)
+			c, _, l := loopClient(t, switchKeys, paneCalls)
 			startLoop(t, c)
 			synctest.Wait()
 			l.sent()
@@ -1386,7 +1389,7 @@ func TestTakesInputMarked(t *testing.T) {
 // pane.
 func TestPromptInItsTurnPinned(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		hold(l, "session.new_window")
@@ -1418,7 +1421,7 @@ func TestPromptInItsTurnPinned(t *testing.T) {
 // split after them takes its turn.
 func TestResumedPromptOpensAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		hold(l, "session.new_window")
@@ -1450,7 +1453,7 @@ func TestResumedPromptOpensAtOnce(t *testing.T) {
 // new window's focused pane.
 func TestMousePromptPinnedWhileListsWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		c.opts.Mouse, c.mouseReporting, c.input.p.Mouse = true, true, true
 		startLoop(t, c)
 		synctest.Wait()
@@ -1479,7 +1482,7 @@ func TestMousePromptPinnedWhileListsWait(t *testing.T) {
 // while a list waits: send-prefix sends, and the prompt opens.
 func TestListBeforePromptRunsAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, paneCalls)
+		c, _, l := loopClient(t, switchKeys, paneCalls)
 		startLoop(t, c)
 		synctest.Wait()
 		hold(l, "session.new_window")

@@ -17,7 +17,7 @@ func TestCommandPromptTemplates(t *testing.T) {
 		`select-pane -%%`,
 		`send-keys -X %%`,
 		`if -F '#{pane_in_mode}' '%%' 'display notmode'`,
-		`next-window %%`,
+		`test-next-window %%`,
 		`%%`, `%1`, `%9`, `%1 %2 %3 %4 %5 %6 %7 %8 %9`, `%%%`, `display '%%'`, `display "%%"`,
 		`select-window -t %1`, `rename-window -- '%%'`, `rename-window "%%" ; display done`,
 		`send -X -N %% cursor-up`, `%% ; display done`,
@@ -119,7 +119,7 @@ func TestChecksEmptyArgs(t *testing.T) {
 		}()
 	}
 	c, _ := testClient(t, "")
-	l, _ := commands.Parse("if -F 1 next-window")
+	l, _ := commands.Parse("if -F 1 test-next-window")
 	l[0].Args = nil
 	if err := c.runList(c.newCtx(SrcPrompt), l); err == nil {
 		t.Error("if-shell with no Args ran")
@@ -144,7 +144,7 @@ func TestIfShellFormatChecks(t *testing.T) {
 // swallowed. The prefix still comes first.
 func TestRootFromMode(t *testing.T) {
 	c, rec := copyClient(t)
-	mustRun(t, c, "bind -n M-Left next-window", "bind -n k previous-window", "copy-mode")
+	mustRun(t, c, "bind -n M-Left test-next-window", "bind -n k test-previous-window", "copy-mode")
 	m := copyModeOf(t, c, "b0")
 	press(c, "M-Left")
 	checkCalls(t, "M-Left in copy mode", rec.calls, nextCall)
@@ -218,7 +218,7 @@ func TestSetOptionBindCheck(t *testing.T) {
 // swallowed.
 func TestPrefixThenRoot(t *testing.T) {
 	c, rec := copyClient(t)
-	mustRun(t, c, "bind -n F7 next-window")
+	mustRun(t, c, "bind -n F7 test-next-window")
 	press(c, "C-b", "F7")
 	checkCalls(t, "C-b F7", rec.calls, nextCall)
 	rec.calls = nil

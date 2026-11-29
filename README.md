@@ -186,6 +186,18 @@ session that is already empty doesn't end trex: it shows only the
 status line, and `prefix c` makes a window. trex also exits with
 `[exited]` when the session is destroyed under it.
 
+Each trex keeps its own current window, as Rex.app keeps its own tab,
+which differs from tmux: two trex clients on one session each keep
+their own current window, and another client changing window (Rex.app,
+another trex, a script) doesn't move trex. The window trex shows
+becomes the session's when you type or click in it (Rex applies keys
+and some commands to the session's window), or when trex leaves the
+session (a detach, a switch to another session), so attaching again
+comes back to it; changing window in trex alone doesn't move the
+session or other clients. If another client
+closes trex's window, trex goes where tmux would: the last window, or
+else the one before it.
+
 `prefix l` (`last-window`, `last`) goes back to the window that was
 current before this one, and `prefix ;` (`last-pane`, `lastp`) to the
 pane focused before this one in the window, so pressing either again
@@ -197,15 +209,17 @@ and when the last window or pane closes, the one before it in the stack
 takes its place; with nothing left, `no last window` or `no last pane`,
 except that, as in tmux, `last-pane` in a window of exactly two panes
 (floating ones counted) goes to the other one (the `!` target doesn't).
-The stacks follow what the server shows, whoever made the change
-(another client, a click, a Lua binding), and are by ID, so moving or
-renumbering windows changes nothing; they last through a reconnect, but
-start empty when trex attaches (tmux's server remembers the last window
-for any client; the two-pane rule above still works), and only switches trex saw count: a
-window that was current only between two of the server's updates
-isn't remembered. When the current window or pane closes, Rex picks the
-one to show (the one current before it, as tmux does), and the last is
-then the next one down the stack. The
+The window stack is this trex's own (another client's window changes
+don't touch it); the pane stacks follow what the server shows, whoever
+made the change (another client, a click, a Lua binding). Both are by
+ID, so moving or renumbering windows changes nothing; they last
+through a reconnect, but start empty when trex attaches (tmux's server
+remembers the last window for any client; the two-pane rule above
+still works), and only pane changes trex saw count: a pane focused
+only between two of the server's updates isn't remembered. When the
+current window closes, trex shows the last one, as tmux does; when the
+current pane closes, Rex picks the pane to focus; either way the last
+is then the next one down the stack. The
 commands are `last-window [-t target-session]`, whose `-t` can only
 name the attached session (as `rename-session`'s), and `last-pane [-Z]
 [-t target-window]`, where `-Z` keeps a zoomed window zoomed, on the
@@ -216,9 +230,9 @@ last pane; tmux's `-d` and `-e` (input off and on) aren't there. tmux's
 `select-pane -Z` isn't there. In a list, a command after another sees
 what the one before changed: `select-window -t 2 ; last-window` comes
 back. Unlike tmux, `last-pane -t` on another window switches to it (see
-below), and `prefix l` or `prefix ;` pressed twice before the server has
-shown the first switch (on a slow link) goes to the same window or pane
-again, where tmux goes back; so does `prefix o` in a window with
+below), and `prefix ;` pressed twice before the server has shown the
+first switch (on a slow link) goes to the same pane again, where tmux
+goes back; so does `prefix o` in a window with
 floating panes.
 
 `prefix (` and `prefix )` (`switch-client -p`, `-n`) switch to the
@@ -1102,8 +1116,9 @@ and when you use it: typing or pasting into a pane, clicking or
 turning the wheel over one (when that focuses it or reaches its
 program), or running a trex
 command that changes what is shown (from a key binding or the command
-prompt), once the server has done it, so `prefix n` takes the window it
-switches to. Commands that change nothing on the server, such as
+prompt): a window switch, such as `prefix n`, takes the window it
+switches to at once, and a command the server carries out takes what
+it shows once the server has done it. Commands that change nothing on the server, such as
 `copy-mode` and `refresh-client`, take nothing, and nor do keys that a
 mode such as copy mode handles. Until then a pane another client (such
 as Rex.app) owns keeps that client's size, even when that client splits

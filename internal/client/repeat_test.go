@@ -17,7 +17,7 @@ var (
 // resize-pane -L/-R usually are, and c (new-window) without.
 func repeatClient(t *testing.T) (*Client, *fakeLink) {
 	c, rec := testClient(t, "")
-	mustRun(t, c, "bind -r a next-window", "bind -r b previous-window")
+	mustRun(t, c, "bind -r a test-next-window", "bind -r b test-previous-window")
 	return c, rec
 }
 

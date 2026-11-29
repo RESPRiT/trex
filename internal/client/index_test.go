@@ -1,7 +1,6 @@
 package client
 
 import (
-	"fmt"
 	"strconv"
 	"testing"
 )
@@ -10,9 +9,6 @@ import (
 // number shows or is read: the status line, the title, #I and #P, every
 // numeric target form, and prefix 0 to 9; a change renumbers at once.
 func TestBaseIndexes(t *testing.T) {
-	focus := func(w string) []call {
-		return []call{{"session.focus_window", `{"session_id":"sess","window_id":"` + w + `"}`}}
-	}
 	for _, base := range []int{0, 1, 5} {
 		n := func(pos int) string { return strconv.Itoa(base + pos) }
 		c, rec := testClient(t, "ctrl+b")
@@ -67,30 +63,36 @@ func TestBaseIndexes(t *testing.T) {
 			}
 		}
 
-		rec.calls = nil
 		mustRun(t, c, "select-window -t "+n(1))
-		checkCalls(t, fmt.Sprintf("base %d: select-window -t %s", base, n(1)), rec.calls, focus("w1")...)
+		if c.win != "w1" {
+			t.Errorf("base %d: select-window -t %s: trex's window %s, want w1", base, n(1), c.win)
+		}
 
 		// prefix 0 to 9 are select-window -t :=N whatever base-index is,
 		// as in tmux: with base 1, prefix 1 is the first window and
 		// prefix 0 finds none.
 		for k := 0; k <= 9; k++ {
-			c.view.ActiveWindowID = "w1"
+			setWin(c, "w1")
 			rec.calls = nil
 			c.message = ""
 			press(c, "ctrl+b", strconv.Itoa(k))
-			var want []call
+			want := ""
 			switch k {
 			case base:
-				want = focus("w0")
+				want = "w0"
 			case base + 1:
-				want = focus("w1")
+				want = "w1"
 			}
-			checkCalls(t, fmt.Sprintf("base %d: prefix %d", base, k), rec.calls, want...)
-			if want == nil && c.message != "can't find window: "+strconv.Itoa(k) {
+			if fw := focusWindows(rec.calls); len(fw) != 0 {
+				t.Errorf("base %d: prefix %d: focus calls %v (a window change is trex's alone)", base, k, fw)
+			}
+			if want != "" && c.win != want {
+				t.Errorf("base %d: prefix %d: trex's window %s, want %s", base, k, c.win, want)
+			}
+			if want == "" && c.message != "can't find window: "+strconv.Itoa(k) {
 				t.Errorf("base %d: prefix %d: message %q", base, k, c.message)
 			}
-			c.view.ActiveWindowID = "w0"
+			setWin(c, "w0")
 		}
 	}
 }

@@ -257,10 +257,12 @@ func newPaneMouse(x *Ctx, a *command.Args) error {
 		block["label"] = t
 	}
 	sess := c.sessionState
+	followed := x.followWindow(win.WindowID) // trex's own: focus makes it the session's
 	x.goViewThen("session.new_layer", map[string]any{
 		"session_id": c.session, "window_id": win.WindowID, "bounds": c.bounds(r),
 		"layout": map[string]any{"block": block}, "focus": true,
 	}, func(result json.RawMessage, err error) {
+		followed(result, err)
 		var res struct {
 			LayerID string `json:"layer_id"`
 		}

@@ -112,7 +112,10 @@ func TestPrefixOverOverlay(t *testing.T) {
 		t.Fatalf("table %q, overlay saw %d", c.table, len(o.events))
 	}
 	press(c, "1")
-	checkCalls(t, "prefix 1", rec.calls, call{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`})
+	checkCalls(t, "prefix 1", rec.calls, resizeB1) // the switch is trex's alone
+	if c.win != "w1" {
+		t.Errorf("prefix 1 shows %s", c.win)
+	}
 	if c.table != "root" || len(o.events) != 1 {
 		t.Errorf("table %q, overlay saw %v", c.table, o.events)
 	}
@@ -212,7 +215,7 @@ func TestOverlayDraw(t *testing.T) {
 
 func TestPaneModeKeys(t *testing.T) {
 	c, rec := testClient(t, "ctrl+b")
-	mustBind(t, c, "test-mode", "j", "next-window")
+	mustBind(t, c, "test-mode", "j", "test-next-window")
 	m := &fakePaneMode{table: "test-mode"}
 	c.setPaneMode("b2", m)
 
@@ -308,6 +311,7 @@ func TestPaneModeLeavesView(t *testing.T) {
 	w0.Layers[0].Layout = &rex.Node{BlockID: "b0"}
 	w0.Layers[0].Blocks = w0.Layers[0].Blocks[:1]
 	c.view = v
+	setWin(c, c.view.ActiveWindowID)
 	c.applyView()
 	if gone.closes != 1 || stays.closes != 0 || inactive.closes != 0 {
 		t.Errorf("closes: gone %d, stays %d, inactive %d", gone.closes, stays.closes, inactive.closes)

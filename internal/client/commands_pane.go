@@ -68,9 +68,10 @@ func cmdSplitWindow(x *Ctx, a *command.Args) error {
 	if a.Has('h') {
 		dir = "horizontal"
 	}
-	x.goView("session.new_split", map[string]any{
+	followed := x.follow(block) // focus makes its window the session's
+	x.goViewThen("session.new_split", map[string]any{
 		"session_id": x.c.session, "anchor_id": block, "direction": dir, "side": "after", "layout": shellLayout(), "focus": true,
-	})
+	}, followed)
 	return nil
 }
 
@@ -113,14 +114,14 @@ func cmdSelectPane(x *Ctx, a *command.Args) error {
 	case n > 1:
 		return errors.New("select-pane: only one of -U, -D, -L, -R, or -t")
 	case dir != "":
-		x.goViewThen("session.focus_direction", map[string]any{"session_id": x.c.session, "direction": dir, "wrap": true}, x.c.noteFocus)
+		x.goViewAsserted("session.focus_direction", map[string]any{"session_id": x.c.session, "direction": dir, "wrap": true}, x.c.noteFocus)
 	case t == ":.+" && x.pane == "" && !hasFloats(x.c.activeWindow()):
 		// From the active window's focused pane, as the resolver would
 		// count; a Ctx pane (a prompt's, a mouse binding's) is resolved.
 		// With floating panes the next one is paneOrder's (the
 		// default branch): the server's order follows the layers' stack,
 		// which a raise changes.
-		x.goViewThen("session.focus_next_pane", map[string]any{"session_id": x.c.session, "wrap": true}, x.c.noteFocus)
+		x.goViewAsserted("session.focus_next_pane", map[string]any{"session_id": x.c.session, "wrap": true}, x.c.noteFocus)
 	default:
 		block, err := x.Pane(a)
 		if errors.Is(err, errNoMouseTarget) {
@@ -149,9 +150,11 @@ func checkSelectPane(a *command.Args) error {
 	return nil
 }
 
-// selectBlock focuses block, unless it is focused already; with
-// raiseCovered, its layer is raised if it lands covered
-// (raiseCoveredFocus).
+// selectBlock focuses block, unless it is focused already in trex's
+// window and that is the session's active window, and shows its window
+// (follow); with raiseCovered, its layer is raised if it lands covered
+// (raiseCoveredFocus). So a click on the focused pane makes trex's
+// window the session's.
 //
 // TODO: select-pane -t on a float already focused but covered does
 // nothing (no focus call, so no raise).
@@ -160,10 +163,10 @@ func (x *Ctx) selectBlock(block string, raiseCovered bool) {
 	// flight: the view doesn't show it yet.
 	f := x.c.focusing
 	other := f.block != "" && f.gen == x.c.gen && f.block != block
-	if win := x.c.activeWindow(); win != nil && win.FocusedBlockID == block && !other {
+	if win := x.c.activeWindow(); win != nil && win.FocusedBlockID == block && !other && x.c.sessWin == x.c.win {
 		return
 	}
-	x.focusBlock(block, raiseCovered)
+	x.focusBlock(block, raiseCovered, x.follow(block))
 }
 
 // cmdLastPane focuses the last pane (see focusTrack) of the window -t
@@ -219,7 +222,7 @@ func goLastPane(x *Ctx, w *rex.Window, keepZoom bool) error {
 		zoomed = w.TiledZoomedBlockID != ""
 	}
 	if keepZoom && zoomed {
-		x.goView("session.zoom_block", map[string]any{"session_id": x.c.session, "block_id": b, "zoom": true})
+		x.goViewThen("session.zoom_block", map[string]any{"session_id": x.c.session, "block_id": b, "zoom": true}, x.follow(b))
 		return nil
 	}
 	x.selectBlock(b, true)
@@ -252,8 +255,9 @@ type pendingFocus struct {
 
 // focusBlock focuses block, unless a focus call for it is in flight.
 // Only a call goView counts (one the user ran here, online) is tracked;
-// its then, told however the call ends, clears the state.
-func (x *Ctx) focusBlock(block string, raiseCovered bool) {
+// its then, told however the call ends, clears the state, and runs after
+// (follow's), if not nil.
+func (x *Ctx) focusBlock(block string, raiseCovered bool, after func(json.RawMessage, error)) {
 	c := x.c
 	if f := c.focusing; f.block == block && f.gen == c.gen {
 		return
@@ -267,6 +271,9 @@ func (x *Ctx) focusBlock(block string, raiseCovered bool) {
 		}
 		if raiseCovered && c.sessionState == sess {
 			c.noteFocus(result, err)
+		}
+		if after != nil {
+			after(result, err)
 		}
 	})
 	c.focusing = pendingFocus{seq: seq}
@@ -415,7 +422,7 @@ func zoomPane(x *Ctx, a *command.Args) error {
 		// A floating layer's zoom: the focused block, zoomed, not the layout's.
 		zoomed = win.ZoomedBlockID != "" && win.ZoomedBlockID != win.TiledZoomedBlockID
 	}
-	x.goView("session.zoom_block", map[string]any{"session_id": x.c.session, "block_id": block, "zoom": !zoomed})
+	x.goViewThen("session.zoom_block", map[string]any{"session_id": x.c.session, "block_id": block, "zoom": !zoomed}, x.follow(block))
 	return nil
 }
 
@@ -487,18 +494,20 @@ func cmdSwapPane(x *Ctx, a *command.Args) error {
 	if aw != nil {
 		focused = aw.FocusedBlockID
 	}
-	x.goView("session.swap_blocks", map[string]any{"session_id": c.session, "block_id": src, "other_block_id": dst})
+	// The server's focus rule is the session's active window's: trex's
+	// first. The focus calls after it leave trex's window where it is.
+	x.goViewAsserted("session.swap_blocks", map[string]any{"session_id": c.session, "block_id": src, "other_block_id": dst}, nil)
 	// TODO: across windows with neither pane focused, tmux makes the
 	// pane that arrived in the current window active; trex leaves focus
 	// to the server: repro: focus pane 1 of window 0, swap-pane -s :0.0
 	// -t :1.0.
 	switch {
 	case focused == src && (!a.Has('d') || sw != dw):
-		x.focusBlock(dst, false) // the -t pane, or across windows the one now in the focused place
+		x.focusBlock(dst, false, nil) // the -t pane, or across windows the one now in the focused place
 	case focused == dst && (a.Has('d') || sw != dw):
-		x.focusBlock(src, false)
+		x.focusBlock(src, false, nil)
 	case focused != dst && !a.Has('d') && sw == dw && dw == aw:
-		x.focusBlock(dst, false)
+		x.focusBlock(dst, false, nil)
 	}
 	return nil
 }
@@ -577,7 +586,11 @@ func joinTiled(x *Ctx, a *command.Args, src, dst string) {
 		}
 		p["ratio"] = float64(pct) / 100
 	}
-	x.goView("session.move_block", p)
+	var then func(json.RawMessage, error)
+	if w := x.c.windowOf(src); w != nil && w.FocusedBlockID == src {
+		then = x.follow(dst) // the focus moves with it, making dst's window active
+	}
+	x.goViewThen("session.move_block", p, then)
 }
 
 // joinPercent is the moved pane's share, in percent, that -l N% or -p N

@@ -401,7 +401,7 @@ func TestCommandPromptTarget(t *testing.T) {
 func TestCommandPromptPaneLeaves(t *testing.T) {
 	c := promptClient(t)
 	openPrompt(t, c, `command-prompt -P "test-prompt-record %%" ; test-prompt-record after`)
-	c.view.ActiveWindowID = "w1"
+	setWin(c, "w1")
 	c.applyView()
 	if _, err := c.frame(); err != nil {
 		t.Fatal(err)

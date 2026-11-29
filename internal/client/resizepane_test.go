@@ -381,7 +381,7 @@ func TestResizePaneKeys(t *testing.T) {
 // window, as "b0 b2 b3 / b0 / w0".
 func swapView(c *Client) string {
 	w := c.view.Window("w0")
-	return fmt.Sprintf("%s / %s / %s", strings.Join(paneOrder(w), " "), w.FocusedBlockID, c.view.ActiveWindowID)
+	return fmt.Sprintf("%s / %s / %s", strings.Join(paneOrder(w), " "), w.FocusedBlockID, c.win)
 }
 
 // runSwap runs lines in turn on a loop client of row3 (focus on b0),

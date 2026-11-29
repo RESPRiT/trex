@@ -233,7 +233,8 @@ func TestSwitchDropsState(t *testing.T) {
 			}
 		})
 		f.focusBlock("b2") // b0 becomes w0's last pane
-		f.setActive("w1")
+		synctest.Wait()
+		onLoop(t, c, func() { c.newCtx(SrcKey).selectWindow("w1") })
 		synctest.Wait()
 		var m PaneMode
 		onLoop(t, c, func() {
@@ -265,11 +266,14 @@ func TestSwitchDropsState(t *testing.T) {
 				t.Errorf("zeta's last window %v, want none", w.WindowID)
 			}
 		})
+		// Back in work, trex shows w1, which leaving made the session's
+		// window (leaveSession), and the kept stacks: w0 is the last
+		// window, and keeps its last pane.
 		switchRun(t, c, "switch-client -l")
 		onLoop(t, c, func() {
-			if w := c.lastWindow(); w == nil || w.WindowID != "w0" {
-				t.Errorf("work's last window after coming back: %v, want w0", w)
-			} else if p := c.lastPane(w); p != "b0" {
+			if w := c.lastWindow(); c.win != "w1" || w == nil || w.WindowID != "w0" {
+				t.Errorf("work after coming back: %s shown, last window %v, want w1 and w0", c.win, w)
+			} else if p := c.lastPane(c.view.Window("w0")); p != "b0" {
 				t.Errorf("w0's last pane after coming back: %q, want b0", p)
 			}
 		})
@@ -337,9 +341,9 @@ func TestSwitchFails(t *testing.T) {
 	})
 }
 
-// -t session:window selects the window after the switch; the rest of
-// the list runs on the new session; a second switch waits for the
-// first.
+// -t session:window selects the window after the switch (trex's alone:
+// no call); the rest of the list runs on the new session; a second
+// switch waits for the first.
 func TestSwitchWindowAndList(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, _, l := switchClient(t)
@@ -349,14 +353,14 @@ func TestSwitchWindowAndList(t *testing.T) {
 		switchRun(t, c, "switch-client -t zeta:1 ; next-window")
 		onSession(t, c, "-t zeta:1", "s-z", "zeta")
 		calls := l.sent()
-		for _, w := range []call{
-			jcall(t, "session.focus_window", map[string]any{"session_id": "s-z", "window_id": "w-z1"}),
-			jcall(t, "session.focus_next_window", map[string]any{"session_id": "s-z", "wrap": true}),
-		} {
-			if !slices.Contains(calls, w) {
-				t.Errorf("calls %v, want %v among them", calls, w)
-			}
+		if fw := focusWindows(calls); len(fw) != 0 {
+			t.Errorf("focus calls %v", fw)
 		}
+		onLoop(t, c, func() {
+			if c.win != "w-z0" { // zeta:1, then next-window, wrapping
+				t.Errorf("shown %s, want w-z0", c.win)
+			}
+		})
 		// Two in a row, the second sent before the first is answered.
 		onLoop(t, c, func() {
 			runCmd(c, SrcKey, "switch-client -n")

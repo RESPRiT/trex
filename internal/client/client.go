@@ -187,6 +187,8 @@ type sessionState struct {
 	// emptied is set once the session has lost its last window while
 	// attached, and trex is leaving it (sessionEmptied).
 	emptied bool
+	// ownWindow is trex's own current window (ownwin.go).
+	ownWindow
 }
 
 func newSessionState(session string, view *rex.View) *sessionState {
@@ -287,6 +289,9 @@ type Client struct {
 	quit      error
 	// goodbye are the streams cleanup took, for leave to close.
 	goodbye []stream
+	// exitFocus is the session.focus_window finish owes at a clean exit,
+	// for leave to send first (leaveFocus), or nil.
+	exitFocus map[string]any
 
 	postMu sync.Mutex
 	posted []func()
@@ -485,6 +490,10 @@ func attach(l link, clientID, session string, in, out *os.File, opts Options) (e
 // the title trex replaced (popTitle) and closes the outbox, so nothing
 // queued for the terminal reaches it after.
 func (c *Client) finish(err error) error {
+	var sig *SignalError
+	if c.online() && (errors.Is(err, errDetached) || errors.As(err, &sig)) && c.sessionState != nil {
+		c.exitFocus = c.leaveFocus()
+	}
 	c.popTitle()
 	c.closeOutbox()
 	c.cleanup()
@@ -566,12 +575,23 @@ func (c *Client) leave() {
 	c.setLink(nil, "")
 	owed := c.mouse.exitCalls // releases a gesture owed (cleanup)
 	c.mouse.exitCalls = nil
+	focus := c.exitFocus // trex's window made the session's (leaveFocus)
+	c.exitFocus = nil
 	done := make(chan struct{})
 	go func() {
 		// Each owed release is a Call, answered before the close frame
 		// goes (a server ending the connection may drop a request it
 		// hasn't answered), within the same bound as the rest.
 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
+		if focus != nil {
+			// Half of what is left, so the close frame still goes in time
+			// if the server doesn't answer.
+			fctx, fcancel := context.WithTimeout(ctx, time.Until(deadline)/2)
+			if err := l.Call(fctx, "session.focus_window", focus, nil); err != nil {
+				log.Printf("session.focus_window at exit: %v", err)
+			}
+			fcancel()
+		}
 		for _, p := range owed {
 			if err := l.Call(ctx, "block.event", p, nil); err != nil {
 				log.Printf("mouse: a release owed at exit: %v", err)
@@ -1224,12 +1244,13 @@ func (c *Client) fetchView() {
 		if installed {
 			c.installView(&v)
 		}
+		moved := c.actionFollowed()
 		c.settleLists() // before the claim: see waitView
 		due := c.takeOwed()
 		if due {
 			c.claimWhy = claimUse
 		}
-		if installed || due {
+		if installed || due || moved {
 			c.retryFailed()
 			c.applyView()
 		}
@@ -1249,7 +1270,9 @@ func (c *Client) fetchView() {
 // view, so c.view is already v and both are of the same session.
 func (c *Client) installView(v *rex.View) {
 	had := c.view != nil && len(c.view.Windows) > 0
+	old := c.view
 	c.view = v
+	c.settleWin(old)
 	c.relayout()
 	c.trackFocus()
 	if had && len(v.Windows) == 0 {
@@ -1432,8 +1455,10 @@ func (c *Client) relayout() {
 	}
 }
 
+// activeWindow is trex's own current window (ownwin.go), which may not
+// be the session's active one; nil if there is none.
 func (c *Client) activeWindow() *rex.Window {
-	return c.view.Window(c.view.ActiveWindowID)
+	return c.view.Window(c.win)
 }
 
 // applyView recomputes the layout, clears the bells of the active window

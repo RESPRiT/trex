@@ -147,8 +147,8 @@ func TestPrefixCommands(t *testing.T) {
 		want   []call
 	}{
 		{"c", "w0", []call{{"session.new_window", `{"layout":` + shellJSON + `,"session_id":"sess"}`}}},
-		{"n", "w0", []call{{"session.focus_next_window", `{"session_id":"sess","wrap":true}`}}},
-		{"p", "w0", []call{{"session.focus_previous_window", `{"session_id":"sess","wrap":true}`}}},
+		{"n", "w0", []call{resizeB1}}, // a window change is trex's alone: only w1 sized
+		{"p", "w0", []call{resizeB1}},
 		{"o", "w0", []call{{"session.focus_next_pane", `{"session_id":"sess","wrap":true}`}}},
 		{"%", "w0", []call{{"session.new_split", `{"anchor_id":"b0","direction":"horizontal","focus":true,"layout":` + shellJSON + `,"session_id":"sess","side":"after"}`}}},
 		{`"`, "w0", []call{{"session.new_split", `{"anchor_id":"b0","direction":"vertical","focus":true,"layout":` + shellJSON + `,"session_id":"sess","side":"after"}`}}},
@@ -163,15 +163,15 @@ func TestPrefixCommands(t *testing.T) {
 		{"z", "", nil},
 		{"x", "w1", nil}, // confirm-before: TestPrefixXAndAmpersand
 		{"x", "", nil},
-		{"0", "w1", []call{{"session.focus_window", `{"session_id":"sess","window_id":"w0"}`}}},
-		{"1", "w0", []call{{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`}}},
+		{"0", "w1", nil},
+		{"1", "w0", []call{resizeB1}},
 		{"2", "w0", nil}, // shows "can't find window: 2" (messages below)
 		{"9", "w0", nil},
 		{"r", "w0", nil},
 	}
 	for _, tt := range tests {
 		c, rec := testClient(t, "ctrl+b")
-		c.view.ActiveWindowID = tt.active
+		setWin(c, tt.active)
 		press(c, "ctrl+b")
 		if c.table != "prefix" || !c.dirty || len(rec.calls) != 0 {
 			t.Fatalf("after prefix: table %q, dirty %v, calls %v", c.table, c.dirty, rec.calls)
@@ -179,6 +179,9 @@ func TestPrefixCommands(t *testing.T) {
 		c.dirty = false
 		press(c, tt.key)
 		checkCalls(t, "prefix "+tt.key+" in "+tt.active, rec.calls, tt.want...)
+		if w, ok := map[string]string{"n": "w1", "p": "w1", "0": "w0", "1": "w1"}[tt.key]; ok && c.win != w {
+			t.Errorf("prefix %s in %s: trex's window %s, want %s", tt.key, tt.active, c.win, w)
+		}
 		msg := map[string]string{"2": "can't find window: 2", "9": "can't find window: 9"}[tt.key]
 		// The arrows repeat (bind -r, as tmux's defaults): the prefix
 		// table stays for repeat-time.
@@ -292,7 +295,7 @@ func TestForwardKeysAndPaste(t *testing.T) {
 	checkCalls(t, "paste", rec.calls, call{"block.event", `{"block_id":"b0","event":{"payload":{"text":"pasted"},"type":"paste"},"session_id":"sess"}`})
 
 	rec.calls = nil
-	c.view.ActiveWindowID = ""
+	setWin(c, "")
 	c.handleInput(uv.PasteEvent{Content: "pasted"})
 	checkCalls(t, "paste with no window", rec.calls)
 }
@@ -333,13 +336,13 @@ func TestCommandArgs(t *testing.T) {
 		want []call
 		err  string
 	}{
-		{"select-window -t :1", []call{{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`}}, ""},
-		{"selectw -t1", []call{{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`}}, ""},
+		{"select-window -t :1", []call{resizeB1}, ""}, // trex's alone: only w1 sized
+		{"selectw -t1", []call{resizeB1}, ""},
 		{"select-window", nil, ""},
 		{"select-window -t 5", nil, "can't find window: 5"},
 		{"select-window -t x", nil, "can't find window: x"},
-		{"select-window -t -1", []call{{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`}}, ""},
-		{"select-window -t +1", []call{{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`}}, ""},
+		{"select-window -t -1", []call{resizeB1}, ""},
+		{"select-window -t +1", []call{resizeB1}, ""},
 		{"split-window", []call{{"session.new_split", `{"anchor_id":"b0","direction":"vertical","focus":true,"layout":` + shellJSON + `,"session_id":"sess","side":"after"}`}}, ""},
 		{"splitw -hv", []call{{"session.new_split", `{"anchor_id":"b0","direction":"horizontal","focus":true,"layout":` + shellJSON + `,"session_id":"sess","side":"after"}`}}, ""},
 		{"select-pane", nil, ""},
@@ -347,7 +350,7 @@ func TestCommandArgs(t *testing.T) {
 		{"select-pane -U -D", nil, "select-pane: only one of -U, -D, -L, -R, or -t"},
 		{"select-pane -L -t :.+", nil, "select-pane: only one of -U, -D, -L, -R, or -t"},
 		{"resize-pane", nil, ""},
-		{"kill-pane; next-window", []call{{"block.close", `{"block_id":"b0","session_id":"sess","undoable":true}`}, {"session.focus_next_window", `{"session_id":"sess","wrap":true}`}}, ""},
+		{"kill-pane; next-window", []call{{"block.close", `{"block_id":"b0","session_id":"sess","undoable":true}`}, resizeB1}, ""},
 		{"select-pane -t 3; next-window", nil, "can't find pane: 3"},
 	}
 	for _, tt := range tests {
@@ -493,7 +496,7 @@ func TestBindKey(t *testing.T) {
 
 func init() {
 	// A file's own defaults, in its own table, as a mode's file will add.
-	bindDefault("test-defaults", "M-j", "next-window", "from a test file")
+	bindDefault("test-defaults", "M-j", "test-next-window", "from a test file")
 }
 
 func TestDefaultsFromFiles(t *testing.T) {
@@ -505,7 +508,7 @@ func TestDefaultsFromFiles(t *testing.T) {
 	if err := c.runList(c.newCtx(SrcKey), b.Cmds); err != nil {
 		t.Fatal(err)
 	}
-	checkCalls(t, "default from a file", rec.calls, call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`})
+	checkCalls(t, "default from a file", rec.calls, call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`}) // test-next-window's
 
 	// A bad default fails at startup rather than going missing.
 	saved := defaults
@@ -515,3 +518,23 @@ func TestDefaultsFromFiles(t *testing.T) {
 		t.Error("newClient accepted a bad default binding")
 	}
 }
+
+// setWin makes id the session's active window in c's view and trex's own
+// window (ownwin.go), as a switch of trex's that the server has shown.
+// The caller installs or applies the view as it needs.
+func setWin(c *Client, id string) { c.view.ActiveWindowID, c.win, c.sessWin = id, id, id }
+
+// withoutResizes is calls but terminal resizes, which showing another
+// window sends for its panes.
+func withoutResizes(calls []call) []call {
+	var out []call
+	for _, cl := range calls {
+		if cl.Method != "com.superlogical.terminal.resize" {
+			out = append(out, cl)
+		}
+	}
+	return out
+}
+
+// resizeB1 is the resize testClient sends b1 when it first shows w1.
+var resizeB1 = call{"com.superlogical.terminal.resize", `{"args":{"columns":40,"rows":9},"block_id":"b1","session_id":"sess"}`}

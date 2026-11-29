@@ -406,7 +406,7 @@ func (c *Client) switchTo(session string, v *rex.View) {
 		delete(c.sw.tracks, session)
 	}
 	c.setSession(s)
-	c.link.Go("session.detach", map[string]any{"session_id": old.session})
+	c.leaveSession(old)
 	c.sw.last = old.session
 	if c.keymap.inflight != nil {
 		c.fetchKeymap() // the reply to the one out goes with the old state
@@ -419,14 +419,17 @@ func (c *Client) switchTo(session string, v *rex.View) {
 
 // findIn resolves rest, the window or pane part of a target (after the
 // session's :), in view v of session: a window, or with a . a pane, as
-// findWindow and findPane do, the current window being v's active one.
+// findWindow and findPane do, the current window being trex's own in the
+// attached session, else v's active one, which trex shows first there.
 func (c *Client) findIn(v *rex.View, session, rest string) (*rex.Window, string, error) {
 	e := &targetEnv{view: v, session: session, label: c.windowLabel,
 		windowNums: c.windowNumbers(), paneNums: c.paneNumbers()}
+	cur := v.ActiveWindowID
 	if session == c.session {
 		e.lastWindow, e.lastPane = c.lastWindow, c.lastPane
+		cur = c.win
 	}
-	if e.cur = v.Window(v.ActiveWindowID); e.cur != nil {
+	if e.cur = v.Window(cur); e.cur != nil {
 		e.pane = e.cur.FocusedBlockID
 	}
 	if strings.Contains(rest, ".") {
@@ -437,18 +440,20 @@ func (c *Client) findIn(v *rex.View, session, rest string) (*rex.Window, string,
 }
 
 // selectIn selects the window or pane rest names in the attached
-// session (see findIn), as switch-client -t session:window.pane does.
+// session (see findIn), as switch-client -t session:window.pane does: a
+// window is trex's to show (selectWindow), a pane is focused, its window
+// shown (follow). v is c.view, and session c.session.
 func (c *Client) selectIn(x *Ctx, v *rex.View, session, rest string) error {
 	w, b, err := c.findIn(v, session, rest)
 	if err != nil {
 		return err
 	}
 	if b != "" {
-		x.goView("session.focus_block", map[string]any{"session_id": session, "block_id": b})
+		x.goViewThen("session.focus_block", map[string]any{"session_id": session, "block_id": b}, x.follow(b))
 		return nil
 	}
-	if w != nil && w.WindowID != v.ActiveWindowID {
-		x.goView("session.focus_window", map[string]any{"session_id": session, "window_id": w.WindowID})
+	if w != nil {
+		x.selectWindow(w.WindowID)
 	}
 	return nil
 }

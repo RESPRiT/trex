@@ -352,17 +352,17 @@ func TestDisplayPanesPaste(t *testing.T) {
 func TestDisplayPanesWindowChange(t *testing.T) {
 	c, rec := testClient(t, "ctrl+b")
 	openDisplayPanes(t, c)
-	c.view.ActiveWindowID = "w1"
+	setWin(c, "w1")
 	c.applyView()
 	rec.calls = nil
 	press(c, "x")
 	if c.overlay != nil || !slices.Equal(rec.calls, []call{{"client.key", keyJSON(t, "x")}}) {
 		t.Errorf("x: overlay %#v, calls %v", c.overlay, rec.calls)
 	}
-	c.view.ActiveWindowID = "w0"
+	setWin(c, "w0")
 	c.applyView()
 	openDisplayPanes(t, c)
-	c.view.ActiveWindowID = "w1"
+	setWin(c, "w1")
 	c.applyView()
 	for _, row := range dpRows(t, c) {
 		if strings.TrimSpace(row) != "" {

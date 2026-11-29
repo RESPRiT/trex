@@ -115,6 +115,7 @@ func autoClient(t *testing.T, names map[string]string) (*Client, *fakeLink, *pro
 	srv := &procServer{names: names}
 	srv.serve(rec)
 	c.view = autoView()
+	setWin(c, c.view.ActiveWindowID)
 	for _, b := range []string{"bA", "bB", "bC", "bD", "bE"} {
 		c.panes[b] = &paneState{}
 	}
@@ -282,6 +283,7 @@ func TestAutoNameReplyOlderThanEvent(t *testing.T) {
 		srv := &procServer{names: map[string]string{"bA": "zsh", "bC": "zsh"}, gate: make(chan struct{})}
 		srv.serve(c.link.(*fakeLink))
 		c.view = autoView()
+		setWin(c, c.view.ActiveWindowID)
 		for _, b := range []string{"bA", "bB", "bC", "bD", "bE"} {
 			c.panes[b] = &paneState{}
 		}
@@ -368,6 +370,7 @@ func TestAutoNamePruneAndRename(t *testing.T) {
 		v.Windows[0].Layers[0].Blocks = v.Windows[0].Layers[0].Blocks[:1]
 		v.Windows[0].Layers[0].Layout = &rex.Node{BlockID: "bA"}
 		c.view = v
+		setWin(c, c.view.ActiveWindowID)
 		c.applyView()
 		if _, ok := c.procs.blocks["bB"]; ok || len(c.procs.blocks) != 2 {
 			t.Errorf("entries %v, want bA and bC", c.procs.blocks)
@@ -376,6 +379,7 @@ func TestAutoNamePruneAndRename(t *testing.T) {
 		v = autoView()
 		v.Windows[2].Label = "Window d75fcd35"
 		c.view = v
+		setWin(c, c.view.ActiveWindowID)
 		c.applyView()
 		synctest.Wait()
 		pump(c)
@@ -630,6 +634,7 @@ func TestAutoNameNullForeground(t *testing.T) {
 		srv := &procServer{names: map[string]string{"bA": "zsh", "bB": "top", "bC": "zsh"}, gate: make(chan struct{})}
 		srv.serve(c.link.(*fakeLink))
 		c.view = autoView()
+		setWin(c, c.view.ActiveWindowID)
 		for _, b := range []string{"bA", "bB", "bC", "bD", "bE"} {
 			c.panes[b] = &paneState{}
 		}

@@ -1,7 +1,6 @@
 package client
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -732,7 +731,7 @@ func TestTargetCommands(t *testing.T) {
 		{"select-window -t z", focusW1, ""},
 		{"select-window -t work:1", focusW1, ""},
 		{"select-window -t sess:$", focusW1, ""},
-		{"select-window -t one", []call{{"session.focus_window", `{"session_id":"sess","window_id":"w0"}`}}, ""},
+		{"select-window -t one", nil, ""}, // the window shown: nothing
 		{"select-window -t nosuch:1", nil, "can't find session: nosuch"},
 		{"select-window -t !", nil, "can't find window: !"},
 		{"select-window -t {left-of}", nil, "can't find window: {left-of}"},
@@ -760,11 +759,23 @@ func TestTargetCommands(t *testing.T) {
 	for _, tt := range tests {
 		c, rec := testClient(t, "ctrl+b")
 		err := runCmd(c, SrcPrompt, tt.cmd)
-		checkCalls(t, tt.cmd, rec.calls, tt.want...)
+		checkCalls(t, tt.cmd, selectedAsFocus(c, "w0", rec.calls), tt.want...)
 		if msg := fmt.Sprint(err); err != nil && msg != tt.err || err == nil && tt.err != "" {
 			t.Errorf("%s: error %v, want %q", tt.cmd, err, tt.err)
 		}
 	}
+}
+
+// selectedAsFocus is calls but resizes, and for a command that made no
+// other call but changed trex's window from before, the focusWin call
+// that stood for the change when it was a session.focus_window (it is
+// trex's alone now: ownwin.go).
+func selectedAsFocus(c *Client, before string, calls []call) []call {
+	out := withoutResizes(calls)
+	if len(out) == 0 && c.win != before {
+		out = append(out, focusWin(c.win))
+	}
+	return out
 }
 
 // resize-pane -Z toggles the zoom of the target's layer, naming the
@@ -813,7 +824,7 @@ func TestSelectPaneNextFromCtxPane(t *testing.T) {
 
 	for _, target := range []string{":.+", ".+"} {
 		c, rec = testClient(t, "ctrl+b")
-		c.view.ActiveWindowID = "w1" // another client switched windows
+		setWin(c, "w1") // trex's window changed since
 		l, err := commands.Parse("select-pane -t " + target)
 		if err != nil {
 			t.Fatal(err)
@@ -832,12 +843,12 @@ func TestIfShellTarget(t *testing.T) {
 		want []call
 		err  string
 	}{
-		{`if -F -t :1.0 '#{pane_in_mode}' next-window previous-window`, []call{nextW}, ""},
-		{`if -F -t 1 '#{pane_in_mode}' next-window previous-window`, []call{prevW}, ""}, // pane 1 of w0: b2
-		{`if -F -t zsh '#{pane_in_mode}' next-window previous-window`, []call{nextW}, ""},
-		{`if -F '#{pane_in_mode}' next-window previous-window`, []call{prevW}, ""},
-		{`if -F -t :0.7 1 next-window`, nil, "if-shell: can't find pane: 7"},
-		{`if -F -t nosuch:1 1 next-window`, nil, "if-shell: can't find session: nosuch"},
+		{`if -F -t :1.0 '#{pane_in_mode}' test-next-window test-previous-window`, []call{nextW}, ""},
+		{`if -F -t 1 '#{pane_in_mode}' test-next-window test-previous-window`, []call{prevW}, ""}, // pane 1 of w0: b2
+		{`if -F -t zsh '#{pane_in_mode}' test-next-window test-previous-window`, []call{nextW}, ""},
+		{`if -F '#{pane_in_mode}' test-next-window test-previous-window`, []call{prevW}, ""},
+		{`if -F -t :0.7 1 test-next-window`, nil, "if-shell: can't find pane: 7"},
+		{`if -F -t nosuch:1 1 test-next-window`, nil, "if-shell: can't find session: nosuch"},
 	} {
 		c, rec := testClient(t, "ctrl+b")
 		c.paneModes["b1"] = &fakePaneMode{table: "copy-mode-vi"}
@@ -862,7 +873,7 @@ func TestZoomTwiceBeforeView(t *testing.T) {
 // window, keeping send-keys' errors.
 func TestTargetCopyMode(t *testing.T) {
 	c, _ := copyClient(t)
-	c.view.ActiveWindowID = "w1"
+	setWin(c, "w1")
 	if err := run(t, c, "copy-mode -t 0.0"); err != nil {
 		t.Fatal(err)
 	}
@@ -882,25 +893,25 @@ func TestTargetCopyMode(t *testing.T) {
 }
 
 // A prompt's template acts on the window the prompt was opened in, even
-// once another client has switched windows: without -t, and relative to
-// it with -t.
+// once trex's window has changed: without -t, and relative to it with
+// -t.
 func TestPromptTemplateWindow(t *testing.T) {
 	c, rec := testClient(t, "ctrl+b")
 	windowSeen = nil
 	t.Cleanup(func() { windowSeen = nil })
 	openPrompt(t, c, `command-prompt "test-window-record ; select-window -t +"`)
-	c.view.ActiveWindowID = "w1" // another client switched windows
+	setWin(c, "w1") // the window changed since the prompt opened
 	rec.calls = nil
 	press(c, "Enter")
 	pump(c)
 	if !slices.Equal(windowSeen, []string{"w0"}) {
 		t.Errorf("template saw %v", windowSeen)
 	}
-	checkCalls(t, "select-window -t +", rec.calls, call{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`})
+	checkCalls(t, "select-window -t +", selectedAsFocus(c, "w0", rec.calls), focusWin("w1"))
 
 	// The pane it was opened on gone, the template fails.
 	windowSeen = nil
-	c.view.ActiveWindowID = "w0"
+	setWin(c, "w0")
 	openPrompt(t, c, `command-prompt "test-window-record"`)
 	c.view.Windows[0].Layers[0].Layout = &rex.Node{BlockID: "b2"}
 	c.view.Windows[0].Layers[0].Blocks = c.view.Windows[0].Layers[0].Blocks[1:]
@@ -948,17 +959,18 @@ func TestTargetAutomaticNames(t *testing.T) {
 			"select-window -t fil":  winD,
 		} {
 			rec.calls = nil
+			setWin(c, winD) // none of the targets but fil
+			if line == "select-window -t fil" {
+				setWin(c, winA)
+			}
+			before := c.win
 			err := runCmd(c, SrcPrompt, line)
 			got := ""
 			switch {
 			case err != nil:
 				got = err.Error()
-			case len(rec.calls) == 1:
-				var p struct {
-					WindowID string `json:"window_id"`
-				}
-				json.Unmarshal([]byte(rec.calls[0].Payload), &p)
-				got = p.WindowID
+			case c.win != before:
+				got = c.win // trex's window change (ownwin.go)
 			}
 			if got != want {
 				t.Errorf("%s: %q (calls %v), want %q", line, got, rec.calls, want)
@@ -975,7 +987,7 @@ func TestTargetAutomaticNames(t *testing.T) {
 func TestPrefixDigitTargets(t *testing.T) {
 	c, rec := testClient(t, "ctrl+b")
 	press(c, "ctrl+b", "1")
-	checkCalls(t, "prefix 1", rec.calls, call{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`})
+	checkCalls(t, "prefix 1", selectedAsFocus(c, "w0", rec.calls), focusWin("w1"))
 	rec.calls = nil
 	press(c, "ctrl+b", "9")
 	if len(rec.calls) != 0 || c.message != "can't find window: 9" {
@@ -985,5 +997,5 @@ func TestPrefixDigitTargets(t *testing.T) {
 	c, rec = testClient(t, "ctrl+b")
 	c.view.Windows[1].Label = "7"
 	press(c, "ctrl+b", "7")
-	checkCalls(t, "prefix 7", rec.calls, call{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`})
+	checkCalls(t, "prefix 7", selectedAsFocus(c, "w0", rec.calls), focusWin("w1"))
 }

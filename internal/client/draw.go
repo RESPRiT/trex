@@ -398,7 +398,7 @@ func (c *Client) statusModel() status.Model {
 		w := &c.view.Windows[i]
 		m.Windows = append(m.Windows, status.Window{
 			Label:  c.windowLabel(w),
-			Active: w.WindowID == c.view.ActiveWindowID,
+			Active: w.WindowID == c.win,
 			Bell:   c.bells[w.WindowID],
 			Last:   last != nil && w.WindowID == last.WindowID,
 		})

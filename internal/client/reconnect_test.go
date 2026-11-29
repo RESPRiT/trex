@@ -774,11 +774,20 @@ func TestNoWindows(t *testing.T) {
 					return msg
 				}
 				refuse := func(method string) string { return refuseWith(method, "conflict") }
+				// next-window and previous-window are trex's alone: they
+				// say so themselves.
+				for _, k := range []string{"n", "p"} {
+					onLoop(t, c, func() { c.message = "" })
+					send(t, c, "ctrl+b", k)
+					var msg string
+					onLoop(t, c, func() { msg = c.message })
+					if got := l.sent(); len(got) != 0 || msg != "no windows: C-b c creates one" {
+						t.Errorf("prefix %s sent %v, message %q", k, got, msg)
+					}
+				}
 				for _, k := range []struct{ key, method string }{
 					{"o", "session.focus_next_pane"},
 					{"Up", "session.focus_direction"},
-					{"n", "session.focus_next_window"},
-					{"p", "session.focus_previous_window"},
 				} {
 					send(t, c, "ctrl+b", k.key)
 					if got := methods(l.sent()); !slices.Equal(got, []string{k.method}) {
@@ -1453,8 +1462,9 @@ func TestAttachLeavesOnReturn(t *testing.T) {
 // if the switch was made here, by a prefix command: exactly one take,
 // for the panes shown after the switch, and a resize, since trex never
 // sized b1. A switch another client made takes nothing, nor sizes b1,
-// until a key is typed, which then arrives at trex's size. The same
-// after a resume.
+// nor moves trex: a key typed then takes trex's panes and makes its
+// window the session's again before it lands there. The same after a
+// resume.
 func TestWindowSwitchTakes(t *testing.T) {
 	for _, here := range []bool{false, true} {
 		for _, reconnect := range []bool{false, true} {
@@ -1478,27 +1488,35 @@ func TestWindowSwitchTakes(t *testing.T) {
 					if here {
 						send(t, c, "ctrl+b", "n")
 					} else {
+						othersTake(f, "b0", 50, 20) // so the key must take it to land at trex's size
+						settle(time.Second)
+						nl.sent()
 						f.setActive("w1")
 					}
 					settle(time.Second)
 					calls := nl.sent()
 					if here {
-						if len(calls) != 3 || calls[0] != (call{"session.focus_next_window", `{"session_id":"sess","wrap":true}`}) ||
-							calls[1] != take("b1") || !isResize(calls[2], "b1") {
-							t.Errorf("prefix n sent %v, want the switch, then b1 taken and sized", calls)
+						if len(calls) != 2 || calls[0] != take("b1") || !isResize(calls[1], "b1") {
+							t.Errorf("prefix n sent %v, want b1 taken and sized (the switch is trex's alone)", calls)
 						}
 						return
 					}
 					if len(calls) != 0 {
 						t.Errorf("another client's switch sent %v, want nothing", calls)
 					}
+					// trex still shows w0: a key takes its panes, makes w0
+					// the session's window again, and lands in b0.
 					f.keysSeen()
 					send(t, c, "a")
-					if calls := nl.sent(); len(calls) != 3 || calls[0] != take("b1") || !isResize(calls[1], "b1") {
-						t.Errorf("a typed key sent %v, want b1 taken and sized, then the key", calls)
+					calls = nl.sent()
+					if len(calls) < 3 || calls[0] != take("b0", "b2") ||
+						calls[len(calls)-2] != (call{"session.focus_window", `{"session_id":"sess","window_id":"w0"}`}) || calls[len(calls)-1].Method != "client.key" {
+						t.Errorf("a typed key sent %v, want b0 and b2 taken (and sized), w0 asserted, then the key", calls)
 					}
-					if keys := f.keysSeen(); len(keys) != 1 || keys[0] != (keyAt{"b1", size{40, 9}}) {
-						t.Errorf("the server got keys %v, want one for b1 at 40x9", keys)
+					var want size
+					onLoop(t, c, func() { want = c.sizes["b0"] })
+					if keys := f.keysSeen(); len(keys) != 1 || keys[0] != (keyAt{"b0", want}) || want == (size{}) {
+						t.Errorf("the server got keys %v, want one for b0 at trex's size %v", keys, want)
 					}
 				})
 			})

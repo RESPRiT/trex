@@ -84,7 +84,7 @@ func TestGoViewThenReplaced(t *testing.T) {
 // drop and redial, and the count of calls out still settles.
 func TestGoViewThenLost(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, w1Others)
+		c, _, l := loopClient(t, switchKeys, w1Others)
 		startLoop(t, c)
 		synctest.Wait()
 		hold(l, "session.focus_next_window")
@@ -110,7 +110,7 @@ func TestGoViewThenLost(t *testing.T) {
 // reply, even when the first reply finds its own view already in.
 func TestGoViewThenChainClaimsOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, l := loopClient(t, w1Others, withWindow("w2", "b9", "rex-app"))
+		c, _, l := loopClient(t, switchKeys, w1Others, withWindow("w2", "b9", "rex-app"))
 		startLoop(t, c)
 		synctest.Wait()
 		l.sent()
@@ -118,8 +118,10 @@ func TestGoViewThenChainClaimsOnce(t *testing.T) {
 		p := map[string]any{"session_id": "sess", "wrap": true}
 		onLoop(t, c, func() {
 			x := c.newCtx(SrcKey)
+			x.followWindow("w1") // as a command switching through the server does
 			x.goViewThen("session.focus_next_window", p, func(_ json.RawMessage, err error) {
 				if err == nil {
+					x.followWindow("w2")
 					x.goView("session.focus_next_window", p)
 				}
 			})
@@ -127,8 +129,8 @@ func TestGoViewThenChainClaimsOnce(t *testing.T) {
 		l.applyHeld() // the first switch's view comes in before its reply
 		settle(time.Second)
 		onLoop(t, c, func() {
-			if c.view.ActiveWindowID != "w1" {
-				t.Errorf("the first switch's view isn't in: active %q", c.view.ActiveWindowID)
+			if c.win != "w1" {
+				t.Errorf("the first switch's view isn't in: active %q", c.win)
 			}
 		})
 		l.answerHeld()

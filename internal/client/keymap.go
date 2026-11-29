@@ -249,8 +249,9 @@ func (c *Client) rexAction(k uv.Key) (rexBinding, bool) {
 
 // runRexAction runs b's Lua action with client.action, as Rex.app does
 // for its key: on the session's focused block, as client.key would send
-// the key. A view-changing call (goView), since the action may change
-// the layout. It has no timeout of trex's: the server ends an action
+// the key, once trex's window is the session's (assertWin); a window
+// the action switches the session to becomes trex's (followAction). A
+// view-changing call (goView), since the action may change the layout. It has no timeout of trex's: the server ends an action
 // after 30 s, and one may wait that long on its prompt. The server's
 // refusal or the action's error is flashed (handleAsyncErr).
 //
@@ -261,10 +262,12 @@ func (x *Ctx) runRexAction(b rexBinding) {
 	if len(b.Args) > 0 && string(b.Args) != "null" {
 		p["args"] = b.Args
 	}
-	x.goViewThen("client.action", p, func(result json.RawMessage, err error) {
+	from := x.c.win
+	x.goViewAsserted("client.action", p, func(result json.RawMessage, err error) {
 		if err != nil {
 			return
 		}
+		x.c.followAction(from)
 		var r struct {
 			ClientActions []struct {
 				Action string `json:"action"`
