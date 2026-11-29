@@ -353,7 +353,15 @@ func (l *fakeLink) Call(ctx context.Context, method string, payload, out any) er
 	if l.srv != nil {
 		switch method {
 		case "session.attach":
-			reply, ok = l.srv.attachReply(l.clientID), true
+			var err error
+			if reply, err = l.srv.attachReply(l.clientID, b); err != nil {
+				return err
+			}
+			ok = true
+		case "session.list":
+			if reply, ok = l.srv.listReply(); !ok {
+				return errors.New("fake: session.list not set")
+			}
 		case processMethod:
 			return l.srv.process(b, out)
 		case "session.list_clients":
@@ -366,7 +374,7 @@ func (l *fakeLink) Call(ctx context.Context, method string, payload, out any) er
 			}
 			reply, ok = `{}`, true
 		case "session.view":
-			reply, ok = l.srv.viewReply(), true
+			reply, ok = l.srv.viewReplyFor(b), true
 			l.mu.Lock()
 			var gate chan struct{}
 			if l.gateView {
@@ -703,6 +711,14 @@ type fakeRex struct {
 	// (session.detach_block, or session.new_block not yet placed), which
 	// session.list_blocks lists and the view doesn't.
 	detached []string
+	// sessions is session.list's answer (nil: refused); otherSessions are the
+	// views of the sessions other than "sess", by ID, which session.attach
+	// gives (an ID in neither is session_not_found, once otherSessions is set);
+	// attaches lists the session.attach calls' sessions, in order. The
+	// layout, owners and the rest are "sess"'s alone.
+	sessions      []rex.SessionInfo
+	otherSessions map[string]rex.View
+	attaches      []string
 }
 
 func newFakeRex(t *testing.T, c *Client) *fakeRex {
@@ -805,6 +821,36 @@ func (f *fakeRex) emitChanged() {
 	}
 }
 
+// viewReplyFor is session.view's answer for the session the payload
+// names: one of otherSessions as set, else "sess"'s.
+func (f *fakeRex) viewReplyFor(payload []byte) string {
+	var a struct {
+		SessionID string `json:"session_id"`
+	}
+	json.Unmarshal(payload, &a)
+	f.mu.Lock()
+	o, ok := f.otherSessions[a.SessionID]
+	f.mu.Unlock()
+	if ok {
+		b, _ := json.Marshal(o)
+		return string(b)
+	}
+	return f.viewReply()
+}
+
+// requestsOf returns the payloads of the Calls of method so far.
+func (l *fakeLink) requestsOf(method string) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for _, r := range l.requests {
+		if r.Method == method {
+			out = append(out, r.Payload)
+		}
+	}
+	return out
+}
+
 func (f *fakeRex) viewReply() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -812,11 +858,35 @@ func (f *fakeRex) viewReply() string {
 	return string(b)
 }
 
-func (f *fakeRex) attachReply(clientID string) string {
+func (f *fakeRex) attachReply(clientID string, payload []byte) (string, error) {
+	var a struct {
+		SessionID string `json:"session_id"`
+	}
+	json.Unmarshal(payload, &a)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	b, _ := json.Marshal(f.view())
-	return fmt.Sprintf(`{"client_id":%q,"view":%s}`, clientID, b)
+	f.attaches = append(f.attaches, a.SessionID)
+	v := f.view()
+	if a.SessionID != "sess" && f.otherSessions != nil {
+		o, ok := f.otherSessions[a.SessionID]
+		if !ok {
+			return "", &rex.APIError{Code: "session_not_found", Message: "session not found", Status: 404}
+		}
+		v = o
+	}
+	b, _ := json.Marshal(v)
+	return fmt.Sprintf(`{"client_id":%q,"view":%s}`, clientID, b), nil
+}
+
+// listReply is session.list's answer from sessions, false if unset.
+func (f *fakeRex) listReply() (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sessions == nil {
+		return "", false
+	}
+	b, _ := json.Marshal(map[string]any{"sessions": f.sessions})
+	return string(b), true
 }
 
 // listClients answers session.list_clients as a Rex server does

@@ -103,8 +103,9 @@ func (c *Client) connLost(err error) {
 		}
 	}
 	c.forgetClipboardReads("the connection was lost")
-	c.mouse.clear() // nothing of a gesture is owed across a drop
-	c.dropLists("") // nothing waiting runs on another connection (waitView)
+	c.mouse.clear()  // nothing of a gesture is owed across a drop
+	c.dropLists("")  // nothing waiting runs on another connection (waitView)
+	c.sw.queue = nil // switches waiting behind one in flight (switch.go)
 	c.setLink(nil, "")
 	c.rc.down = true
 	c.dirty = true

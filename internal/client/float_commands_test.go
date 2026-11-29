@@ -197,8 +197,8 @@ func TestMoveTable(t *testing.T) {
 	if err := runCmd(c, SrcPrompt, "switch-client -T nosuch"); err == nil || err.Error() != "table nosuch doesn't exist" {
 		t.Errorf("switch-client -T nosuch: %v", err)
 	}
-	if err := runCmd(c, SrcPrompt, "switch-client"); err == nil || !strings.Contains(err.Error(), "not supported in trex") {
-		t.Errorf("switch-client: %v", err)
+	if err := runCmd(c, SrcPrompt, "switch-client -E"); err == nil || !onlyTrex(err) {
+		t.Errorf("switch-client -E: %v", err)
 	}
 }
 

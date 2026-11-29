@@ -315,7 +315,7 @@ func (c *Client) mustQueue(x *Ctx, l command.List) bool {
 // and input isn't held up by a slow server.
 func mayChangeView(l command.List) bool {
 	return slices.ContainsFunc(l, func(cmd command.Command) bool {
-		return cmd.Spec.ViewChanging || runsLists[cmd.Spec.Name]
+		return viewChanging(cmd) || runsLists[cmd.Spec.Name]
 	})
 }
 
@@ -370,10 +370,10 @@ func (c *Client) runRest(r *listRun, l command.List) error {
 		r.more = len(l) > 0 || r.followed || r.queued && len(c.lists) > 1
 		r.cmd, r.calls, r.rev, r.err, r.fetchSeq = r.cmd+1, 0, 0, nil, 0
 		err := commands.Exec(x, cmd)
-		if cmd.Spec != nil && cmd.Spec.ViewChanging {
+		if viewChanging(cmd) {
 			c.viewCommandRan() // display-panes closes
 		}
-		if x.untilView && cmd.Spec != nil && cmd.Spec.ViewChanging {
+		if x.untilView && viewChanging(cmd) {
 			x.pane, x.untilView = "", false
 		}
 		if ins := r.inserted; len(ins) > 0 {
@@ -387,7 +387,7 @@ func (c *Client) runRest(r *listRun, l command.List) error {
 			r.rest = l
 			return nil
 		}
-		if cmd.Spec.ViewChanging && r.calls > 0 && r.more {
+		if viewChanging(cmd) && r.calls > 0 && r.more {
 			r.rest = l
 			c.waitView(r)
 			return nil

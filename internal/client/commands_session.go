@@ -78,6 +78,10 @@ func cmdKillSession(x *Ctx, a *command.Args) error {
 		}
 	}
 	c := x.c
+	// TODO: typed as its own key while a switch is in flight (switch.go),
+	// it destroys the session on screen when pressed, where tmux, which
+	// has switched already, kills the new one. The same class as the
+	// keys-in-flight TODO at switchTo.
 	request(c, "session.destroy", map[string]any{"session_id": c.session}, func(_ struct{}, err error) {
 		if err != nil {
 			x.onErr(fmt.Errorf("kill-session: %w", err))

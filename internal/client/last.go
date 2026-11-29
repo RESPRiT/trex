@@ -32,7 +32,8 @@ import (
 // window, and a pane moved to another window leaves the old window's
 // stack. The stacks are by ID, so reordering or renumbering windows
 // changes nothing; they live in the session state, so they survive a
-// reconnect to the same session and go with a switch to another. The
+// reconnect to the same session, and a switch to another session keeps
+// them aside for a switch back (switchState.tracks). The
 // first view after attaching has no last window or pane.
 type focusTrack struct {
 	active  string              // the active window the last view showed, "" before the first

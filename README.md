@@ -83,6 +83,7 @@ apply). trex's own commands follow tmux's defaults, after the prefix
 | `c` | new window |
 | `n` / `p` / `0`–`9` | next / previous / numbered window |
 | `l` | the last window (the one current before) |
+| `(` / `)` / `L` | previous / next / last session |
 | `%` / `"` | split right / below |
 | `o`, arrows | next pane / pane in that direction |
 | `;` | the last pane (the one focused before) |
@@ -219,6 +220,34 @@ below), and `prefix l` or `prefix ;` pressed twice before the server has
 shown the first switch (on a slow link) goes to the same window or pane
 again, where tmux goes back; so does `prefix o` in a window with
 floating panes.
+
+`prefix (` and `prefix )` (`switch-client -p`, `-n`) switch to the
+previous or next session on the server, in place, and `prefix L`
+(`switch-client -l`) back to the session attached before; as in tmux,
+the sessions go by name, byte by byte, and wrap, and with no session
+to go back to `-l` says `can't find last session`. `switch-client -t
+target-session` switches to the session named by its name, a prefix
+of one name only, or its full ID (`session:…`), saying `can't find
+session: …` for none; with a window or pane after it (`-t work:2`,
+`-t work:2.1`) it selects that too, and a window or pane it can't find
+there stops the switch, as in tmux. `-n` wins over `-p`, `-p` over
+`-l` and `-l` over `-t`; a switch to the attached session does
+nothing. trex leaves the session it switches from (which keeps
+running, its blocks passing to the other clients in line for them)
+and attaches the new one as `trex attach` does, sizing its panes for
+this terminal under `window-size`; the status line and the title
+follow, and a reconnect comes back to the new session. If the session
+has gone meanwhile, trex stays where it was, with the message. Unlike
+tmux: copy mode, and anything else open on the old session (a
+prompt, the pane numbers), ends with the switch, since trex's pane
+modes are its own; keys arriving in the same burst as the switch's
+key (a paste, a macro or scripted keys; typed keys only on a slow
+link) still go to the old session's pane, where tmux sends them to the
+new one; tmux's `$0` session IDs and
+name patterns aren't there, nor `-E`, `-r`, `-Z`, `-c` or `-O`. Each
+session's last window is kept across switches while trex runs, and
+the last session starts empty when trex starts. `switch-client -T
+key-table` sets the key table for the next key, as in tmux.
 
 `join-pane` (`joinp`), from the prompt or a binding (tmux binds no key
 to it), moves a pane next to another, in the same window or from

@@ -99,3 +99,14 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - confirm-before opened while lists wait for the view (the unpinned case of `promptRun`): the shared path command-prompt's tests cover (TestRenamePromptWhileListWaits).
 - `C-y` and other control keys at a confirm prompt: tmux 3.4 ignores some (the prompt stays) where trex's single-key prompt takes them as a cancel; the shared Single prompt's key reading, not this feature's.
 - confirm-before -b with a rest that opens another overlay (it replaces the confirm prompt, which cancels): follows the shared overlay rule.
+
+## Switching sessions
+
+- Keys typed or commands run between a switch and the server's answer: they act on the old session (a key goes to its pane), where tmux, synchronous, has already switched; lists queued for the old session's view then are dropped at the switch; not tested.
+- The connection lost while a switch waits: the switch fails with a message, but if the server had attached the new session and the connection resumes, the client stays attached there too (nothing detaches it); not tested.
+- The old session's `session.detach` lost with the connection: a resumed client stays attached to the old session, keeping its blocks; not tested.
+- `switch-client -t s:w ; cmd`: the rest runs once trex has switched, before the view of the window selection is in, so `cmd` sees the window active at attach; only the calls sent are tested.
+- Two sessions sharing a label: walked by `-n`/`-p` in the server's order, and `-t` picks the first; only distinct labels are tested.
+- A target holding a `.` but no `:` (`-t 1.0`) is taken as a session name, where tmux reads a pane of the current session; not tried.
+- A mouse gesture in progress at the switch: abandoned, its releases going to the old session's pane before the detach; not tested.
+- A switch while trex is reconnecting: `session.list` fails with no connection and nothing happens (the status line says reconnecting…); not tested.

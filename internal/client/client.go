@@ -252,6 +252,7 @@ type Client struct {
 	luaPrompt  *luaPrompt      // the Rex Lua prompt shown or held (luaprompt.go)
 	history    promptHistories // the prompt's, by type (prompt.go)
 	keymap     keymapState     // Rex's key bindings (keymap.go)
+	sw         switchState     // switching sessions (switch.go)
 
 	// oob holds what programs asked of the outer terminal until the next
 	// frame (passthrough.go).
@@ -1037,6 +1038,14 @@ func (c *Client) fetchView() {
 	request(c, "session.view", map[string]any{"session_id": c.session}, func(v rex.View, err error) {
 		if err != nil {
 			log.Printf("session.view: %v", err)
+			var apiErr *rex.APIError
+			if errors.As(err, &apiErr) && apiErr.Code == "session_not_found" {
+				// The session shown is gone: its session_destroyed may have
+				// been missed (one for a session switched to, handled
+				// before the switch).
+				c.sessionGone()
+				return
+			}
 			if errors.Is(err, errConnReplaced) || c.viewRetry != nil {
 				return
 			}
@@ -1084,7 +1093,9 @@ func (c *Client) fetchView() {
 //
 // A view with no window replacing one with windows is the session
 // emptied while attached (sessionEmptied); the view a client attaches
-// with is no such change, however empty.
+// with is no such change, however empty, and neither is the first view
+// of a session switched to: setSession installs the new state's own
+// view, so c.view is already v and both are of the same session.
 func (c *Client) installView(v *rex.View) {
 	had := c.view != nil && len(c.view.Windows) > 0
 	c.view = v
@@ -1141,8 +1152,22 @@ func (c *Client) sessionEmptied() {
 		log.Printf(why+": the session stays", args...)
 		c.quit = ErrExited
 	}
-	request(c, "session.list_clients", map[string]any{"session_id": c.session}, func(r clientList, err error) {
+	// The session emptied, and its state: once trex has switched to
+	// another session (switch.go), an answer is for a session trex has
+	// left, and the chain ends there, exiting for nothing and destroying
+	// nothing. (request drops such answers too; this doesn't rely on it.)
+	sess, id := c.sessionState, c.session
+	switched := func() bool {
+		if c.sessionState != sess || c.session != id {
+			log.Printf("session %s: switched away while it emptied: not ended", id)
+			return true
+		}
+		return false
+	}
+	request(c, "session.list_clients", map[string]any{"session_id": id}, func(r clientList, err error) {
 		switch {
+		case switched():
+			return
 		case err != nil:
 			stay("session.list_clients: %v", err)
 			return
@@ -1153,8 +1178,10 @@ func (c *Client) sessionEmptied() {
 			stay("another client is attached")
 			return
 		}
-		request(c, "session.list_blocks", map[string]any{"session_id": c.session}, func(r blockList, err error) {
+		request(c, "session.list_blocks", map[string]any{"session_id": id}, func(r blockList, err error) {
 			switch {
+			case switched():
+				return
 			case err != nil:
 				stay("session.list_blocks: %v", err)
 				return
@@ -1165,7 +1192,13 @@ func (c *Client) sessionEmptied() {
 				stay("the session holds %d blocks", len(r.Blocks))
 				return
 			}
-			request(c, "session.destroy", map[string]any{"session_id": c.session}, func(_ struct{}, err error) {
+			if switched() {
+				return
+			}
+			request(c, "session.destroy", map[string]any{"session_id": id}, func(_ struct{}, err error) {
+				if switched() {
+					return
+				}
 				if err != nil {
 					log.Printf("session.destroy: %v", err)
 				}

@@ -862,6 +862,7 @@ func TestViewCommandsUseGoView(t *testing.T) {
 		"move-pane":      {"move-pane -X 1"},
 		"rename-window":  {"rename-window x"},
 		"rename-session": {"rename-session x"},
+		"switch-client":  {"switch-client -t :1"},
 	}
 	marked := 0
 	for _, spec := range commands.Specs() {

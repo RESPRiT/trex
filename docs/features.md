@@ -242,7 +242,7 @@ feature request.
 
 ### #23 Switch sessions without detaching
 
-**Status Quo:** Changing sessions means detach and re-attach.
+**Status Quo:** `prefix (` / `prefix )` / `prefix L` run `switch-client -p` / `-n` / `-l`, tmux's notes; `switch-client [-lnp] [-t target-session] [-T key-table]` (internal/client/switch.go). A switch lists the server's sessions (`session.list`), attaches the connection to the new one (`session.attach`, as at startup), and only then leaves the old one: its streams closed, its state (pane modes, overlay, gesture, waiting lists) dropped, `session.detach` sent; the new one is claimed and sized as at attach. `-n`/`-p` walk the sessions by name, byte by byte, and wrap, as tmux 3.8 (measured); `-l` is trex's own last session; `-t` takes a name, a unique name prefix or a full ID, with `:window[.pane]` selected after. Switches in a row wait for each other; a failed attach stays put. Not built: `$N` IDs, patterns, `-E`/`-r`/`-Z`/`-c`/`-O`, detach-on-destroy.
 
 **Proposed Change:** `prefix (` / `prefix )` switch to the previous/next session in-place (re-attach, close old streams).
 

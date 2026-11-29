@@ -33,8 +33,6 @@ func init() {
 		Usage:        "[-M] [-D [lines]] [-L [columns]] [-P position] [-R [columns]] [-t target-pane] [-U [lines]] [-X x-position] [-Y y-position] [-z z-index]",
 		ViewChanging: true, Check: checkMovePane}, cmdMovePane)
 	commands.Register(command.Spec{Name: "minimize-pane", Flags: "t:", Usage: "[-t target-pane]", ViewChanging: true}, cmdMinimizePane)
-	commands.Register(command.Spec{Name: "switch-client", Alias: "switchc", Flags: "T:", Usage: "-T key-table",
-		Check: checkSwitchClient}, cmdSwitchClient)
 
 	bindDefault("prefix", "*", "new-pane", "New floating pane")
 	bindDefault("prefix", "g", "switch-client -T move", "Move a floating pane")
@@ -175,27 +173,6 @@ func checkMovePane(a *command.Args) error {
 	if !some && !a.Has('M') {
 		return unsupportedf("move-pane without -X, -Y, -U, -D, -L, -R, -P or -z: %v", command.ErrUnsupported)
 	}
-	return nil
-}
-
-// checkSwitchClient: only -T, which switches key tables.
-func checkSwitchClient(a *command.Args) error {
-	if !a.Has('T') {
-		return unsupportedf("switch-client without -T: %v", command.ErrUnsupported)
-	}
-	return nil
-}
-
-// cmdSwitchClient -T makes table the key table for the next key, as
-// the prefix makes the prefix table; tmux's error for one that doesn't
-// exist.
-func cmdSwitchClient(x *Ctx, a *command.Args) error {
-	t, _ := a.Get('T')
-	if x.c.tables.Find(t) == nil {
-		return fmt.Errorf("table %s doesn't exist", t)
-	}
-	x.c.endRepeat()
-	x.c.table, x.c.dirty = t, true
 	return nil
 }
 
