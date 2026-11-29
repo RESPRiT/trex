@@ -103,8 +103,8 @@ command line in tmux's syntax, such as `split-window -h` or
 commands are trex's (those its key bindings run, plus `list-keys` and
 the binding, option and config commands below), by their tmux names, aliases,
 or any prefix unambiguous among tmux's commands; an unknown one shows
-`unknown command: …`, one of tmux's that trex lacks `not supported in
-trex: …`, and nothing on the line runs. The first
+`unknown command: …`, one of tmux's that trex lacks (`break-pane`,
+say) `not supported in trex: …`, and nothing on the line runs. The first
 command, and any before a command that changes the view (a split, a
 window or pane change, a kill), run against the pane that was focused
 when the prompt opened, even if the focus has moved since; those after
@@ -169,6 +169,31 @@ back. Unlike tmux, `last-pane -t` on another window switches to it (see
 below), and `prefix l` or `prefix ;` pressed twice before the server has
 shown the first switch (on a slow link) goes to the same window or pane
 again, where tmux goes back.
+
+`join-pane` (`joinp`), from the prompt or a binding (tmux binds no key
+to it), moves a pane next to another, in the same window or from
+another, with one call to the server: `join-pane [-bhv] [-l size%] [-p
+percentage] [-s src-pane] [-t dst-pane]`. `-s` is the pane moved (the
+current pane without it: tmux takes the marked pane, which trex never
+has, and with none marked the current one) and `-t` the pane it goes
+beside (the current pane); they must differ (`source and target panes
+must be different`). `-v` (the default) puts it below, `-h` to the right,
+`-b` above or to the left instead; `-h` with `-v` is `-h`, as in tmux.
+`-l 30%` or `-p 30` gives the moved pane 30% of the space (1% to 99%;
+`-l` wins), else it gets half. A window the move empties closes. Where
+it differs from tmux, as Rex does it: the moved pane takes the focus,
+its new window becoming current, only if it was the focused pane of its
+window (`join-pane -s :1` from window 0 moves window 1's focused pane,
+which does), else the focus stays where it was, where tmux always
+focuses it; and a zoomed destination window stays zoomed unless the
+focus moves into it, where tmux unzooms it. A floating pane can't be
+joined yet, as source or destination (`join-pane: floating panes are
+not supported yet`). Not built: `-d` (keep the focus where it is: when
+the moved pane had the focus, putting it back takes a second call),
+`-f` (a full-width or full-height pane: not one call), `-l` in cells
+(say `-l 30%`), and tmux's `move-pane`. `break-pane` (tmux's `prefix
+!`) isn't there either, and `prefix !` is unbound, until Rex can move a
+pane into a new window in one call.
 
 In `command-prompt`'s `-p` and `-I` fields, `#S` (the session's
 name), `#W` (the window's name as the status line shows it), `#I` (its
@@ -241,7 +266,7 @@ key), `word-separators`, `automatic-rename`, `set-clipboard` (`on`,
 trex's default: programs' copies and copy mode's reach your terminal;
 `external`, tmux's default: copy mode's only; `off`: neither) and
 `set-titles` (unless `-title=false`), `base-index` and `pane-base-index`
-(see targets below), and `mouse`, which turns the mouse on or off at
+(see targets below), `bell-action` (see bells below), and `mouse`, which turns the mouse on or off at
 once (`set -g mouse` toggles; a gesture in progress ends as if the
 pointer had left the terminal: the program gets its release, a
 copy-mode drag stops where it was; `-mouse=false` keeps it off whatever
@@ -549,7 +574,7 @@ characters in names and messages are shown as `^X`, and invalid bytes as
 
 Commands take tmux's `-t` targets (`select-window`, `rename-window`,
 `last-pane`, `select-pane`, `kill-pane`, `split-window`, `resize-pane`, `copy-mode`,
-`send-keys -X`, `if-shell -F`), in the forms Rex's windows and panes can express. A window
+`send-keys -X`, `if-shell -F`, and `join-pane`'s `-s` and `-t`), in the forms Rex's windows and panes can express. A window
 target is `[session:]window`, split at the first `:`; a pane target is
 `[session:]window.pane`, `.pane`, or a bare word, split at the last `.`
 after the `:` (tmux splits at the first). `session` can be empty, or the
@@ -906,12 +931,15 @@ title alone, as tmux does by default (its `set-titles` is off).
 
 A bell in a pane in another window marks that window in the status line
 (`1:vim!`, reversed) until you switch to it, as in tmux; on the last
-window the `!` comes before its `-` (`1:vim!-`). A bell from the
-focused pane of the window you are looking at rings your terminal, at
-most once every 500 ms; one sooner is dropped. Bells from the window's
-other panes ring nothing. A bell that comes just as windows are created
-or switched can be misplaced: until trex has the new view, a bell from a
-new window is ignored, and one just after you switch is judged against
+window the `!` comes before its `-` (`1:vim!-`). Which bells ring your
+terminal is `bell-action`'s, as in tmux: with `any` (the default) a
+bell from any pane of any window, with `current` one from the window
+you are looking at, with `other` one from another window, with `none`
+none; the `!` marks are made whatever it says, as tmux's are. A bell
+rings at most once every 500 ms; one sooner is dropped. A bell that comes
+just as windows are created or switched can be misplaced: until trex
+has the new view, a bell from a new window is ignored (it neither rings
+nor marks), and the `!` of one just after you switch is judged against
 the window you left. tmux's activity marker (`#`) isn't shown: the
 Rex server tells clients of bells but not of output in panes they don't
 show.

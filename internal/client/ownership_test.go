@@ -855,6 +855,7 @@ func TestViewCommandsUseGoView(t *testing.T) {
 		"select-pane":    {"select-pane -D", "select-pane -t :.+", "select-pane -l"},
 		"last-pane":      {"last-pane", "last-pane -Z"},
 		"resize-pane":    {"resize-pane -Z"},
+		"join-pane":      {"join-pane -s :1"},
 		"rename-window":  {"rename-window x"},
 		"rename-session": {"rename-session x"},
 	}

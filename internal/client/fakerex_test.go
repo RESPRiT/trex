@@ -873,6 +873,9 @@ func (f *fakeRex) handleGo(l *fakeLink, method string, b []byte) {
 		BlockIDs  []string `json:"block_ids"`
 		Mode      string   `json:"mode"`
 		AnchorID  string   `json:"anchor_id"`
+		Anchor    string   `json:"anchor_block_id"`
+		Side      string   `json:"side"`
+		Ratio     *float64 `json:"ratio"`
 		Direction string   `json:"direction"`
 		WindowID  string   `json:"window_id"`
 		Wrap      bool     `json:"wrap"`
@@ -942,7 +945,98 @@ func (f *fakeRex) handleGo(l *fakeLink, method string, b []byte) {
 		f.focusBlock(p.BlockID)
 	case "session.zoom_block":
 		f.zoom(p.BlockID, p.WindowID)
+	case "session.move_block":
+		ratio := 0.5
+		if p.Ratio != nil {
+			ratio = *p.Ratio
+		}
+		f.move(p.BlockID, p.Anchor, p.Direction, p.Side, ratio)
 	}
+}
+
+// move moves block next to anchor, both in a window's layout, as
+// session.move_block does (as probed on a Rex server): a new split
+// replaces the anchor, block before it if side is "before"; the block's
+// sibling takes its old place, and a window it empties closes. The focus
+// moves with the block, its new window becoming active, only if it was
+// its window's focused block; else its old window's focus, if it was
+// there, goes to another of its blocks. A zoom of the block ends if it
+// leaves its window, and the destination's ends if the focus moves in.
+func (f *fakeRex) move(block, anchor, direction, side string, ratio float64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	swi, sli := f.findBlock(block)
+	if swi < 0 {
+		return
+	}
+	dstID := f.layout.Windows[f.mustWindowOf(anchor)].WindowID
+	sw := &f.layout.Windows[swi]
+	srcID, focused := sw.WindowID, sw.FocusedBlockID == block
+	bl := sw.Layers[sli].Blocks[slices.IndexFunc(sw.Layers[sli].Blocks, func(b rex.Block) bool { return b.BlockID == block })]
+	cutNode(sw.Layers[sli].Layout, block)
+	sw.Layers[sli].Blocks = slices.DeleteFunc(sw.Layers[sli].Blocks, func(b rex.Block) bool { return b.BlockID == block })
+	if srcID != dstID && sw.TiledZoomedBlockID == block {
+		sw.TiledZoomedBlockID, sw.ZoomedBlockID = "", ""
+	}
+	if len(sw.Layers[sli].Blocks) == 0 {
+		f.layout.Windows = slices.Delete(f.layout.Windows, swi, swi+1)
+	} else if focused && srcID != dstID {
+		sw.FocusedBlockID = sw.Layers[sli].Blocks[0].BlockID
+	}
+	dw := f.layout.Window(dstID)
+	l := dw.Tiled()
+	var place func(n *rex.Node) bool
+	place = func(n *rex.Node) bool {
+		if n.Split != nil {
+			return place(&n.Split.Before) || place(&n.Split.After)
+		}
+		if n.BlockID != anchor {
+			return false
+		}
+		sp := &rex.Split{Direction: direction, Ratio: ratio, Before: rex.Node{BlockID: anchor}, After: rex.Node{BlockID: block}}
+		if side == "before" {
+			sp.Before, sp.After = sp.After, sp.Before
+		}
+		*n = rex.Node{Split: sp}
+		return true
+	}
+	place(l.Layout)
+	l.Blocks = append(l.Blocks, bl)
+	if focused {
+		dw.FocusedBlockID = block
+		f.layout.ActiveWindowID = dstID
+		if dw.TiledZoomedBlockID != "" && dw.TiledZoomedBlockID != block {
+			dw.TiledZoomedBlockID, dw.ZoomedBlockID = "", ""
+		}
+	}
+	f.changed()
+}
+
+// mustWindowOf is the index of the window holding block. Call with f.mu
+// held.
+func (f *fakeRex) mustWindowOf(block string) int {
+	wi, _ := f.findBlock(block)
+	if wi < 0 {
+		f.t.Errorf("no block %s", block)
+	}
+	return wi
+}
+
+// cutNode takes block's leaf out of the tree at n, its sibling taking
+// the split's place.
+func cutNode(n *rex.Node, block string) bool {
+	if n == nil || n.Split == nil {
+		return false
+	}
+	switch {
+	case n.Split.Before.BlockID == block:
+		*n = n.Split.After
+		return true
+	case n.Split.After.BlockID == block:
+		*n = n.Split.Before
+		return true
+	}
+	return cutNode(&n.Split.Before, block) || cutNode(&n.Split.After, block)
 }
 
 // refusal is the server's not_found for a block call naming a block

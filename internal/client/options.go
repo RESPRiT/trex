@@ -52,6 +52,9 @@ import (
 //     value.
 //   - base-index, pane-base-index: the numbers windows and panes show and
 //     are named by (index.go); a change renumbers at once.
+//   - bell-action: which bells ring the outer terminal (bellRings): any,
+//     none, current (the active window's) or other (the other windows').
+//     The status line's bell mark doesn't depend on it.
 //
 // The option values belong to the loop.
 

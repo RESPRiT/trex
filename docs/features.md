@@ -150,7 +150,7 @@ feature request.
 
 ### #14 Break a pane into its own window
 
-**Status Quo:** None.
+**Status Quo:** None: left out until Rex has a one-call form (`break-pane` says not supported in trex, and `prefix !` is unbound).
 
 **Proposed Change:** `prefix !` moves the focused pane to a new window (`session.move_block` or `detach_block` + new window).
 
@@ -160,7 +160,7 @@ feature request.
 
 ### #15 Join a pane from another window
 
-**Status Quo:** None.
+**Status Quo:** `join-pane` (`joinp`) `[-bhv] [-l size%] [-p percentage] [-s src-pane] [-t dst-pane]` moves a tiled pane next to another, in its window or another, with one `session.move_block` (internal/client/commands_pane.go, `cmdJoinPane`). `-s` defaults to the current pane (tmux: the marked pane, else the current one), `-t` to the current pane; they must differ. `-v` (default) below, `-h` beside, `-b` before; `-h` wins over `-v`, as in tmux. `-l N%` and `-p N` (1 to 99) become the ratio. The server closes a window the move empties, moves the focus with the pane only if it was its window's focused one (tmux always focuses it), and keeps a destination's zoom unless the focus moves in (tmux unzooms). A floating source or destination is refused (`join-pane: floating panes are not supported yet`), for a later step. No default key, as in tmux. Not built: `-d` (a second call to put the focus back), `-f` (not one call), `-l` in cells (only a ratio is direct), and `move-pane` (a later step).
 
 **Proposed Change:** `join-pane` from the command prompt (#21) using `session.move_block`.
 
@@ -336,7 +336,7 @@ feature request.
 
 ### #32 Bell and activity alerts
 
-**Status Quo:** On the terminal's `bell` event, a window other than the active one is marked `!` in the status line until it becomes active or closes; a bell from the focused pane of the active window rings the outer terminal (BEL), at most once per 500 ms, a sooner one dropped (internal/client/passthrough.go; `bellRings` holds the policy, where tmux's `bell-action any` would be one line). While the view is stale a bell can be misplaced: one from a window created since the last view is ignored, and one arriving between a window switch made here and the view that shows it is judged against the old active window (not fixed). The activity marker `#` isn't built: Rex sends no event for output, only bells.
+**Status Quo:** On the terminal's `bell` event, a window other than the active one is marked `!` in the status line until it becomes active or closes; the bells that ring the outer terminal (BEL) are `bell-action`'s, as in tmux: `any` (the default) any pane of any window, `current` the active window's, `other` the other windows', `none` none; the `!` mark doesn't depend on it. At most one BEL per 500 ms, a sooner one dropped (internal/client/passthrough.go; `bellRings` holds the policy). While the view is stale a bell can be misplaced: one from a window created since the last view is ignored, and one arriving between a window switch made here and the view that shows it is judged against the old active window (not fixed). Not built: the activity marker `#` (Rex sends no event for output, only bells).
 
 **Proposed Change:** Forward a bell from the focused pane to the outer terminal and mark windows with bells/activity in the status line (`#`, `!`).
 

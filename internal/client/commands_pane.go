@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/RESPRiT/trex/internal/command"
 	"github.com/RESPRiT/trex/internal/rex"
@@ -16,6 +18,8 @@ func init() {
 	commands.Register(command.Spec{Name: "last-pane", Alias: "lastp", Flags: "Zt:", Usage: "[-Z] [-t target-window]", ViewChanging: true}, cmdLastPane)
 	commands.Register(command.Spec{Name: "resize-pane", Alias: "resizep", Flags: "Zt:", Usage: "[-Z] [-t target-pane]", ViewChanging: true}, cmdResizePane)
 	commands.Register(command.Spec{Name: "kill-pane", Alias: "killp", Flags: "t:", Usage: "[-t target-pane]", ViewChanging: true}, cmdKillPane)
+	commands.Register(command.Spec{Name: "join-pane", Alias: "joinp", Flags: "bhvl:p:s:t:",
+		Usage: "[-bhv] [-l size%] [-p percentage] [-s src-pane] [-t dst-pane]", ViewChanging: true, Check: checkJoinPane}, cmdJoinPane)
 	commands.Register(command.Spec{Name: "send-keys", Alias: "send", Flags: "MXN:t:", MaxArgs: -1,
 		Usage: "-M | -X [-N repeat-count] [-t target-pane] command [argument ...]", Check: checkSendKeys}, cmdSendKeys)
 
@@ -297,6 +301,119 @@ func cmdKillPane(x *Ctx, a *command.Args) error {
 	}
 	x.goView("block.close", map[string]any{"session_id": x.c.session, "block_id": block, "undoable": true})
 	return nil
+}
+
+// cmdJoinPane moves the pane -s names (the current pane without it: tmux
+// takes the marked pane, which trex never has, and with none marked the
+// current one) next to the pane -t names (the current pane without it),
+// in the same window or another, as tmux's join-pane, with one call,
+// session.move_block. As in tmux the two must differ, -h puts them side
+// by side, -v (the default) one above the other, and -b puts the moved
+// pane first (left or above); -h with -v is -h, as in tmux. A window the
+// move empties closes (the server does it). What follows is the
+// server's: the focus moves with the pane only if it was its window's
+// focused one, its new window then becoming active (tmux focuses the
+// moved pane, and its window, either way), and a zoom in the
+// destination window stays unless the focus moves into it (tmux
+// unzooms).
+//
+// A floating pane, as source or destination, is refused: joining one is
+// a later step, a branch beside joinTiled.
+func cmdJoinPane(x *Ctx, a *command.Args) error {
+	src, err := x.PaneArg(a, 's')
+	if err == nil {
+		var dst string
+		dst, err = x.Pane(a)
+		if err == nil && src != "" && dst != "" {
+			switch {
+			case src == dst:
+				return errJoinSame
+			case x.c.isFloating(src) || x.c.isFloating(dst):
+				return errJoinFloating
+			}
+			joinTiled(x, a, src, dst)
+			return nil
+		}
+	}
+	if errors.Is(err, errNoMouseTarget) {
+		return errors.New("join-pane: " + err.Error())
+	}
+	return err
+}
+
+var (
+	errJoinSame     = errors.New("source and target panes must be different") // tmux's
+	errJoinFloating = errors.New("join-pane: floating panes are not supported yet")
+)
+
+// joinTiled moves src next to dst, both in their windows' layouts.
+// -l N% or -p N gives the moved pane N percent of dst's space (-l wins,
+// as in tmux), the before part's fraction being the ratio the server
+// takes; without either the server halves it.
+func joinTiled(x *Ctx, a *command.Args, src, dst string) {
+	p := map[string]any{"session_id": x.c.session, "block_id": src, "anchor_block_id": dst,
+		"direction": "vertical", "side": "after"}
+	if a.Has('h') {
+		p["direction"] = "horizontal"
+	}
+	if a.Has('b') {
+		p["side"] = "before"
+	}
+	if pct, ok, _ := joinPercent(a); ok {
+		if !a.Has('b') {
+			pct = 100 - pct // the moved pane is the after part
+		}
+		p["ratio"] = float64(pct) / 100
+	}
+	x.goView("session.move_block", p)
+}
+
+// joinPercent is the moved pane's share, in percent, that -l N% or -p N
+// asks for (ok false for neither), or why it can't be had: tmux's errors
+// for a size that isn't a number or is out of its range, and for one
+// only trex can't do, -l in cells (a ratio of the destination's space
+// gives a number of cells only by rounding) or 0% or 100% (the server
+// takes a ratio strictly between 0 and 1, where tmux shrinks a pane to
+// its least).
+func joinPercent(a *command.Args) (int, bool, error) {
+	s, ok := a.Get('l')
+	if ok {
+		var pct bool
+		if s, pct = strings.CutSuffix(s, "%"); !pct {
+			return 0, false, unsupportedf("join-pane -l: a size in cells: not supported in trex (give a percentage, -l 30%%)")
+		}
+	} else if s, ok = a.Get('p'); !ok {
+		return 0, false, nil
+	}
+	n, err := strconv.Atoi(s)
+	switch {
+	case err != nil && !errors.Is(err, strconv.ErrRange):
+		return 0, false, errors.New("size invalid")
+	case n < 0:
+		return 0, false, errors.New("size too small")
+	case err != nil || n > 100:
+		return 0, false, errors.New("size too large")
+	case n == 0 || n == 100:
+		return 0, false, unsupportedf("join-pane: a size of %d%%: not supported in trex (1%% to 99%%)", n)
+	}
+	return n, true, nil
+}
+
+// checkJoinPane: a size joinPercent takes.
+func checkJoinPane(a *command.Args) error {
+	_, _, err := joinPercent(a)
+	return err
+}
+
+// isFloating reports whether block is in one of its window's floating
+// layers, not in its layout.
+func (c *Client) isFloating(block string) bool {
+	w := c.windowOf(block)
+	if w == nil {
+		return false
+	}
+	t := w.Tiled()
+	return t == nil || !slices.ContainsFunc(t.Blocks, func(b rex.Block) bool { return b.BlockID == block })
 }
 
 // cmdSendKeys runs a command in a pane's mode, as tmux's send-keys -X,

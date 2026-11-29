@@ -710,13 +710,22 @@ func (c *Client) bell(block string) {
 }
 
 // bellRings reports whether a bell from block, in window win, rings the
-// outer terminal. It is the one place the policy decides. As
-// docs/features.md #32 has it, only a bell from the focused pane of the
-// active window rings: the one the user is looking at and typing into.
-// tmux's default (bell-action any) rings for a bell in any window; that
-// would be this returning true.
+// outer terminal. It is the one place the policy decides, by tmux's
+// bell-action: any (the default) rings for a bell from any pane of any
+// window, none for none, current only for one from the active window
+// (any of its panes), other only for one from another window. The
+// status line's mark doesn't depend on it, as in tmux, where
+// monitor-bell governs the flag.
 func (c *Client) bellRings(win *rex.Window, block string) bool {
-	return win.WindowID == c.view.ActiveWindowID && block == win.FocusedBlockID
+	switch c.opt.String("bell-action") {
+	case "none":
+		return false
+	case "current":
+		return win.WindowID == c.view.ActiveWindowID
+	case "other":
+		return win.WindowID != c.view.ActiveWindowID
+	}
+	return true
 }
 
 // ringBell queues a BEL for the next frame, unless one is queued already

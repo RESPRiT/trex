@@ -39,8 +39,9 @@ func windowBells(c *Client) []bool {
 }
 
 // A bell marks its window unless it is the active one, and rings the
-// outer terminal as bellRings says (features.md: the focused pane of the
-// active window only). Either way it claims, sizes and shows nothing.
+// outer terminal once whichever pane of whichever window it comes from,
+// as tmux's default bell-action any. Either way it claims, sizes and
+// shows nothing.
 func TestBell(t *testing.T) {
 	for _, tc := range []struct {
 		what  string
@@ -54,30 +55,19 @@ func TestBell(t *testing.T) {
 		c, rec := testClient(t, "ctrl+b")
 		c.dirty = false
 		c.handleEvent(bellEvent(tc.block))
-		win := c.windowOf(tc.block)
-		rings := c.bellRings(win, tc.block)
 		if got := windowBells(c); got[0] != tc.marks[0] || got[1] != tc.marks[1] {
 			t.Errorf("%s: marks %v, want %v", tc.what, got, tc.marks)
 		}
-		if !c.dirty && (rings || tc.marks[1]) {
+		if !c.dirty {
 			t.Errorf("%s: no frame", tc.what)
 		}
 		mustDraw(t, c)
-		want := 0
-		if rings {
-			want = 1
-		}
-		if n := bells(c); n != want || len(sent(c)) != want {
-			t.Errorf("%s: sent %q, want %d BEL", tc.what, sent(c), want)
+		if n := bells(c); n != 1 || len(sent(c)) != 1 {
+			t.Errorf("%s: sent %q, want one BEL", tc.what, sent(c))
 		}
 		if len(rec.calls) != 0 || len(rec.requests) != 0 || c.message != "" {
 			t.Errorf("%s: calls %v, requests %v, message %q", tc.what, rec.calls, rec.requests, c.message)
 		}
-	}
-	// The policy as features.md has it.
-	c, _ := testClient(t, "ctrl+b")
-	if !c.bellRings(c.windowOf("b0"), "b0") || c.bellRings(c.windowOf("b2"), "b2") || c.bellRings(c.windowOf("b1"), "b1") {
-		t.Error("bellRings: want only the active window's focused pane")
 	}
 }
 
@@ -164,9 +154,10 @@ func TestBellMarks(t *testing.T) {
 	}
 }
 
-// Through the loop: a bell in another window marks it, and one from the
-// focused pane rings, with no request to the server; another client's
-// switch to the marked window clears its mark.
+// Through the loop: a bell in another window rings once and marks it,
+// and one from the focused pane at the same moment is dropped by the
+// rate limit, with no request to the server; another client's switch to
+// the marked window clears its mark.
 func TestBellLoop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, f, l := loopClient(t)
@@ -175,6 +166,10 @@ func TestBellLoop(t *testing.T) {
 		l.sent()
 		n := len(l.requested())
 		l.emit(bellEvent("b1"))
+		settle(100 * time.Millisecond)
+		if got := sent(c); strings.Join(got, "") != "\a" {
+			t.Errorf("a bell in a background window sent %q, want one BEL", got)
+		}
 		l.emit(bellEvent("b0"))
 		settle(time.Second)
 		if got := sent(c); strings.Join(got, "") != "\a" {
@@ -235,4 +230,44 @@ func TestBellClickStatus(t *testing.T) {
 			}
 		})
 	})
+}
+
+// bell-action decides which bells ring, as in tmux: any, none, current
+// (the active window's, any pane) or other (the other windows'); set at
+// the prompt, it applies to the next bell. The mark is set whatever it
+// says, as tmux sets its bell flag.
+func TestBellAction(t *testing.T) {
+	for _, tc := range []struct {
+		action                     string
+		focused, other, background bool
+	}{
+		{"any", true, true, true},
+		{"none", false, false, false},
+		{"current", true, true, false},
+		{"other", false, false, true},
+	} {
+		for _, b := range []struct {
+			block string
+			rings bool
+		}{{"b0", tc.focused}, {"b2", tc.other}, {"b1", tc.background}} {
+			c, _ := testClient(t, "ctrl+b")
+			if err := runCmd(c, SrcPrompt, "set -g bell-action "+tc.action); err != nil {
+				t.Fatal(err)
+			}
+			mustDraw(t, c)
+			before := len(sent(c))
+			c.handleEvent(bellEvent(b.block))
+			mustDraw(t, c)
+			want := 0
+			if b.rings {
+				want = 1
+			}
+			if n := bells(c); n != want || len(sent(c))-before != want {
+				t.Errorf("bell-action %s, bell from %s: sent %q, want %d BEL", tc.action, b.block, sent(c)[before:], want)
+			}
+			if got := windowBells(c); got[1] != (b.block == "b1") {
+				t.Errorf("bell-action %s, bell from %s: marks %v", tc.action, b.block, got)
+			}
+		}
+	}
 }

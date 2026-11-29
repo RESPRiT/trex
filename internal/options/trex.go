@@ -41,4 +41,6 @@ var trexOptions = map[string]struct {
 	// from pane-base-index (internal/client/index.go).
 	"base-index":      {},
 	"pane-base-index": {},
+	// Which bells ring the outer terminal (internal/client's bellRings).
+	"bell-action": {},
 }
