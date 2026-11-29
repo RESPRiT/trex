@@ -28,6 +28,7 @@ func (c *Client) draw() error {
 	if c.pd != nil && c.pd.Pending() {
 		c.dirty = true
 	}
+	c.raiseCoveredFocus() // after frame, which judged the focused pane (focusWarn)
 	c.queueTitle()
 	if err := c.flushOOB(time.Now()); err != nil {
 		return err
@@ -304,6 +305,8 @@ func (c *Client) drawPane(f *render.Frame, lp *layout.Pane, win *rex.Window, cur
 		}
 		if focused {
 			cursor.cursor = cur
+			// TODO: a mode that hides its cursor leaves it unknown, and
+			// then only the no-visible-cell rule can raise an alert.
 			if cur.Visible {
 				cursor.at.X, cursor.at.Y, cursor.known = cur.X, cur.Y, true
 			}
@@ -326,6 +329,9 @@ func (c *Client) drawPane(f *render.Frame, lp *layout.Pane, win *rex.Window, cur
 		}
 		if focused {
 			cursor.cursor = cur
+			// TODO: on a mirror larger than its pane the cursor is clamped
+			// to the pane's last column or row, so a cursor beyond them
+			// raises no alert; and a pane not ready has no known cursor.
 			if rc, err := ps.p.Render.Cursor(); err == nil && rc.ViewportHasValue && r.W > 0 && r.H > 0 {
 				cursor.at.X = r.X + min(int(rc.ViewportX), r.W-1)
 				cursor.at.Y = r.Y + min(int(rc.ViewportY), r.H-1)

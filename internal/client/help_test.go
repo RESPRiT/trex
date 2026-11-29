@@ -116,7 +116,7 @@ func TestPrefixQuestionHelp(t *testing.T) {
 			headings = append(headings, l.text)
 		}
 	}
-	if !slices.Equal(headings, []string{"prefix", "copy-mode-vi", "Mouse"}) {
+	if !slices.Equal(headings, []string{"prefix", "copy-mode-vi", "move", "Mouse"}) {
 		t.Errorf("headings %q", headings)
 	}
 	if f, _ := c.frame(); f.Cursor.Visible {

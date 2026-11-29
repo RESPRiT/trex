@@ -128,7 +128,7 @@ func checkGolden(t *testing.T, name, got string) {
 	}
 }
 
-func layerOf(v *rex.View, block string) *rex.Layer {
+func viewLayerOf(v *rex.View, block string) *rex.Layer {
 	for li := range v.Windows[0].Layers {
 		l := &v.Windows[0].Layers[li]
 		for _, b := range l.Blocks {
@@ -154,9 +154,9 @@ func TestFloatFrames(t *testing.T) {
 		{"overlap-tiled-focus", 40, 14, func(v *rex.View) { v.Windows[0].FocusedBlockID = blkR }},
 		{"float-zoom", 40, 14, func(v *rex.View) { v.Windows[0].ZoomedBlockID = blkA }},
 		{"tiled-zoom", 40, 14, func(v *rex.View) { v.Windows[0].TiledZoomedBlockID = blkL }},
-		{"minimized", 40, 14, func(v *rex.View) { layerOf(v, blkB1).State = "minimized" }},
-		{"covered", 40, 14, func(v *rex.View) { layerOf(v, blkA).Bounds = [4]float64{0.4, 0.4, 0.3, 0.3} }},
-		{"unknown-kind", 40, 14, func(v *rex.View) { layerOf(v, blkB1).Kind = "sideways" }},
+		{"minimized", 40, 14, func(v *rex.View) { viewLayerOf(v, blkB1).State = "minimized" }},
+		{"covered", 40, 14, func(v *rex.View) { viewLayerOf(v, blkA).Bounds = [4]float64{0.4, 0.4, 0.3, 0.3} }},
+		{"unknown-kind", 40, 14, func(v *rex.View) { viewLayerOf(v, blkB1).Kind = "sideways" }},
 		{"tiny", 3, 4, nil},
 		{"narrow", 12, 8, nil},
 	} {
@@ -339,7 +339,8 @@ func TestFloatHit(t *testing.T) {
 
 // A click focuses the float's pane it is on (select-pane -t =), and is
 // passed to its program at the pane's own cell, if it asked for the
-// mouse; a click on a float's box focuses its pane too. Nothing raises.
+// mouse; a click on a float's box focuses its pane too. A click raises
+// a floating pane's layer if it isn't in front.
 func TestFloatClick(t *testing.T) {
 	c, rec := floatClient(t, 40, 14, func(v *rex.View) { v.Windows[0].FocusedBlockID = blkL }, modeButton)
 	c.opts.Mouse, c.mouseReporting, c.input.p.Mouse = true, true, true
@@ -357,9 +358,10 @@ func TestFloatClick(t *testing.T) {
 	rec.calls = nil
 	a := c.lay.Floats[0]
 	click(c, a.Outer.X, a.Outer.Y+2, left, 0)
-	// checkCalls takes exactly these calls: the focus, and no
-	// session.raise_layer nor anything else.
-	checkCalls(t, "click on A's box", rec.calls, focusCall(blkA))
+	// A is behind B: the click focuses A and raises it, and nothing
+	// else. (The click on B1 raised nothing: B is in front.)
+	checkCalls(t, "click on A's box", rec.calls, focusCall(blkA),
+		call{"session.raise_layer", `{"layer_id":"layer:01a22445-31aa-76d2-b891-8ccec6f0a9c5","session_id":"sess"}`})
 	// The wheel goes to the pane on top: B1's program asked for the
 	// mouse, so it gets the wheel, at B1's own cell.
 	rec.calls = nil
@@ -428,11 +430,11 @@ func TestFocusHidden(t *testing.T) {
 		{"cursor hidden by its program, cell in front", 40, 14, nil, "\x1b[?25l", focusShown},
 		{"tiled under a float that covers the window", 40, 14, func(v *rex.View) {
 			v.Windows[0].FocusedBlockID = blkL
-			layerOf(v, blkA).Bounds = [4]float64{0, 0, 1, 1}
+			viewLayerOf(v, blkA).Bounds = [4]float64{0, 0, 1, 1}
 		}, "", focusPaneHidden},
-		{"minimized", 40, 14, func(v *rex.View) { layerOf(v, blkA).State = "minimized" }, "", focusPaneHidden},
-		{"too small", 40, 14, func(v *rex.View) { layerOf(v, blkA).Bounds = [4]float64{0.5, 0.5, 0.001, 0.001} }, "", focusPaneHidden},
-		{"covered", 40, 14, func(v *rex.View) { layerOf(v, blkA).Bounds = [4]float64{0.4, 0.4, 0.3, 0.3} }, "", focusPaneHidden},
+		{"minimized", 40, 14, func(v *rex.View) { viewLayerOf(v, blkA).State = "minimized" }, "", focusPaneHidden},
+		{"too small", 40, 14, func(v *rex.View) { viewLayerOf(v, blkA).Bounds = [4]float64{0.5, 0.5, 0.001, 0.001} }, "", focusPaneHidden},
+		{"covered", 40, 14, func(v *rex.View) { viewLayerOf(v, blkA).Bounds = [4]float64{0.4, 0.4, 0.3, 0.3} }, "", focusPaneHidden},
 		{"in no layer", 40, 14, func(v *rex.View) { v.Windows[0].FocusedBlockID = "block:nowhere" }, "", focusPaneHidden},
 		{"behind a tiled zoom", 40, 14, func(v *rex.View) {
 			v.Windows[0].FocusedBlockID, v.Windows[0].TiledZoomedBlockID = blkR, blkL
@@ -450,8 +452,8 @@ func TestFocusHidden(t *testing.T) {
 		// A tiled pane that shows one column, its cursor in another.
 		{"tiled pane showing one column", 12, 6, func(v *rex.View) {
 			v.Windows[0].FocusedBlockID = blkR
-			layerOf(v, blkA).Bounds = [4]float64{0.5, 0, 5.0 / 12, 1}
-			layerOf(v, blkB1).State = "minimized"
+			viewLayerOf(v, blkA).Bounds = [4]float64{0.5, 0, 5.0 / 12, 1}
+			viewLayerOf(v, blkB1).State = "minimized"
 		}, "", focusCursorHidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -485,7 +487,7 @@ func TestFocusHidden(t *testing.T) {
 // pending, with a message, and in a one-row terminal (the status row is
 // the only row, so no pane shows: the focused one is hidden).
 func TestFocusAlertOnStatusRow(t *testing.T) {
-	cover := func(v *rex.View) { layerOf(v, blkA).Bounds = [4]float64{0.4, 0.4, 0.3, 0.3} }
+	cover := func(v *rex.View) { viewLayerOf(v, blkA).Bounds = [4]float64{0.4, 0.4, 0.3, 0.3} }
 	c, _ := floatClient(t, 40, 14, cover, "")
 	c.table = "prefix"
 	f, _ := c.frame()
@@ -515,7 +517,7 @@ func TestFocusAlertOnStatusRow(t *testing.T) {
 func TestPanePromptUnderFloat(t *testing.T) {
 	c, _ := floatClient(t, 40, 14, func(v *rex.View) {
 		v.Windows[0].FocusedBlockID = blkL
-		layerOf(v, blkA).Bounds = [4]float64{0, 0.5, 0.3, 0.5} // over L's last row
+		viewLayerOf(v, blkA).Bounds = [4]float64{0, 0.5, 0.3, 0.5} // over L's last row
 	}, "")
 	if err := runCmd(c, SrcKey, "command-prompt -P -p go"); err != nil {
 		t.Fatal(err)
@@ -542,7 +544,7 @@ func TestPanePromptUnderFloat(t *testing.T) {
 	// Copy mode's search prompt is a pane's prompt too.
 	c, _ = floatClient(t, 40, 14, func(v *rex.View) {
 		v.Windows[0].FocusedBlockID = blkL
-		layerOf(v, blkA).Bounds = [4]float64{0, 0.5, 0.3, 0.5}
+		viewLayerOf(v, blkA).Bounds = [4]float64{0, 0.5, 0.3, 0.5}
 	}, "")
 	press(c, "ctrl+b", "[", "/")
 	if p, ok := c.overlay.(*Prompt); !ok || p.opts.Pane != blkL {
@@ -557,7 +559,7 @@ func TestPanePromptUnderFloat(t *testing.T) {
 // logged once per view.
 func TestDuplicateBlockInView(t *testing.T) {
 	c, rec := floatClient(t, 40, 14, func(v *rex.View) {
-		l := layerOf(v, blkA)
+		l := viewLayerOf(v, blkA)
 		l.Layout = &rex.Node{Split: &rex.Split{Direction: "horizontal", Ratio: 0.5,
 			Before: rex.Node{BlockID: blkR}, After: rex.Node{BlockID: blkA}}}
 		l.Blocks = append(l.Blocks, rex.Block{BlockID: blkR})
@@ -591,7 +593,7 @@ func TestDuplicateBlockInView(t *testing.T) {
 // bidirectional control reaches the top edge.
 func TestFloatLabelFiltered(t *testing.T) {
 	c, _ := floatClient(t, 40, 14, func(v *rex.View) {
-		layerOf(v, blkA).Blocks[0].Label = "ev\u202eil\u2066x"
+		viewLayerOf(v, blkA).Blocks[0].Label = "ev\u202eil\u2066x"
 	}, "")
 	f, _ := c.frame()
 	a := c.lay.Floats[0].Outer

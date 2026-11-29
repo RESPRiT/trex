@@ -40,7 +40,7 @@ func TestFloatFramesTop(t *testing.T) {
 		{"overlap", nil},
 		{"overlap-tiled-focus", func(v *rex.View) { v.Windows[0].FocusedBlockID = blkR }},
 		{"float-zoom", func(v *rex.View) { v.Windows[0].ZoomedBlockID = blkA }},
-		{"covered", func(v *rex.View) { layerOf(v, blkA).Bounds = [4]float64{0.4, 0.4, 0.3, 0.3} }},
+		{"covered", func(v *rex.View) { viewLayerOf(v, blkA).Bounds = [4]float64{0.4, 0.4, 0.3, 0.3} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := floatClient(t, 40, 14, tc.edit, "")
@@ -80,7 +80,7 @@ func TestFloatHitTop(t *testing.T) {
 // with status off it takes the row the status line would have, over the
 // panes, for as long as it holds, and goes when the focus shows again.
 func TestFocusAlertRow(t *testing.T) {
-	cover := func(v *rex.View) { layerOf(v, blkA).Bounds = [4]float64{0.4, 0.4, 0.3, 0.3} }
+	cover := func(v *rex.View) { viewLayerOf(v, blkA).Bounds = [4]float64{0.4, 0.4, 0.3, 0.3} }
 	c, _ := floatClient(t, 40, 14, cover, "")
 	mustRun(t, c, "set -g status-position top")
 	f, _ := c.frame()
@@ -114,8 +114,8 @@ func TestFocusAlertRow(t *testing.T) {
 func TestStatusOffCursorUnderMessage(t *testing.T) {
 	c, _ := floatClient(t, 40, 2, func(v *rex.View) {
 		v.Windows[0].FocusedBlockID = blkL
-		layerOf(v, blkA).State = "minimized"
-		layerOf(v, blkB1).State = "minimized"
+		viewLayerOf(v, blkA).State = "minimized"
+		viewLayerOf(v, blkB1).State = "minimized"
 	}, "")
 	mustRun(t, c, "set -g status off")
 	for b := range fill {
@@ -141,7 +141,7 @@ func TestStatusOffCursorUnderMessage(t *testing.T) {
 func TestPanePromptUnderFloatTop(t *testing.T) {
 	c, _ := floatClient(t, 40, 14, func(v *rex.View) {
 		v.Windows[0].FocusedBlockID = blkL
-		layerOf(v, blkA).Bounds = [4]float64{0, 0.5, 0.3, 0.5}
+		viewLayerOf(v, blkA).Bounds = [4]float64{0, 0.5, 0.3, 0.5}
 	}, "")
 	mustRun(t, c, "set -g status-position top")
 	if err := runCmd(c, SrcKey, "command-prompt -P -p go"); err != nil {

@@ -858,6 +858,8 @@ func TestViewCommandsUseGoView(t *testing.T) {
 		"join-pane":      {"join-pane -s :1"},
 		"swap-pane":      {"swap-pane -D"},
 		"swap-window":    {"swap-window -t 1"},
+		"break-pane":     {"break-pane -W"},
+		"move-pane":      {"move-pane -X 1"},
 		"rename-window":  {"rename-window x"},
 		"rename-session": {"rename-session x"},
 	}
@@ -871,6 +873,9 @@ func TestViewCommandsUseGoView(t *testing.T) {
 		for _, line := range lines {
 			c, rec := testClient(t, "ctrl+b")
 			withLast(c) // for last-window, last-pane and -l
+			if floatCommands[spec.Name] {
+				addFloat(c)
+			}
 			rec.calls = nil
 			runCmd(c, SrcKey, line)
 			var sent []string
@@ -1383,4 +1388,18 @@ func TestOneRetryChain(t *testing.T) {
 			})
 		})
 	}
+}
+
+// floatCommands act on a floating pane: TestViewCommandsUseGoView runs
+// them with one focused (addFloat).
+var floatCommands = map[string]bool{"move-pane": true, "minimize-pane": true, "resize-pane": true}
+
+// addFloat adds a floating layer holding b9 to window w0 and focuses it.
+func addFloat(c *Client) {
+	w := &c.view.Windows[0]
+	w.Layers = append(w.Layers, rex.Layer{LayerID: "layer:f", Kind: "floating", Bounds: [4]float64{0.1, 0.1, 0.5, 0.5},
+		Layout: &rex.Node{BlockID: "b9"}, Blocks: []rex.Block{{BlockID: "b9", Owner: "me"}}})
+	w.FocusedBlockID = "b9"
+	c.panes["b9"] = &paneState{}
+	c.applyView()
 }

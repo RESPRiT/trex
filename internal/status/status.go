@@ -174,6 +174,8 @@ func Draw(f *render.Frame, y int, m Model) Layout {
 				// The alert's trailing space is the indicators' leading
 				// one; an alert without its spaces leaves them no room.
 				// As without it, they don't cut "[session] ".
+				// TODO: when the indicators are cut, the one beside the
+				// alert loses a character to the space they share.
 				room -= aw - 1
 				if alert[len(alert)-1] != ' ' {
 					room = 0

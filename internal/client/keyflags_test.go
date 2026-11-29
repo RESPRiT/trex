@@ -117,6 +117,8 @@ func terminalForms(t *testing.T, name string) []string {
 		legacy, code, base = string(rune(k.Code&0x1f)), fmt.Sprint(k.Code), otherBase(k.Code)
 	case k.Code == '[' && ctrl && !shift:
 		legacy, code, base = "\x1b", "91", 'q'
+	case k.Code < 0x80 && unicode.IsDigit(k.Code) && alt && !ctrl && !shift:
+		legacy, code = "\x1b"+string(k.Code), fmt.Sprint(k.Code)
 	case k.Code < 0x80 && unicode.IsLower(k.Code) && alt && !ctrl:
 		legacy, code, base = "\x1b"+string(k.Code), fmt.Sprint(k.Code)+":", otherBase(k.Code)
 		if shift {

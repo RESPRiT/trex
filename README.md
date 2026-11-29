@@ -187,7 +187,8 @@ what the one before changed: `select-window -t 2 ; last-window` comes
 back. Unlike tmux, `last-pane -t` on another window switches to it (see
 below), and `prefix l` or `prefix ;` pressed twice before the server has
 shown the first switch (on a slow link) goes to the same window or pane
-again, where tmux goes back.
+again, where tmux goes back; so does `prefix o` in a window with
+floating panes.
 
 `join-pane` (`joinp`), from the prompt or a binding (tmux binds no key
 to it), moves a pane next to another, in the same window or from
@@ -689,7 +690,7 @@ target (`-t work` looks for a window called work: use `-t work:`).
 | Form | Means | Examples |
 | --- | --- | --- |
 | empty | the current window or pane | `-t :`, `-t .` |
-| digits | a window's index, as the status line shows it (or failing that its exact name); a pane's, in layout order then floating layers back to front | `-t 2`, `-t :1.0`, `-t .1` |
+| digits | a window's index, as the status line shows it (or failing that its exact name); a pane's, in layout order then floating layers in the order they were made | `-t 2`, `-t :1.0`, `-t .1` |
 | name | the window whose shown name is that, or begins with it if only one does | `-t logs`, `-t work:lo` |
 | `=name` | that name exactly | `-t =logs` |
 | `^` / `$` | the first / last window | `-t ^`, `-t :$` |
@@ -740,14 +741,15 @@ you are). `resize-pane -Z -t` on a pane of a zoomed window that isn't
 the focused one unzooms the window and focuses that pane, where tmux
 unzooms and keeps the active pane.
 
-Rex's floating layers (which Rex.app and scripts create, with
-`session.new_layer` or `session.float_block`) are drawn over the window's
-panes, back to front, each in a single-line box in the border style (the
+Floating panes (Rex's floating layers, which trex makes with
+`new-pane` and `break-pane -W`, and Rex.app and scripts make too) are
+drawn over the window's panes, back to front, each in a single-line box in the border style (the
 active one while it holds the focused pane) with its focused pane's
 label, or its first pane's, in the top edge. A layer smaller than 3x3
 cells has no box and so no label; one that rounds to no cells isn't
 drawn, nor is a minimized one. A floating pane works as a tiled one does:
-it is a target (numbered after the layout's panes, back to front),
+it is a target (numbered after the layout's panes, in the order the
+floating layers were made, so raising one never renumbers them),
 `prefix o` and a click focus it (a click on its box too), the wheel and
 drags go to the pane in front, and copy mode, zoom (`prefix z`: a
 floating pane's zoom covers the window, in front of everything),
@@ -755,27 +757,46 @@ floating pane's zoom covers the window, in front of everything),
 split a floating pane inside its layer: the new pane joins the layer.
 Killing a layer's last pane closes the layer. Focusing a block in a
 minimized layer returns the layer to normal (Rex does this, so focus
-never stays in a minimized layer). trex sizes and claims floating panes
+never stays in a minimized layer); `prefix o` and the other `+` and `-`
+targets pass a minimized float by, while `.N` still reaches it. trex sizes and claims floating panes
 as it does tiled ones.
 
-Focusing a pane doesn't raise its layer (Rex's rule), so the pane you
-type into can be out of sight, and what you type still goes to it, as
-Rex sends keys to the focused block. The status line warns, ahead of
-everything else on it (the session, the window list, the pending prefix,
-a message): `focus: hidden pane` when no cell of the focused pane shows
-(a layer in front covers it, or it is behind a zoom, in a minimized
-layer or one too small to draw), and `focus: cursor hidden` when part of
-it shows but not the cell its cursor is at (whether or not its program
+A click on a floating pane, or on its box, focuses it and brings its
+layer to the front. Focus moved by trex itself (`select-pane`, `prefix
+o`, `last-pane`, a `.N` target) that lands on a floating pane out of
+sight, or with its cursor covered, raises that pane's layer too; focus
+moved by another client doesn't. When the pane you type into can't be
+seen all the same (what you type still goes to it, as Rex sends keys to
+the focused block), the status line warns, ahead of everything else on
+it (the session, the window list, the pending prefix, a message):
+`focus: hidden pane` when no cell of the focused pane shows (a tiled
+pane under a floating layer, a pane behind a zoom, in a minimized layer
+or one too small to draw), and `focus: cursor hidden` when part of it
+shows but not the cell its cursor is at (whether or not its program
 shows its cursor). On a narrow row they shorten to `hidden!` or
 `cursor!`, and at the limit `!`. trex then shows no cursor. In a
 one-row terminal the status line is the only row, no pane shows, and
 the warning says so. A pane's prompt (`command-prompt -P`, copy mode's
 search) whose pane's last row is partly under a floating layer is drawn
-on the status row instead. Not yet: creating, moving, resizing,
-raising, minimizing or closing floating layers from trex (tmux 3.8's
-`new-pane`, `break-pane -W`, `move-pane` and the like say not
-supported), raising a layer on a click or on focus, and dragging a
-layer's box.
+on the status row instead.
+
+Floating panes are made and moved with tmux 3.8's commands and keys
+(`prefix *` is `new-pane`, `prefix g` the move table, `prefix @`
+floats a tiled pane or tiles a floating one), with these
+differences. A floating pane stays inside the window, as Rex keeps its
+layers: a size or place that doesn't fit is refused, and a move by
+`-U`, `-D`, `-L` or `-R` (or a box edge moved by `resize-pane`) stops at
+the window's edge. `new-pane` runs no command given to it (it starts a
+shell); `-T` names the pane. `break-pane` only floats a pane (`-W`), and
+not a window's only tiled pane (so `prefix @` there does nothing).
+`join-pane` from a floating pane tiles it again below (`-h`: beside)
+the window's most recently focused tiled pane or `-t`'s, not where it
+was before it floated. On a floating pane `resize-pane -U`, `-D`, `-L` and
+`-R` move that edge of its box out, and only out (tmux takes a negative
+adjustment to move it in): `-x` and `-y` shrink it. The move table has no menus
+(`,` and `.`). `minimize-pane` is trex's own: it minimizes the pane's
+floating layer, or brings a minimized one back raised and focused.
+Not yet: dragging a floating pane's box with the mouse.
 
 Two changes from before floating layers show in windows without them: a
 pane's placeholder (`connecting…`, `error: …`) is cut to its pane's
@@ -1091,5 +1112,5 @@ make linux-amd64   # dist/trex-linux-amd64, cross-compiled with zig cc
 
 Resizing panes by dragging a border, connecting to a
 remote server directly (over Tailscale), images, Lua prompts
-(`rex.ui.pick`), a session picker, and creating, moving, resizing or
-raising floating layers.
+(`rex.ui.pick`), a session picker, and dragging floating panes with
+the mouse.

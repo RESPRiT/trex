@@ -48,6 +48,7 @@ type Result struct {
 	Dups []string
 	top  []int32 // ComputeWindow's z-buffer: see Top
 	once *dedup  // the blocks placed so far, shared by a window's layers
+	// TODO: once is only needed while computing; it stays on the Result.
 
 	lines  []Border     // every drawn split line, in tree order (parents first)
 	splits []*rex.Split // the split of each line
@@ -351,6 +352,31 @@ func cells(b [4]float64, area Rect) Rect {
 	x0, x1 := edge(b[0], area.W), edge(b[0]+b[2], area.W)
 	y0, y1 := edge(b[1], area.H), edge(b[1]+b[3], area.H)
 	return Rect{area.X + x0, area.Y + y0, max(x1-x0, 0), max(y1-y0, 0)}
+}
+
+// Cells is the rectangle of area's cells a floating layer's bounds (as
+// session.view gives them) cover, as ComputeWindow lays it out.
+func Cells(bounds [4]float64, area Rect) Rect { return cells(bounds, area) }
+
+// Fractions is the bounds, [x, y, w, h] fractions of area, that Cells
+// turns back into r exactly: each edge is a cell edge, which the
+// rounding in cells keeps. r must lie inside area. A rectangle flush
+// with area's right or bottom edge gets a width or height that adds up
+// to exactly 1, so the bounds fit the window as Rex requires.
+func Fractions(r Rect, area Rect) [4]float64 {
+	axis := func(at, size, n int) (float64, float64) {
+		if n <= 0 {
+			return 0, 0
+		}
+		f0 := float64(at) / float64(n)
+		if at+size >= n {
+			return f0, 1 - f0
+		}
+		return f0, float64(at+size)/float64(n) - f0
+	}
+	x, w := axis(r.X-area.X, r.W, area.W)
+	y, h := axis(r.Y-area.Y, r.H, area.H)
+	return [4]float64{x, y, w, h}
 }
 
 // fill sets the z-buffer to v over r, clipped to the area.

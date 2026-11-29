@@ -319,11 +319,12 @@ func (e *targetEnv) paneIn(w *rex.Window, s string) (*rex.Window, string, error)
 		return nil, "", nf
 	}
 	if n, ok := offset(s); ok {
-		i := slices.Index(order, e.base(w))
+		walk := walkOrder(w, order, e.base(w)) // minimized floats passed by
+		i := slices.Index(walk, e.base(w))
 		if i < 0 {
 			return nil, "", nf
 		}
-		return w, order[wrap(i, n, len(order))], nil
+		return w, walk[wrap(i, n, len(walk))], nil
 	}
 	if isDigits(s) {
 		i, err := strconv.Atoi(s)
@@ -373,9 +374,11 @@ func windowIndex(ws []rex.Window, id string) int {
 }
 
 // paneOrder is w's blocks in tmux's pane-index order: the tiled layout's
-// tree in order, then each floating layer from back to front. This is
-// the server's focus_next_pane order: each split's before side, then its
-// after side. A layer with no layout gives its blocks as listed.
+// tree in order (the server's focus_next_pane order: each split's before
+// side, then its after side), then each floating layer in the order they
+// were made, which raising or lowering one doesn't change: by layer ID,
+// which Rex makes in time order. A layer with no layout gives its blocks
+// as listed.
 func paneOrder(w *rex.Window) []string {
 	var ids []string
 	var walk func(n *rex.Node)
@@ -400,10 +403,15 @@ func paneOrder(w *rex.Window) []string {
 	if tiled != nil {
 		add(tiled)
 	}
+	var floats []*rex.Layer
 	for i := range w.Layers {
 		if l := &w.Layers[i]; l != tiled {
-			add(l)
+			floats = append(floats, l)
 		}
+	}
+	slices.SortStableFunc(floats, func(a, b *rex.Layer) int { return strings.Compare(a.LayerID, b.LayerID) })
+	for _, l := range floats {
+		add(l)
 	}
 	return ids
 }

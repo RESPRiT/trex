@@ -409,6 +409,8 @@ func TestDefaultBindings(t *testing.T) {
 		"M-Up": "resize-pane -U 5", "M-Down": "resize-pane -D 5", "M-Left": "resize-pane -L 5", "M-Right": "resize-pane -R 5",
 		"{": "swap-pane -U", "}": "swap-pane -D",
 		"l": "last-window", ";": "last-pane",
+		"*": "new-pane", "g": "switch-client -T move",
+		"@": `if-shell -F '#{pane_floating_flag}' join-pane 'break-pane -W'`,
 		"[": "copy-mode", "PPage": "copy-mode -u",
 		":": "command-prompt", "?": "list-keys -N",
 		",": `command-prompt -I '#W' "rename-window -- '%%'"`,

@@ -19,7 +19,8 @@ import (
 // condFormat expands s, a tmux format, for if-shell -F's condition about
 // block, the pane it runs against ("" for none). Only what tmux's default
 // mouse bindings use is understood: literal text, #{name} for the
-// variables pane_in_mode, alternate_on and mouse_any_flag, and the
+// variables pane_in_mode, pane_floating_flag, alternate_on and
+// mouse_any_flag, and the
 // boolean operators #{||:a,b,...}, #{&&:a,b,...} and #{!:a}, nested up
 // to maxCondDepth. Anything else (another variable, modifier or operator,
 // #{?...}, #P, ##) is an error naming it, so a binding that depends on it
@@ -219,7 +220,7 @@ func (p *condParser) item(depth int) (string, error) {
 	}
 	name := rest[:j] // the whole item, a nested one included
 	switch name {
-	case "pane_in_mode", "alternate_on", "mouse_any_flag", "host", "host_short":
+	case "pane_in_mode", "pane_floating_flag", "alternate_on", "mouse_any_flag", "host", "host_short":
 	default:
 		if len(name) > maxShownFormat {
 			cut := maxShownFormat
@@ -288,6 +289,8 @@ func (c *Client) condVar(name, block string) string {
 	switch name {
 	case "pane_in_mode":
 		return boolString(c.paneModes[block] != nil)
+	case "pane_floating_flag":
+		return boolString(c.isFloating(block))
 	case "alternate_on", "mouse_any_flag":
 		p := c.pane(block)
 		if p == nil {

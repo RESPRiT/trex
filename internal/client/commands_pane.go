@@ -113,11 +113,14 @@ func cmdSelectPane(x *Ctx, a *command.Args) error {
 	case n > 1:
 		return errors.New("select-pane: only one of -U, -D, -L, -R, or -t")
 	case dir != "":
-		x.goView("session.focus_direction", map[string]any{"session_id": x.c.session, "direction": dir, "wrap": true})
-	case t == ":.+" && x.pane == "":
+		x.goViewThen("session.focus_direction", map[string]any{"session_id": x.c.session, "direction": dir, "wrap": true}, x.c.noteFocus)
+	case t == ":.+" && x.pane == "" && !hasFloats(x.c.activeWindow()):
 		// From the active window's focused pane, as the resolver would
 		// count; a Ctx pane (a prompt's, a mouse binding's) is resolved.
-		x.goView("session.focus_next_pane", map[string]any{"session_id": x.c.session, "wrap": true})
+		// With floating panes the next one is paneOrder's (the
+		// default branch): the server's order follows the layers' stack,
+		// which a raise changes.
+		x.goViewThen("session.focus_next_pane", map[string]any{"session_id": x.c.session, "wrap": true}, x.c.noteFocus)
 	default:
 		block, err := x.Pane(a)
 		if errors.Is(err, errNoMouseTarget) {
@@ -126,7 +129,13 @@ func cmdSelectPane(x *Ctx, a *command.Args) error {
 		if err != nil || block == "" {
 			return err
 		}
-		x.selectBlock(block)
+		// A click (a mouse binding's select-pane) on a floating pane
+		// raises it; a focus by keys raises it only if it lands covered
+		// (raiseCoveredFocus).
+		x.selectBlock(block, x.Mouse == nil)
+		if x.Mouse != nil {
+			x.raiseIfFloating(block)
+		}
 	}
 	return nil
 }
@@ -140,8 +149,13 @@ func checkSelectPane(a *command.Args) error {
 	return nil
 }
 
-// selectBlock focuses block, unless it is focused already.
-func (x *Ctx) selectBlock(block string) {
+// selectBlock focuses block, unless it is focused already; with
+// raiseCovered, its layer is raised if it lands covered
+// (raiseCoveredFocus).
+//
+// TODO: select-pane -t on a float already focused but covered does
+// nothing (no focus call, so no raise).
+func (x *Ctx) selectBlock(block string, raiseCovered bool) {
 	// Already focused, unless a focus call for another block is in
 	// flight: the view doesn't show it yet.
 	f := x.c.focusing
@@ -149,7 +163,7 @@ func (x *Ctx) selectBlock(block string) {
 	if win := x.c.activeWindow(); win != nil && win.FocusedBlockID == block && !other {
 		return
 	}
-	x.focusBlock(block)
+	x.focusBlock(block, raiseCovered)
 }
 
 // cmdLastPane focuses the last pane (see focusTrack) of the window -t
@@ -208,7 +222,7 @@ func goLastPane(x *Ctx, w *rex.Window, keepZoom bool) error {
 		x.goView("session.zoom_block", map[string]any{"session_id": x.c.session, "block_id": b, "zoom": true})
 		return nil
 	}
-	x.selectBlock(b)
+	x.selectBlock(b, true)
 	return nil
 }
 
@@ -239,7 +253,7 @@ type pendingFocus struct {
 // focusBlock focuses block, unless a focus call for it is in flight.
 // Only a call goView counts (one the user ran here, online) is tracked;
 // its then, told however the call ends, clears the state.
-func (x *Ctx) focusBlock(block string) {
+func (x *Ctx) focusBlock(block string, raiseCovered bool) {
 	c := x.c
 	if f := c.focusing; f.block == block && f.gen == c.gen {
 		return
@@ -247,9 +261,12 @@ func (x *Ctx) focusBlock(block string) {
 	seq := c.focusing.seq + 1
 	payload := map[string]any{"session_id": c.session, "block_id": block}
 	sess := c.sessionState
-	tracked := x.goViewThen("session.focus_block", payload, func(json.RawMessage, error) {
+	tracked := x.goViewThen("session.focus_block", payload, func(result json.RawMessage, err error) {
 		if c.sessionState == sess && c.focusing.seq == seq {
 			c.focusing.block = ""
+		}
+		if raiseCovered && c.sessionState == sess {
+			c.noteFocus(result, err)
 		}
 	})
 	c.focusing = pendingFocus{seq: seq}
@@ -288,7 +305,7 @@ func cmdResizePane(x *Ctx, a *command.Args) error {
 		return err
 	}
 	if !tiledBlock(win, block) {
-		return errors.New("resize-pane: floating panes are not supported yet")
+		return resizeFloat(x, a, win, block) // commands_float.go
 	}
 	return resizeTiled(x, a, win, block)
 }
@@ -429,11 +446,12 @@ func cmdSwapPane(x *Ctx, a *command.Args) error {
 	}
 	src := ""
 	if a.Has('D') || a.Has('U') {
-		// TODO: with a floating pane in the window, the wrap from the
-		// last tiled pane lands on it and is refused: repro: a window
-		// with a float, prefix } on the last tiled pane; walk the tiled
-		// order once floats are swapped.
+		// A tiled pane swaps with the next tiled one (paneOrder's tiled
+		// panes), never a floating one.
 		order := paneOrder(dw)
+		if tiledBlock(dw, dst) {
+			order = slices.DeleteFunc(order, func(b string) bool { return !tiledBlock(dw, b) })
+		}
 		i := slices.Index(order, dst)
 		if i < 0 {
 			return nil
@@ -476,11 +494,11 @@ func cmdSwapPane(x *Ctx, a *command.Args) error {
 	// -t :1.0.
 	switch {
 	case focused == src && (!a.Has('d') || sw != dw):
-		x.focusBlock(dst) // the -t pane, or across windows the one now in the focused place
+		x.focusBlock(dst, false) // the -t pane, or across windows the one now in the focused place
 	case focused == dst && (a.Has('d') || sw != dw):
-		x.focusBlock(src)
+		x.focusBlock(src, false)
 	case focused != dst && !a.Has('d') && sw == dw && dw == aw:
-		x.focusBlock(dst)
+		x.focusBlock(dst, false)
 	}
 	return nil
 }
@@ -508,14 +526,17 @@ func cmdKillPane(x *Ctx, a *command.Args) error {
 // destination window stays unless the focus moves into it (tmux
 // unzooms).
 //
-// A floating pane, as source or destination, is refused: joining one is
-// a later step, a branch beside joinTiled.
+// A floating source is tiled again by joinFloating; a floating
+// destination for a tiled source is refused.
 func cmdJoinPane(x *Ctx, a *command.Args) error {
 	src, err := x.PaneArg(a, 's')
 	if err == nil {
 		var dst string
 		dst, err = x.Pane(a)
 		if err == nil && src != "" && dst != "" {
+			if x.c.isFloating(src) {
+				return joinFloating(x, a, src) // commands_float.go
+			}
 			switch {
 			case src == dst:
 				return errJoinSame

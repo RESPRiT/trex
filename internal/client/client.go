@@ -106,6 +106,11 @@ type sessionState struct {
 	// dupsLogged is the view revision whose duplicate blocks (see
 	// layout.Result.Dups) were logged last, so each view logs once.
 	dupsLogged uint64
+	// raiseAfter is the revision a focus change trex asked for was
+	// answered at, until the first frame of a view at it or later has
+	// decided whether to raise the pane focused (raiseCoveredFocus); 0
+	// for none.
+	raiseAfter uint64
 	panes      map[string]*paneState
 	opening    map[string]bool
 	// sizes is the size trex last sent each block, which the server

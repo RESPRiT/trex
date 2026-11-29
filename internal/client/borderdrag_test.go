@@ -263,7 +263,7 @@ func TestBorderDragMouseOff(t *testing.T) {
 // A floating layer's box or split isn't dragged, and a tiled border
 // under a float is never hit.
 func TestBorderDragFloats(t *testing.T) {
-	cover := func(v *rex.View) { layerOf(v, blkA).Bounds = [4]float64{0.4, 0.4, 0.3, 0.3} }
+	cover := func(v *rex.View) { viewLayerOf(v, blkA).Bounds = [4]float64{0.4, 0.4, 0.3, 0.3} }
 	c, rec := floatClient(t, 40, 14, cover, "")
 	c.opts.Mouse, c.mouseReporting, c.input.p.Mouse = true, true, true
 	found := map[string]bool{}

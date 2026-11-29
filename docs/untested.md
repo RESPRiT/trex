@@ -49,3 +49,18 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - `swap-window`'s first call refused: nothing more is sent, by the same `then` check as the second's; only the second's refusal is tested.
 - `move-window` from a prompt whose pane has closed since it opened: the shared `errCtxPaneClosed` path, tested for other commands.
 - An empty answer at `prefix .` does nothing (tmux moves the window to the end): not tested as a difference, left as the prompt's general rule.
+
+## Floating panes
+
+- A focus answer overtaken by another client's change before trex's next view: the raise decision is made on whichever view comes first at that revision; not tested because it needs two clients racing.
+- Rex.app and trex both raising layers at once: not tested; the server orders the calls.
+- More floating layers than the cascade has room for: `new-pane` starts again at the top-left; compared with tmux 3.8 for two floats only.
+- `move-pane -z N` past the number of floating layers: clamped to the back; not compared with tmux.
+- `resize-pane` or `move-pane` on a minimized layer's pane (reached by a `.N` target): sends the new bounds; not tried live.
+- A window whose layout another client emptied (all its panes floating; trex refuses to float the last tiled pane): `join-pane` refuses with "no tiled pane to join"; not tried live.
+- A float Rex.app placed off the cell grid (pixel bounds), then moved by keys: trex starts from the cells it draws; not tried with Rex.app.
+- `switch-client -T` while a repeatable binding is repeating: ends the repeat first; not tested.
+- A zoomed float moved by `prefix g`: the zoom covers the window, so the move shows only once unzoomed; not tried.
+- `prefix *` on a zoomed window: Rex keeps a tiled zoom behind the new float, a float zoom ends; not tried live.
+- `move-pane -z` past the number of floats in a live window: clamped to the back, as unit-tested; not tried live.
+- `switch-client -T copy-mode-vi` (a mode's table as the key table): the next key runs a copy-mode command outside the mode; not tried.

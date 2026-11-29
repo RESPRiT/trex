@@ -771,6 +771,7 @@ func TestReparseMarks(t *testing.T) {
 		"previous-window", "refresh-client", "rename-session", "rename-window", "resize-pane", "select-pane",
 		"select-window", "send-keys", "send-prefix", "set-option", "set-window-option", "show-messages",
 		"show-options", "show-window-options", "source-file", "split-window", "swap-pane", "swap-window", "unbind-key",
+		"new-pane", "break-pane", "join-pane", "move-pane", "minimize-pane", "switch-client",
 	}
 	for _, s := range commands.Specs() {
 		switch {

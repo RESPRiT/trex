@@ -859,6 +859,26 @@ type lineEntry struct {
 	take   bool
 }
 
+// resizeLayer sets a floating layer's bounds, as session.resize_layer
+// does: a new revision unless they are the bounds it has.
+func (f *fakeRex) resizeLayer(b []byte) {
+	var p struct {
+		LayerID string     `json:"layer_id"`
+		Bounds  [4]float64 `json:"bounds"`
+	}
+	json.Unmarshal(b, &p)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for wi := range f.layout.Windows {
+		for li := range f.layout.Windows[wi].Layers {
+			if l := &f.layout.Windows[wi].Layers[li]; l.LayerID == p.LayerID && l.Bounds != p.Bounds {
+				l.Bounds = p.Bounds
+				f.changed()
+			}
+		}
+	}
+}
+
 // keyAt is a client.key the server got: the focused block then, and its
 // size.
 type keyAt struct {
@@ -934,6 +954,8 @@ func (f *fakeRex) handleGo(l *fakeLink, method string, b []byte) {
 		if err := f.resizePane(b, true); err != nil {
 			l.asyncErrs <- &rex.CallError{Method: method, Err: err}
 		}
+	case "session.resize_layer":
+		f.resizeLayer(b)
 	}
 	f.mu.Lock()
 	panes := f.paneCalls

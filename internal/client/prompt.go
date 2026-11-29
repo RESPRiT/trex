@@ -303,6 +303,9 @@ func (p *Prompt) Close(c *Client) {
 // whose pane's last row isn't wholly in front (a floating layer covers
 // part of it) is drawn on the status row, so it never paints over a pane
 // in front nor puts the cursor on a cell not its own.
+//
+// TODO: a prompt on the status row covers the focus alert while it is
+// open (keys go to the prompt then, not to a pane).
 func (p *Prompt) Draw(c *Client, f *render.Frame) error {
 	x0, y, w, fill := 0, c.barRow(), f.W, true
 	if p.opts.Pane != "" {

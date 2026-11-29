@@ -109,10 +109,11 @@ func TestJoinPaneRefusals(t *testing.T) {
 	}
 }
 
-// A floating pane, as source or destination, is refused before anything
-// is sent: joining one is a later step.
+// A floating destination for a tiled source is refused before anything
+// is sent. (A floating source is tiled again: TestJoinPane in
+// float_commands_test.go.)
 func TestJoinPaneFloating(t *testing.T) {
-	for _, line := range []string{"join-pane -s .2", "join-pane -s :1 -t .2", "join-pane -t .2"} {
+	for _, line := range []string{"join-pane -s :1 -t .2", "join-pane -t .2"} {
 		c, rec := testClient(t, "ctrl+b")
 		w := &c.view.Windows[0]
 		w.Layers = append(w.Layers, rex.Layer{Kind: "floating", Blocks: []rex.Block{{BlockID: "b3"}}})

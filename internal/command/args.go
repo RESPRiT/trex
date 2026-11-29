@@ -10,7 +10,10 @@ type Spec struct {
 	Name  string // "split-window"
 	Alias string // "splitw", or empty
 	// Flags is a getopt-style template: each letter is a flag, and a
-	// letter followed by ':' takes a value ("hvt:").
+	// letter followed by ':' takes a value ("hvt:"), one followed by '?'
+	// an optional one ("U?"), as tmux 3.8's move-pane -U [lines]: the
+	// rest of its word, or else the next word if that is no flag (it
+	// doesn't start with '-', or is a negative number).
 	Flags   string
 	MinArgs int
 	MaxArgs int    // -1 for no limit
@@ -51,16 +54,27 @@ func (s *Spec) UsageLine() string {
 	return s.Name + " " + s.Usage
 }
 
-// flag reports whether ch is in the template and whether it takes a value.
-func (s *Spec) flag(ch rune) (ok, value bool) {
-	if ch == ':' || ch > 0x7f {
-		return false, false
+// flag reports whether ch is in the template, whether it takes a value,
+// and whether that value is optional.
+func (s *Spec) flag(ch rune) (ok, value, optional bool) {
+	if ch == ':' || ch == '?' || ch > 0x7f {
+		return false, false, false
 	}
 	i := strings.IndexRune(s.Flags, ch)
 	if i < 0 {
-		return false, false
+		return false, false, false
 	}
-	return true, i+1 < len(s.Flags) && s.Flags[i+1] == ':'
+	next := byte(0)
+	if i+1 < len(s.Flags) {
+		next = s.Flags[i+1]
+	}
+	return true, next == ':' || next == '?', next == '?'
+}
+
+// optionalValue reports whether w can be an optional flag value: it
+// isn't a flag (a negative number isn't one).
+func optionalValue(w string) bool {
+	return w != "" && (w[0] != '-' || len(w) > 1 && w[1] >= '0' && w[1] <= '9')
 }
 
 func (s *Spec) validate() error {
@@ -69,7 +83,7 @@ func (s *Spec) validate() error {
 	}
 	for i, ch := range s.Flags {
 		alnum := ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9'
-		if !alnum && !(ch == ':' && i > 0 && s.Flags[i-1] != ':') {
+		if !alnum && !((ch == ':' || ch == '?') && i > 0 && s.Flags[i-1] != ':' && s.Flags[i-1] != '?') {
 			return fmt.Errorf("%s: bad flag template %q", s.Name, s.Flags)
 		}
 	}
@@ -123,7 +137,7 @@ func (s *Spec) Parse(args []string) (*Args, error) {
 			break
 		}
 		for j, ch := range w[1:] {
-			ok, value := s.flag(ch)
+			ok, value, optional := s.flag(ch)
 			if !ok {
 				return nil, &FlagError{Cmd: s.Name, Flag: ch, err: s.errorf("unknown flag -%c", ch)}
 			}
@@ -132,6 +146,14 @@ func (s *Spec) Parse(args []string) (*Args, error) {
 				continue
 			}
 			v := w[2+j:]
+			if v == "" && optional {
+				if i+1 < len(args) && optionalValue(args[i+1]) {
+					i++
+					v = args[i]
+				}
+				a.flags[byte(ch)] = append(a.flags[byte(ch)], v)
+				break
+			}
 			if v == "" {
 				if i+1 >= len(args) {
 					return nil, s.errorf("-%c expects an argument", ch)

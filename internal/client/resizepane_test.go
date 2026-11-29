@@ -252,14 +252,17 @@ func TestResizePaneZoomed(t *testing.T) {
 	})
 }
 
-// A floating pane is refused, before anything is sent.
+// A floating pane's box is resized (resizeFloat, float_commands_test.go
+// has the details).
 func TestResizePaneFloating(t *testing.T) {
 	c, rec := floatClient(t, 80, 24, nil, "")
 	for _, line := range []string{"resize-pane -R", "resize-pane -t :.2 -U 3", "resize-pane -x 10"} {
-		if err := runCmd(c, SrcPrompt, line); err == nil || err.Error() != "resize-pane: floating panes are not supported yet" {
-			t.Errorf("%s: %v", line, err)
+		rec.calls = nil
+		if err := runCmd(c, SrcPrompt, line); err != nil || len(rec.calls) != 1 || rec.calls[0].Method != "session.resize_layer" {
+			t.Errorf("%s: %v %v", line, err, rec.calls)
 		}
 	}
+	rec.calls = nil
 	// a tiled pane in the same window resizes
 	if err := runCmd(c, SrcPrompt, "resize-pane -t :.0 -R"); err != nil || len(resizes(t, rec.calls)) != 1 {
 		t.Errorf("tiled: %v, %v", err, rec.calls)
@@ -566,7 +569,7 @@ func TestSwapPaneInList(t *testing.T) {
 func TestSwapPaneFloating(t *testing.T) {
 	c, rec := floatClient(t, 80, 24, nil, "")
 	// Focus is on A (:.2); L and R (:.0, :.1) are tiled.
-	for _, line := range []string{"swap-pane -D", "swap-pane -U", "swap-pane -t :.0", "swap-pane -s :.0 -t :.3", "swap-pane -t :.0 -U"} {
+	for _, line := range []string{"swap-pane -D", "swap-pane -U", "swap-pane -t :.0", "swap-pane -s :.0 -t :.3"} {
 		if err := runCmd(c, SrcPrompt, line); err == nil || err.Error() != "swap-pane: floating panes are not supported yet" {
 			t.Errorf("%s: %v", line, err)
 		}
@@ -576,6 +579,13 @@ func TestSwapPaneFloating(t *testing.T) {
 	}
 	if err := runCmd(c, SrcPrompt, "swap-pane -s :.0 -t :.1"); err != nil || !slices.Contains(methods(rec.calls), "session.swap_blocks") {
 		t.Errorf("tiled: %v %v", err, rec.calls)
+	}
+	// -U and -D from a tiled pane walk the tiled panes only: from L, the
+	// previous one wraps to R, not onto a float.
+	rec.calls = nil
+	if err := runCmd(c, SrcPrompt, "swap-pane -t :.0 -U"); err != nil || len(rec.calls) == 0 ||
+		rec.calls[0] != (call{"session.swap_blocks", `{"block_id":"` + blkR + `","other_block_id":"` + blkL + `","session_id":"sess"}`}) {
+		t.Errorf("swap-pane -t :.0 -U: %v %v", err, rec.calls)
 	}
 }
 

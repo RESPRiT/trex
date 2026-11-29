@@ -366,3 +366,36 @@ func TestEqual(t *testing.T) {
 		t.Error("nil")
 	}
 }
+
+// Every rectangle of cells inside an area goes to fractions and back to
+// itself, and its fractions fit the window (x+w and y+h at most 1).
+func TestFractionsRoundTrip(t *testing.T) {
+	for _, n := range []int{1, 3, 7, 24, 29, 80, 99, 100, 211, 317} {
+		for at := 0; at < n; at++ {
+			for size := 1; at+size <= n; size++ {
+				// The same numbers across and down: every value compared.
+				r := Rect{at, at, size, size}
+				area := Rect{0, 0, n, n}
+				b := Fractions(r, area)
+				if got := Cells(b, area); got != r {
+					t.Fatalf("n %d: %+v -> %v -> %+v", n, r, b, got)
+				}
+				if b[0]+b[2] > 1 || b[1]+b[3] > 1 || b[0] < 0 || b[1] < 0 || b[2] <= 0 || b[3] <= 0 {
+					t.Fatalf("n %d: %+v -> %v: doesn't fit", n, r, b)
+				}
+				// And a different height down, in a wider area.
+				r2 := Rect{at, n - size, size, size}
+				area2 := Rect{0, 0, n, n + 7}
+				if got := Cells(Fractions(r2, area2), area2); got != r2 {
+					t.Fatalf("n %d: %+v -> %+v", n, r2, got)
+				}
+			}
+		}
+	}
+	// Off the origin, as an area under nothing but beside nothing.
+	area := Rect{0, 0, 100, 29}
+	r := Rect{40, 12, 20, 6}
+	if got := Cells(Fractions(r, area), area); got != r {
+		t.Errorf("%+v -> %+v", r, got)
+	}
+}

@@ -272,3 +272,40 @@ func TestKeyTables(t *testing.T) {
 		t.Error("Unbind")
 	}
 }
+
+// A flag with an optional value ("U?") takes the rest of its word, or the
+// next word unless that is a flag; a negative number is a value.
+func TestOptionalFlagValue(t *testing.T) {
+	s := &Spec{Name: "move-pane", Flags: "U?D?L?R?t:", MaxArgs: 1}
+	for _, tc := range []struct {
+		args       []string
+		u, r       string
+		hasU, hasR bool
+		pos        []string
+	}{
+		{[]string{"-U"}, "", "", true, false, nil},
+		{[]string{"-U", "3"}, "3", "", true, false, nil},
+		{[]string{"-U3"}, "3", "", true, false, nil},
+		{[]string{"-U", "-R"}, "", "", true, true, nil},
+		{[]string{"-U", "-2"}, "-2", "", true, false, nil},
+		{[]string{"-U", "x"}, "x", "", true, false, nil},
+		{[]string{"-U", "--", "x"}, "", "", true, false, []string{"x"}},
+		{[]string{"-U", "-t", "1"}, "", "", true, false, nil},
+	} {
+		a, err := s.Parse(tc.args)
+		if err != nil {
+			t.Fatalf("%q: %v", tc.args, err)
+		}
+		u, _ := a.Get('U')
+		r, _ := a.Get('R')
+		if a.Has('U') != tc.hasU || a.Has('R') != tc.hasR || u != tc.u || r != tc.r || len(a.Positional) != len(tc.pos) {
+			t.Errorf("%q: U %v %q, R %v %q, positional %q", tc.args, a.Has('U'), u, a.Has('R'), r, a.Positional)
+		}
+	}
+	if err := (&Spec{Name: "x", Flags: "U??"}).validate(); err == nil {
+		t.Error(`"U??" validated`)
+	}
+	if err := (&Spec{Name: "x", Flags: "U?t:"}).validate(); err != nil {
+		t.Error(err)
+	}
+}
