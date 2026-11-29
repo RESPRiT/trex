@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"os/signal"
 	"strings"
@@ -274,8 +275,16 @@ type Client struct {
 	message  string
 	msgUntil time.Time
 	msgTimer *timer
-	dirty    bool
-	quit     error
+	// dirty says something shown may have changed: the loop draws a
+	// frame once it has handled what is ready (see loop). lastFrame is
+	// when the last frame that wrote anything ended, and holdTimer
+	// redraws when a pane's held output is given up on (armHoldTimer).
+	dirty     bool
+	lastFrame time.Time
+	dirtyAt   time.Time // when the loop first saw dirty set since the last frame
+	emptyRun  int       // frames in a row that wrote nothing
+	holdTimer *timer
+	quit      error
 	// goodbye are the streams cleanup took, for leave to close.
 	goodbye []stream
 
@@ -603,6 +612,7 @@ func (c *Client) setSession(s *sessionState) {
 	c.sessionState = s
 	c.installView(s.view)
 	c.dirty = true
+	c.pd.Invalidate() // another session's panes: nothing kept of the old ones is shown
 	if old != nil {
 		closeSession(old)
 	}
@@ -658,28 +668,88 @@ func (c *Client) run(stop <-chan os.Signal) error {
 	return c.loop(winch, stop)
 }
 
+// Frame pacing (see loop). Variables so tests can name them.
+var (
+	// frameGap paces frames while output floods: a change that comes
+	// less than frameGap after the end of a frame that wrote something
+	// is drawn frameGap after it came, with everything handled
+	// meanwhile, as every change was before (one frame of a 120 Hz
+	// display), so a flood costs no more frames, bytes or CPU than it
+	// did, and its last change still gets its frame; a change after a
+	// quiet spell at least that long, such as a typed key's echo, is
+	// drawn at once. (Waiting only until frameGap after the frame drew
+	// about a quarter more frames in a flood, and bytes with them.)
+	frameGap = 8 * time.Millisecond
+	// drainMax bounds how long the loop goes on handling what is ready
+	// before it draws a frame that is due: what arrives together is drawn
+	// together, but a stream that never pauses still gets its frames.
+	drainMax = 2 * time.Millisecond
+)
+
 // loop runs the client until it quits. When it returns, everything off the
 // loop is told to stop (stopReconnect); cleanup then closes what the
 // client holds. winch delivers SIGWINCH, and stop the stop signals, which
 // quit like a detach does, in any state.
+//
+// Once something marks the frame dirty, the loop handles whatever else
+// is ready (for at most drainMax), then draws, unless the last frame
+// that wrote anything ended less than frameGap before the change: then
+// it draws frameGap after the change (see frameGap). A frame that writes nothing (nothing shown
+// changed) doesn't count, so it delays no frame after it (a pane's
+// synchronized update starts with one), unless the frame before wrote
+// nothing too: output that keeps changing nothing shown is paced like
+// any other.
+//
+// TODO: a program write the server splits across stream messages, after
+// a quiet spell and without synchronized output, draws its first piece
+// at once and the rest frameGap later, where a fixed delay drew both
+// together (`ESC[2J ESC[H`, then the content 200 µs later); tmux draws
+// on arrival too. A refinement: wait briefly for more output when a
+// chunk cleared the screen or dirtied many rows, and draw at once for a
+// one-row change.
 func (c *Client) loop(winch, stop <-chan os.Signal) error {
 	defer c.stopReconnect()
 	frame := time.NewTimer(time.Hour)
 	frame.Stop()
 	armed := false
+	var drainFrom time.Time // when the frame became due, while draining
 
 	for c.quit == nil {
-		if c.dirty && !armed {
-			frame.Reset(8 * time.Millisecond)
-			armed = true
+		if c.dirty {
+			now := time.Now()
+			if c.dirtyAt.IsZero() {
+				c.dirtyAt = now
+			}
+			due := c.dirtyAt
+			if c.dirtyAt.Sub(c.lastFrame) < frameGap {
+				due = c.dirtyAt.Add(frameGap)
+			}
+			if wait := due.Sub(now); wait > 0 {
+				if !armed {
+					frame.Reset(wait)
+					armed = true
+				}
+			} else {
+				if drainFrom.IsZero() {
+					drainFrom = now
+				}
+				if now.Sub(drainFrom) < drainMax && c.handleReady(winch, stop) {
+					continue
+				}
+				drainFrom = time.Time{}
+				if armed {
+					frame.Stop()
+					armed = false
+				}
+				if err := c.drawFrame(); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		select {
 		case ev, ok := <-c.events:
-			if !ok {
-				c.connLost(c.link.Err())
-				break
-			}
-			c.handleEvent(ev)
+			c.onEvent(ev, ok)
 		case a := <-c.attemptCh:
 			c.handleAttempt(a)
 		case <-c.wake:
@@ -691,28 +761,101 @@ func (c *Client) loop(winch, stop <-chan os.Signal) error {
 		case ev := <-c.inputCh:
 			c.handleInput(ev)
 		case <-winch:
-			c.resize()
-			c.retryFailed()
-			c.applyView()
+			c.onWinch()
 		case sig := <-stop:
-			log.Printf("%v: leaving", sig)
-			c.quit = &SignalError{Signal: sig}
+			c.onStop(sig)
 		case err := <-c.asyncErrs:
 			c.handleAsyncErr(err)
 		case <-frame.C:
 			armed = false
-			c.dirty = false
-			if err := c.draw(); err != nil {
-				if !terminalGone(err) {
-					return err
-				}
-				// As for EOF on stdin: the outer terminal hung up.
-				log.Printf("draw: %v: detaching", err)
-				c.quit = errDetached
-			}
 		}
 	}
 	return c.quit
+}
+
+// handleReady handles one of the loop's inputs if one is ready, without
+// waiting, and reports whether it did.
+func (c *Client) handleReady(winch, stop <-chan os.Signal) bool {
+	select {
+	case ev, ok := <-c.events:
+		c.onEvent(ev, ok)
+	case a := <-c.attemptCh:
+		c.handleAttempt(a)
+	case <-c.wake:
+		c.runPosted()
+	case o := <-c.openedCh:
+		c.handleOpened(o)
+	case ch := <-c.chunkCh:
+		c.handleChunk(ch)
+	case ev := <-c.inputCh:
+		c.handleInput(ev)
+	case <-winch:
+		c.onWinch()
+	case sig := <-stop:
+		c.onStop(sig)
+	case err := <-c.asyncErrs:
+		c.handleAsyncErr(err)
+	default:
+		return false
+	}
+	return true
+}
+
+// onEvent handles what the connection's event channel gave.
+func (c *Client) onEvent(ev rex.Event, ok bool) {
+	if !ok {
+		c.connLost(c.link.Err())
+		return
+	}
+	c.handleEvent(ev)
+}
+
+// onWinch handles SIGWINCH.
+func (c *Client) onWinch() {
+	c.resize()
+	c.retryFailed()
+	c.applyView()
+}
+
+// onStop handles a stop signal: trex leaves as on a detach.
+func (c *Client) onStop(sig os.Signal) {
+	log.Printf("%v: leaving", sig)
+	c.quit = &SignalError{Signal: sig}
+}
+
+// wroteReporter is a screen that says whether its last Draw wrote
+// anything (render.Renderer); a screen that doesn't is taken to have.
+type wroteReporter interface{ Wrote() bool }
+
+// drawFrame draws a frame for the loop, and notes when it ended if it
+// wrote anything, left the frame dirty (links still to look up), or
+// is the second in a row to write nothing, so that frames that keep
+// coming are paced (see loop). An outer terminal that hung up
+// detaches the client.
+func (c *Client) drawFrame() error {
+	c.dirty = false
+	c.dirtyAt = time.Time{}
+	if err := c.draw(); err != nil {
+		if !terminalGone(err) {
+			return err
+		}
+		// As for EOF on stdin: the outer terminal hung up.
+		log.Printf("draw: %v: detaching", err)
+		c.quit = errDetached
+		return nil
+	}
+	now := time.Now()
+	w, ok := c.r.(wroteReporter)
+	wrote := !ok || w.Wrote() || c.dirty
+	if wrote {
+		c.emptyRun = 0
+	} else {
+		c.emptyRun++
+	}
+	if wrote || c.emptyRun >= 2 {
+		c.lastFrame = now
+	}
+	return nil
 }
 
 // flashErr shows a command's error in the status line, except errNoConn,
@@ -973,8 +1116,16 @@ func (c *Client) resize() {
 		w, h = 80, 24
 	}
 	c.w, c.h = w, h
-	c.r.Invalidate()
+	c.invalidate()
 	c.dirty = true
+}
+
+// invalidate makes the next frame redraw everything: the renderer writes
+// every cell (its idea of the outer terminal may be wrong), and the pane
+// drawer reads every row again.
+func (c *Client) invalidate() {
+	c.r.Invalidate()
+	c.pd.Invalidate()
 }
 
 // ---- events from the server ----
@@ -1298,6 +1449,13 @@ func (c *Client) activeWindow() *rex.Window {
 // out: reattach claims and sizes again what needs it.
 func (c *Client) applyView() {
 	c.dirty = true
+	c.settleView()
+}
+
+// settleView is applyView without marking the frame dirty itself: what
+// it changes that shows marks it (an exited mode, say), and use, which
+// calls it, compares the layout and the panes.
+func (c *Client) settleView() {
 	c.closeGoneModes()
 	c.settleBells()
 	c.settleProcs()
@@ -1549,13 +1707,29 @@ func (c *Client) expireUse() {
 // dropped, and a reconnect claims as it does.
 //
 // use also gives blocks whose streams failed another try (retryFailed).
+//
+// use marks the frame dirty only if it changed something shown: the
+// layout, the panes (a failed stream given another try shows
+// "connecting…"), or whatever settleView marks itself. What
+// its claims change comes back as a view, which redraws. So a key that
+// is only forwarded draws no frame and delays none: its echo, when the
+// program writes it, is drawn at once (see loop).
 func (c *Client) use() {
 	if !c.online() {
 		return
 	}
+	// The view and the size don't change here, so neither do the bells
+	// (settleBells clears only the active window's, which never rings,
+	// and those of windows gone).
+	dirty, lay, panes := c.dirty, c.lay, maps.Clone(c.panes)
+	c.dirty = false
 	c.retryFailed()
 	c.claimWhy = claimUse
-	c.applyView()
+	c.settleView()
+	if !maps.Equal(panes, c.panes) || !lay.Equal(c.lay) {
+		c.dirty = true
+	}
+	c.dirty = c.dirty || dirty
 }
 
 // goView sends a command's call that may change the view. It is the one
@@ -1799,11 +1973,25 @@ func (c *Client) handleChunk(ch chunk) {
 		c.paneFailed(ch.block, ps.upSince)
 		return
 	}
+	now := time.Now()
+	was := held(ps.p, now)
 	if err := ps.p.Feed(ch.data); err != nil {
 		log.Printf("feed %s: %v", ch.block, err)
 		ps.err = err
 	}
 	delete(c.mouse.stale, ch.block) // its mirror has news (mouseFresh)
+	if ps.p.Captured {
+		c.armHoldTimer()
+	}
+	if ps.err == nil && was && held(ps.p, now) && !ps.p.Captured {
+		// Its program holds its output, and the pane shows the frame
+		// it held before this chunk: nothing shown changed.
+		// TODO: nor is the terminal title (set-titles) or a format
+		// reading the mirror redrawn, until the hold ends or something
+		// else draws. Repro: a program that sets its title inside a
+		// long synchronized update.
+		return
+	}
 	c.dirty = true
 }
 

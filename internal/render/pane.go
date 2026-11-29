@@ -19,6 +19,12 @@ const MaxLinkURI = 2083
 // updated from, its viewport unchanged since; Scope names the pane, so
 // links in different scopes never share an id.
 //
+// Held says Term has moved on since rs was last updated from it (its
+// program holds its output: synchronized output, mode 2026), so the
+// terminal no longer shows what rs holds: the Draw then looks no link up,
+// drawing a row whose links it doesn't know without them, and leaves the
+// row for a Draw after the next Update. Rows it knows keep their links.
+//
 // Two rules keep the drawer's cache of links true (see PaneDrawer): rs
 // must have been updated from Term, and from no other terminal since the
 // last Draw of rs; and Term must be drawn through one render state only,
@@ -27,6 +33,7 @@ const MaxLinkURI = 2083
 type Links struct {
 	Term  *libghostty.Terminal
 	Scope string
+	Held  bool
 }
 
 // linkBudget is how much looking links up may cost a frame (from one
@@ -58,20 +65,29 @@ const keepFrames = 64
 // makes ever share an id, even after a drawer forgets them.
 var linkSeq atomic.Uint64
 
-// knownRow holds the links of a row's first len(links) columns, by column.
+// knownRow is a row as a Draw built it: its cells, by column, as many as
+// the Draw read (a spacer, Width 0, is not set in the frame), and if any
+// of them has a link, the links of its first len(links) columns.
 type knownRow struct {
+	cells []Cell
 	links []*Link
 	draw  uint64 // the Draw that last drew the row
+	// plain says cells are as Set leaves them in a row blanked before:
+	// each wide cell followed by its spacer, carrying its style and
+	// link, and no other spacer. putRow then copies them as they are.
+	plain bool
 }
 
-// stateLinks are the rows of one render state whose links are known, by
-// row id, as drawn from term for scope. A row's entry is good while the
-// render state doesn't mark the row dirty: libghostty keeps a row's id
-// and leaves it clean only while its contents, links among them, are
-// unchanged.
+// stateLinks are the rows of one render state that a Draw built, by row
+// id, as drawn from term for scope (both nil and "" for a Draw without
+// links) into a rectangle w×h. A row's entry is good while the render
+// state doesn't mark the row dirty: libghostty keeps a row's id and
+// leaves it clean only while its contents, links among them, are
+// unchanged (TestDirtyContract).
 type stateLinks struct {
 	term  *libghostty.Terminal
 	scope string
+	w, h  int
 	rows  map[libghostty.RenderStateRowID]*knownRow
 	frame uint64 // the frame that last drew it
 }
@@ -97,15 +113,19 @@ type rawLink struct {
 // iterators between frames to avoid reallocating them, and the links it
 // drew, so a link keeps its *Link and id from one frame to the next.
 //
-// Looking a link up is costly, so it remembers the links of each row of
-// each render state it draws, and looks again only at rows the render
-// state marks dirty. It clears the dirty flag of each row it looks up,
-// so it must be the only reader of the row dirty flags of the render
-// states it draws with links, and each must follow the rules of Links.
-// It forgets a render state's rows when the render state is drawn from
-// another terminal or for another scope, is drawn without links, is
-// wholly redrawn, or hasn't been drawn for keepFrames frames, and a
-// scope's links when they are no longer drawn.
+// Reading a row's cells, and looking its links up, is costly, so it
+// remembers each row of each render state it draws, cells and links,
+// and reads again only the rows the render state marks dirty. It clears
+// the dirty flag of each row it remembers, so it must be the only reader
+// of the row dirty flags of the render states it draws, and each must
+// follow the rules of Links. It forgets a render state's rows when the
+// render state is drawn from another terminal or for another scope, with
+// links or without when it was drawn the other way, into a rectangle of
+// another size, is wholly redrawn (another screen, a resize, scrolling:
+// whatever libghostty marks RenderStateDirtyFull), or hasn't been drawn
+// for keepFrames frames, and when Invalidate is called; and a scope's
+// links when they are no longer drawn. A row it doesn't remember is read
+// whatever its flag says.
 //
 // Lookups have a budget per frame: see Pending.
 type PaneDrawer struct {
@@ -123,6 +143,10 @@ type PaneDrawer struct {
 	budget  int    // left in this frame
 	pending bool   // a Draw in this frame left rows unlooked
 	looked  bool   // this Draw looked links up
+
+	// reread makes every Draw read every row and remember none, as the
+	// drawer did before it kept rows: tests compare the two.
+	reread bool
 }
 
 // NewPaneDrawer allocates a drawer.
@@ -147,6 +171,18 @@ func NewPaneDrawer() (*PaneDrawer, error) {
 func (d *PaneDrawer) Close() {
 	d.rows.Close()
 	d.cells.Close()
+}
+
+// Invalidate forgets every row the drawer remembers, so each Draw after
+// it reads its rows afresh. The links of the scopes stay, so a URI keeps
+// its *Link. A nil drawer does nothing.
+func (d *PaneDrawer) Invalidate() {
+	if d == nil {
+		return
+	}
+	for _, st := range d.states {
+		clear(st.rows)
+	}
 }
 
 // Pending reports whether a Draw since the last call left rows without
@@ -191,7 +227,10 @@ func (d *PaneDrawer) Pending() bool {
 // cells of one scope with the same URI share a Link, whose id trex makes.
 // A row whose links are not known and that the frame has no budget left
 // for, once the Draw has looked a row up, is drawn without links (see
-// Pending).
+// Pending), and so is one while links.Held.
+//
+// A row the drawer remembers from an earlier Draw of rs (see PaneDrawer)
+// is copied from what it remembers; any other is read from rs.
 func (d *PaneDrawer) Draw(f *Frame, rs *libghostty.RenderState, x0, y0, w, h int, focused bool, links Links) (Cursor, error) {
 	f.Fill(x0, y0, w, h, blank)
 	if err := rs.RowIterator(d.rows); err != nil {
@@ -199,59 +238,33 @@ func (d *PaneDrawer) Draw(f *Frame, rs *libghostty.RenderState, x0, y0, w, h int
 	}
 	d.draw++
 	d.looked = false
-	st, sl, err := d.begin(rs, links)
+	st, sl, err := d.begin(rs, links, w, h)
 	if err != nil {
 		return Cursor{}, err
 	}
 	y := 0
 	for d.rows.Next() && y < h {
-		if err := d.rows.Cells(d.cells); err != nil {
-			return Cursor{}, err
-		}
-		// Only a row with a link costs more than this check.
-		vy, linked, err := d.linkedRow(links)
+		id, err := d.rows.ID()
 		if err != nil {
 			return Cursor{}, err
 		}
-		var (
-			id            libghostty.RenderStateRowID
-			cached, fresh []*Link
-		)
-		if linked {
-			if id, cached, fresh, err = d.rowCache(st, w); err != nil {
-				return Cursor{}, err
-			}
+		dirty, err := d.rows.Dirty()
+		if err != nil {
+			return Cursor{}, err
 		}
-		x := 0
-		for d.cells.Next() && x < w {
-			c, hasLink, err := d.cell(fresh != nil)
-			if err != nil {
-				return Cursor{}, err
-			}
-			if c.Width != 0 {
-				switch {
-				case cached != nil:
-					if c.Link = cached[x]; c.Link != nil {
-						c.Link.used = d.draw
-					}
-				case hasLink:
-					c.Link = d.link(sl, links.Term, x, vy)
-					fresh[x] = c.Link
+		if r := st.rows[id]; r != nil && !dirty && !d.reread {
+			r.draw = d.draw
+			for _, l := range r.links {
+				if l != nil {
+					l.used = d.draw
 				}
-				if c.Width == 2 && x+1 >= w {
-					c = Cell{Text: " ", Width: 1, Style: c.Style, Link: c.Link}
-				}
-				f.Set(x0+x, y0+y, c)
 			}
-			x++
+			putRow(f, x0, y0+y, r)
+			y++
+			continue
 		}
-		if fresh != nil {
-			// The row's links are known: they hold until it changes.
-			st.rows[id] = &knownRow{links: fresh, draw: d.draw}
-			if err := d.rows.SetDirty(false); err != nil {
-				delete(st.rows, id)
-				return Cursor{}, err
-			}
+		if err := d.readRow(f, st, sl, id, x0, y0+y, w, links); err != nil {
+			return Cursor{}, err
 		}
 		y++
 	}
@@ -267,43 +280,132 @@ func (d *PaneDrawer) Draw(f *Frame, rs *libghostty.RenderState, x0, y0, w, h int
 	return cur, nil
 }
 
-// begin returns the known rows of rs and the links of links.Scope for a
-// Draw, or nil if links has no terminal. It forgets rs's rows if they
-// could be wrong now or could hold links the scope forgot: rs was drawn
-// from another terminal, for another scope, or without links; it was
-// wholly redrawn (another screen, whose rows can have the old ones'
-// ids); or the scope was last drawn from another render state, whose
-// rows it forgets too.
-func (d *PaneDrawer) begin(rs *libghostty.RenderState, links Links) (*stateLinks, *scopeLinks, error) {
-	if links.Term == nil {
-		// A backstop: the Draw leaves rs's row flags set, so the next
-		// Draw with links would look its changed rows up anyway.
-		delete(d.states, rs)
-		return nil, nil, nil
+// putRow sets the cells of r, a row the drawer built, in row y of f
+// from column x0, over cells Draw has blanked, as Set would one by one.
+func putRow(f *Frame, x0, y int, r *knownRow) {
+	if r.plain && x0 >= 0 && y >= 0 && y < f.H && x0+len(r.cells) <= f.W {
+		// The cells after them, and the one before, are as Set left
+		// them when Draw blanked the row, and these change neither.
+		copy(f.Cells[y*f.W+x0:], r.cells)
+		return
 	}
+	for x, c := range r.cells {
+		if c.Width != 0 {
+			f.Set(x0+x, y, c)
+		}
+	}
+}
+
+// TODO: a row is read cell by cell, about four cgo calls a cell, so
+// the row the cursor is on costs its whole width at every echo; and
+// libghostty marks every row dirty when the screen scrolls (whatever
+// RenderStateDirtyFull covers), so a flood rereads every row each
+// frame, as before rows were kept. A row-wide getter (as AppendText
+// is for text) would cut both.
+//
+// readRow reads the current row, id, from the render state into row y
+// of f from column x0, at most w cells, looking its links up if it may
+// have any and the frame allows (rowCache), and remembers it in st,
+// clearing its dirty flag, unless it was drawn without links it has.
+func (d *PaneDrawer) readRow(f *Frame, st *stateLinks, sl *scopeLinks, id libghostty.RenderStateRowID, x0, y, w int, links Links) error {
+	if err := d.rows.Cells(d.cells); err != nil {
+		return err
+	}
+	// Only a row with a link costs more than this check.
+	vy, linked, err := d.linkedRow(links)
+	if err != nil {
+		return err
+	}
+	var fresh []*Link
+	if linked {
+		fresh = d.rowCache(w, links.Held)
+	}
+	var row []Cell
+	if r := st.rows[id]; r != nil && cap(r.cells) >= w {
+		row = r.cells[:0] // the row's old cells are no longer drawn: reuse them
+	} else {
+		row = make([]Cell, 0, w)
+	}
+	x := 0
+	for d.cells.Next() && x < w {
+		c, hasLink, err := d.cell(fresh != nil)
+		if err != nil {
+			return err
+		}
+		if c.Width != 0 {
+			if hasLink {
+				c.Link = d.link(sl, links.Term, x, vy)
+				fresh[x] = c.Link
+			}
+			if c.Width == 2 && x+1 >= w {
+				c = Cell{Text: " ", Width: 1, Style: c.Style, Link: c.Link}
+			}
+			f.Set(x0+x, y, c)
+		}
+		row = append(row, c)
+		x++
+	}
+	plain := true
+	for i, c := range row {
+		switch {
+		case c.Width == 2 && (i+1 >= len(row) || row[i+1].Width != 0):
+			plain = false
+		case c.Width == 0 && (i == 0 || row[i-1].Width != 2):
+			plain = false
+		case c.Width == 0:
+			row[i] = Cell{Width: 0, Style: row[i-1].Style, Link: row[i-1].Link} // as Set makes it
+		}
+	}
+	if linked && fresh == nil || d.reread {
+		// Left dirty, so a later Draw reads it again, links and all.
+		delete(st.rows, id)
+		return nil
+	}
+	st.rows[id] = &knownRow{cells: row, links: fresh, draw: d.draw, plain: plain}
+	if err := d.rows.SetDirty(false); err != nil {
+		delete(st.rows, id)
+		return err
+	}
+	return nil
+}
+
+// begin returns the rows remembered of rs for a Draw into a w×h
+// rectangle, and the links of links.Scope, nil if links has no terminal.
+// It forgets rs's rows if they could be wrong now or could hold links
+// the scope forgot: rs was drawn from another terminal, for another
+// scope, with links or without when it was drawn the other way, or into
+// a rectangle of another size; it was wholly redrawn (another screen,
+// whose rows can have the old ones' ids); or the scope was last drawn
+// from another render state, whose rows it forgets too.
+func (d *PaneDrawer) begin(rs *libghostty.RenderState, links Links, w, h int) (*stateLinks, *scopeLinks, error) {
 	dirty, err := rs.Dirty()
 	if err != nil {
 		return nil, nil, err
-	}
-	sl := d.scopes[links.Scope]
-	if sl == nil {
-		sl = &scopeLinks{links: map[string]*Link{}, raw: map[string]*rawLink{}}
-		d.scopes[links.Scope] = sl
 	}
 	st := d.states[rs]
 	if st == nil {
 		st = &stateLinks{rows: map[libghostty.RenderStateRowID]*knownRow{}}
 		d.states[rs] = st
 	}
-	if sl.last != rs {
-		if o := d.states[sl.last]; o != nil && o.scope == links.Scope {
-			clear(o.rows)
+	var sl *scopeLinks
+	if links.Term != nil {
+		sl = d.scopes[links.Scope]
+		if sl == nil {
+			sl = &scopeLinks{links: map[string]*Link{}, raw: map[string]*rawLink{}}
+			d.scopes[links.Scope] = sl
 		}
-		clear(st.rows)
+		if sl.last != rs {
+			if o := d.states[sl.last]; o != nil && o.scope == links.Scope {
+				clear(o.rows)
+			}
+			clear(st.rows)
+		}
+		sl.last, sl.frame = rs, d.frame
 	}
-	// Another scope's rows hold its links. Another terminal, and a full
-	// redraw, are backstops: libghostty marks every row dirty for both.
-	if st.term != links.Term || st.scope != links.Scope || dirty == libghostty.RenderStateDirtyFull {
+	// Another scope's rows hold its links, and rows drawn without links
+	// have none. Another terminal, and a full redraw, are backstops:
+	// libghostty marks every row dirty for both.
+	if st.term != links.Term || st.scope != links.Scope || st.w != w || st.h != h || dirty == libghostty.RenderStateDirtyFull {
 		clear(st.rows)
 	}
 	if dirty == libghostty.RenderStateDirtyFull {
@@ -312,49 +414,40 @@ func (d *PaneDrawer) begin(rs *libghostty.RenderState, links Links) (*stateLinks
 			return nil, nil, err
 		}
 	}
-	st.term, st.scope, st.frame = links.Term, links.Scope, d.frame
-	sl.last, sl.frame = rs, d.frame
+	st.term, st.scope, st.w, st.h, st.frame = links.Term, links.Scope, w, h, d.frame
 	return st, sl, nil
 }
 
-// rowCache returns the current row's id and either its known links, if
-// the row is clean and they cover w columns, or a slice for the links
-// the Draw is to look up, if the frame has budget left or the Draw has
-// looked no row up yet. With neither,
-// the row is drawn without links and left dirty for a later frame.
-func (d *PaneDrawer) rowCache(st *stateLinks, w int) (id libghostty.RenderStateRowID, cached, fresh []*Link, err error) {
-	if id, err = d.rows.ID(); err != nil {
-		return id, nil, nil, err
-	}
-	dirty, err := d.rows.Dirty()
-	if err != nil {
-		return id, nil, nil, err
-	}
-	if r := st.rows[id]; r != nil && !dirty && len(r.links) >= w {
-		// Keep only the columns drawn, whose links the scope keeps.
-		r.links, r.draw = r.links[:w], d.draw
-		return id, r.links, nil, nil
+// rowCache returns, for a row that has links and that the Draw reads, a
+// slice for the links of its w columns, which the Draw is to look up, if
+// the terminal shows what the render state holds (not held) and the
+// frame has budget left or the Draw has looked no row up yet; else nil,
+// and the row is drawn without links and left dirty for a later Draw.
+//
+// TODO: rows that changed just before a hold began, and were not drawn
+// since, show without their links until it ends (at most the client's
+// hold limit). Repro: a link printed and then 2026h in one write.
+func (d *PaneDrawer) rowCache(w int, held bool) []*Link {
+	if held {
+		return nil
 	}
 	if d.budget <= 0 && d.looked {
 		d.pending = true
-		return id, nil, nil, nil
+		return nil
 	}
 	d.looked = true
-	return id, nil, make([]*Link, w), nil
+	return make([]*Link, w)
 }
 
 // end forgets the rows of st the Draw didn't draw, and if it looked links
 // up, the links of sl it didn't draw.
 func (d *PaneDrawer) end(st *stateLinks, sl *scopeLinks) {
-	if st == nil {
-		return
-	}
 	for id, r := range st.rows {
 		if r.draw != d.draw {
 			delete(st.rows, id)
 		}
 	}
-	if !d.looked {
+	if !d.looked || sl == nil {
 		return
 	}
 	for k, r := range sl.raw {
@@ -730,9 +823,15 @@ func convertColor(c libghostty.StyleColor) Color {
 	return Color{}
 }
 
+// shape is the DECSCUSR shape for a pane's cursor style and blink. A
+// hollow block, which no DECSCUSR selects, is the pane's default style
+// (package pane makes it so, from a snapshot or after DECSCUSR 0): its
+// program set no shape, and the outer terminal shows its own (0).
 func shape(s libghostty.CursorStyle, blink bool) CursorShape {
 	var n CursorShape
 	switch s {
+	case libghostty.CursorStyleBlockHollow:
+		return 0
 	case libghostty.CursorStyleUnderline:
 		n = 3
 	case libghostty.CursorStyleBar:

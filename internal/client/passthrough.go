@@ -127,7 +127,7 @@ func (c *Client) flushOOB(now time.Time) error {
 			c.mouseFlushed(seq, err, now)
 		}
 		if err != nil {
-			c.r.Invalidate()
+			c.invalidate()
 			if terminalGone(err) {
 				return fmt.Errorf("passthrough %v: %w", k, err)
 			}

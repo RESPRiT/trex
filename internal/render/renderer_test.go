@@ -208,10 +208,10 @@ func TestFilteredCellRepositions(t *testing.T) {
 		{"a soft hyphen dropped", true, []Cell{{Text: "\u00ad", Width: 1}, {Text: "x", Width: 1}}, " \x1b[1;2Hx"},
 		{"a soft hyphen kept", false, []Cell{{Text: "\u00ad", Width: 1}, {Text: "x", Width: 1}}, " \x1b[1;2Hx"},
 		{"a zero-width space kept", false, []Cell{{Text: "a", Width: 1}, {Text: "\u200b", Width: 1}, {Text: "x", Width: 1}}, "a \x1b[1;3Hx"},
-		{"clean single code points", true, []Cell{{Text: "a", Width: 1}, {Text: "م", Width: 1}, {Text: "日", Width: 2}, {Text: "\U0001F600", Width: 2}, {Text: "x", Width: 1}}, "aم日\U0001F600x"},
+		{"clean single code points", true, []Cell{{Text: "a", Width: 1}, {Text: "م", Width: 1}, {Text: "日", Width: 2}, {Text: "\U0001F600", Width: 2}, {Text: "x", Width: 1}}, "aم日\U0001F600\x1b[1;7Hx"}, // an emoji's width is uncertain: x is placed
 		{"a hieroglyph format control", true, []Cell{{Text: "\U00013430", Width: 1}, {Text: "x", Width: 1}}, " \x1b[1;2Hx"},
 		{"one after a hieroglyph", true, []Cell{{Text: "\U00013000\U00013431", Width: 1}, {Text: "x", Width: 1}}, " \x1b[1;1H\U00013000\U00013431\x1b[1;2Hx"},
-		{"format characters glibc gives a column", true, []Cell{{Text: "\u0600", Width: 1}, {Text: "\u06dd", Width: 1}, {Text: "\u070f", Width: 1}, {Text: "\u0890", Width: 1}, {Text: "\u08e2", Width: 1}, {Text: "\U000110BD", Width: 1}, {Text: "\U000110CD", Width: 1}, {Text: "x", Width: 1}}, "\u0600\u06dd\u070f\u0890\u08e2\U000110BD\U000110CDx"},
+		{"format characters glibc gives a column", true, []Cell{{Text: "\u0600", Width: 1}, {Text: "\u06dd", Width: 1}, {Text: "\u070f", Width: 1}, {Text: "\u0890", Width: 1}, {Text: "\u08e2", Width: 1}, {Text: "\U000110BD", Width: 1}, {Text: "\U000110CD", Width: 1}, {Text: "x", Width: 1}}, "\u0600\x1b[1;2H\u06dd\x1b[1;3H\u070f\x1b[1;4H\u0890\x1b[1;5H\u08e2\x1b[1;6H\U000110BD\x1b[1;7H\U000110CD\x1b[1;8Hx"}, // a column to glibc, none to Unicode: each next cell is placed
 		{"a flag", true, []Cell{{Text: flagScotland, Width: 2}, {Text: "x", Width: 1}}, flagScotland + "\x1b[1;3Hx"},
 	} {
 		setDropLocal(t, tc.drop)
@@ -310,7 +310,7 @@ func TestEmptiedWideCellCoversBoth(t *testing.T) {
 	prev := NewFrame(10, 1)
 	prev.Text(0, 0, "abc", Style{})
 	got := drawCells(t, prev, Cell{Text: "\u2067", Width: 2}, Cell{Text: "c", Width: 1})
-	if !strings.Contains(got, "\x1b[1;1H\x1b[0m  \x1b[0m") {
+	if !strings.Contains(got, "\x1b[1;1H  \x1b[?2026l") {
 		t.Errorf("wrote %q", got)
 	}
 }
@@ -1252,12 +1252,18 @@ func TestClassesAgainstOracle(t *testing.T) {
 	}
 }
 
-// Not handled, pinned so a change is noticed: a cell ending in a Prepend
-// code point (UAX #29 GB9b), in a pane with clustering off, followed by
-// a wide character or another Prepend, makes libghostty with clustering
-// on join the two, and the rest of the row lands a column to the left.
-// Before a narrow letter it joins too, but draws the cluster over both
-// columns, so nothing moves; before ASCII it joins nothing.
+// Pinned so a change is noticed: a cell ending in a Prepend code point
+// (UAX #29 GB9b), in a pane with clustering off, followed by a wide
+// character or another Prepend, makes libghostty with clustering on
+// join the two, and the rest of the row would land a column to the
+// left. A Prepend code point has no width to Unicode, so the cell after
+// such a cell is placed explicitly (Renderer.uncertain): a following
+// Prepend or emoji, itself uncertain, then shifts nothing after it. A
+// following wide character still does (not handled): it joins the cell
+// before wherever it is placed, and the cell after it, trusted, follows
+// the cursor a column to the left. Before a narrow letter it joins too,
+// but draws the cluster over both columns; before ASCII it joins
+// nothing.
 func TestPrependShifts(t *testing.T) {
 	d := newDrawer(t)
 	for _, tc := range []struct {
@@ -1266,9 +1272,9 @@ func TestPrependShifts(t *testing.T) {
 	}{
 		{"\u0600x|", 0},
 		{"\u0600\u65e5|", 1},
-		{"\u0600\u0600x|", 1},
+		{"\u0600\u0600x|", 0},
 		{"\u0600\u0915|", 0},
-		{"\u0600\U0001F600|", 1},
+		{"\u0600\U0001F600|", 0},
 		{"\u0d4ex|", 0},
 		{"\u0d4e\u65e5|", 1},
 		{"\u06dd\u65e5|", 1},

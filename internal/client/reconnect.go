@@ -259,6 +259,7 @@ func (c *Client) handleAttempt(a attempt) {
 // the fresh view, decides which modes go.
 func (c *Client) reattach(a attempt) {
 	c.setLink(a.link, a.clientID)
+	c.pd.Invalidate() // when unsure, read the panes again: a reconnect is rare
 	c.rc.down = false
 	c.rc.upSince = time.Now()
 	v := a.view

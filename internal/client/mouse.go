@@ -2,7 +2,6 @@ package client
 
 import (
 	"log"
-	"maps"
 	"strings"
 	"time"
 
@@ -970,16 +969,11 @@ func (c *Client) forwardMouse(me *mouseEvent) {
 		if !c.mouseFresh(block) || !c.wouldReport(block, me) {
 			return
 		}
-		// use's applyView marks the frame dirty whether or not anything
-		// shown changed; what its claims change comes back as a view,
-		// which redraws. So a notch the program gets draws nothing,
-		// unless use changed the layout or the panes (it gives failed
-		// streams another try, say): then the frame stays dirty.
-		dirty, lay, panes, w, h := c.dirty, c.lay, maps.Clone(c.panes), c.w, c.h
+		// use marks the frame dirty only if it changed something
+		// shown, so a notch the program gets draws nothing, unless use
+		// changed the layout or the panes (it gives failed streams
+		// another try, say).
 		c.use()
-		if !dirty && c.w == w && c.h == h && maps.Equal(panes, c.panes) && lay.Equal(c.lay) {
-			c.dirty = false
-		}
 	}
 	c.sendMouse(me)
 }

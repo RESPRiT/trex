@@ -75,6 +75,15 @@ type Frame struct {
 	Cursor Cursor
 }
 
+// Clear makes every cell of f blank and hides its cursor, as NewFrame
+// returns it.
+func (f *Frame) Clear() {
+	for i := range f.Cells {
+		f.Cells[i] = blank
+	}
+	f.Cursor = Cursor{}
+}
+
 // NewFrame returns a blank frame.
 func NewFrame(w, h int) *Frame {
 	f := &Frame{W: w, H: h, Cells: make([]Cell, w*h)}
@@ -161,11 +170,32 @@ func (f *Frame) Text(x, y int, s string, st Style) int {
 	return x
 }
 
-// Fill fills a rectangle with c.
+// Fill fills a rectangle with c, as Set would cell by cell.
 func (f *Frame) Fill(x, y, w, h int, c Cell) {
-	for j := y; j < y+h; j++ {
-		for i := x; i < x+w; i++ {
-			f.Set(i, j, c)
+	if c.Width != 1 {
+		for j := y; j < y+h; j++ {
+			for i := x; i < x+w; i++ {
+				f.Set(i, j, c)
+			}
+		}
+		return
+	}
+	// A narrow cell: Set's repairs matter only at the edges of each row,
+	// since every cell between is overwritten.
+	i0, i1 := max(x, 0), min(x+w, f.W)
+	if i0 >= i1 {
+		return
+	}
+	for j := max(y, 0); j < min(y+h, f.H); j++ {
+		row := f.Cells[j*f.W : (j+1)*f.W]
+		if i0 > 0 && row[i0].Width == 0 && row[i0-1].Width == 2 {
+			row[i0-1] = spaceFor(row[i0-1])
+		}
+		if i1 < f.W && row[i1].Width == 0 && row[i1-1].Width == 2 {
+			row[i1] = spaceFor(row[i1-1])
+		}
+		for i := i0; i < i1; i++ {
+			row[i] = c
 		}
 	}
 }

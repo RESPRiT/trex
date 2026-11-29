@@ -267,6 +267,7 @@ func TestStopSignalHangup(t *testing.T) {
 				c, _, l := loopClient(t)
 				scr := &failScreen{}
 				c.r = scr
+				c.lastFrame = time.Now() // as if a frame was just drawn: the next waits frameGap
 				sigs := make(chan os.Signal, 1)
 				_, finished := startLoopSignals(t, c, nil, sigs)
 				synctest.Wait()
@@ -316,6 +317,7 @@ func TestDrawTerminalGone(t *testing.T) {
 					scr.beforeFail = func() { sigs <- syscall.SIGHUP }
 				}
 				c.r = scr
+				c.lastFrame = time.Now() // as if a frame was just drawn: the next waits frameGap
 				_, finished := startLoopSignals(t, c, nil, sigs)
 				synctest.Wait()
 				o := &fakeOverlay{}

@@ -39,7 +39,12 @@ func (c *Client) draw() error {
 // frame composites panes (or their modes), borders, the status line, and
 // the overlay, in that order; a message is drawn again over the overlay.
 func (c *Client) frame() (*render.Frame, error) {
-	f := render.NewFrame(c.w, c.h)
+	var f *render.Frame
+	if s, ok := c.r.(frameSpares); ok {
+		f = s.Spare(c.w, c.h)
+	} else {
+		f = render.NewFrame(c.w, c.h)
+	}
 	win := c.activeWindow()
 	var cursor render.Cursor
 	c.focusWarn = focusShown
@@ -103,6 +108,13 @@ func (c *Client) frame() (*render.Frame, error) {
 		f.Cursor.Visible = false
 	}
 	return f, nil
+}
+
+// frameSpares is a screen that hands back frames it no longer reads
+// (render.Renderer.Spare), so a frame costs no allocation; with any
+// other screen each frame is new.
+type frameSpares interface {
+	Spare(w, h int) *render.Frame
 }
 
 // drawLayout draws the window's layout (c.lay) into f: the tiled panes
@@ -320,15 +332,20 @@ func (c *Client) drawPane(f *render.Frame, lp *layout.Pane, win *rex.Window, cur
 	case ps.err != nil:
 		f.Text(r.X, r.Y, cutText("error: "+ps.err.Error(), r.W), styleDim)
 	default:
-		if err := ps.p.Render.Update(ps.p.Term); err != nil {
-			return err
+		// While the program holds its output, Render keeps the frame it
+		// held (pane.Pane.HoldSince), and so does the cursor read from it.
+		hold := held(ps.p, time.Now())
+		if !hold {
+			if err := ps.p.Render.Update(ps.p.Term); err != nil {
+				return err
+			}
 		}
 		// TODO: a mirror larger than its pane (another client sized it,
 		// window-size manual) is cut to its top-left, so its cursor row
 		// can be out of sight, where tmux would follow the cursor. Repro:
 		// a 60x20 client under manual views a pane a 100x30 client sized,
 		// after `seq 40` there: the prompt is below the last row shown.
-		cur, err := c.pd.Draw(f, ps.p.Render, r.X, r.Y, r.W, r.H, focused, render.Links{Term: ps.p.Term, Scope: lp.BlockID})
+		cur, err := c.pd.Draw(f, ps.p.Render, r.X, r.Y, r.W, r.H, focused, render.Links{Term: ps.p.Term, Scope: lp.BlockID, Held: hold})
 		if err != nil {
 			return err
 		}
@@ -397,4 +414,65 @@ func (c *Client) statusModel() status.Model {
 		m.Indicators = append(m.Indicators, c.prefixShown())
 	}
 	return m
+}
+
+// syncHoldMax is how long, at most, a pane keeps showing the frame its
+// program held when it began synchronized output (mode 2026, a render
+// hold: see pane.Pane.HoldSince), so a program that dies in the middle
+// of an update can't freeze its pane: after it the pane shows its output
+// as it comes, until the program starts another hold. libghostty sets no
+// limit and asks for one. 1 s is Ghostty's, the terminal libghostty
+// comes from: it resets the mode a second after the program set it
+// (sync_reset_ms in src/termio/Thread.zig, at the commit the Makefile
+// pins). The synchronized output spec (contour-terminal/vt-extensions)
+// sets none, saying there is no consensus. A variable so tests can name
+// it.
+//
+// TODO: the limit runs from the hold's start, a transition; Ghostty
+// restarts its timer at every 2026h, a repeated one included, so a
+// program that repeats 2026h within one update is held longer there.
+var syncHoldMax = time.Second
+
+// held reports whether p's program holds its output and p keeps showing
+// the frame it held, at now: since less than syncHoldMax.
+func held(p *pane.Pane, now time.Time) bool {
+	return p != nil && !p.HoldSince.IsZero() && now.Sub(p.HoldSince) < syncHoldMax
+}
+
+// TODO: the timer isn't stopped at exit or at a session switch (firing
+// then only marks the frame dirty), and a hold given up on leaves
+// HoldSince set until the program ends the hold, so each later firing
+// counts it as run out again and redraws once more.
+//
+// armHoldTimer arms the timer that redraws when the first hold still
+// honoured passes syncHoldMax, unless it is armed already. When it fires
+// it redraws if some hold has run out (a hold that ended by itself drew
+// its frame then), and arms itself for the next.
+func (c *Client) armHoldTimer() {
+	if c.holdTimer != nil {
+		return
+	}
+	now := time.Now()
+	var first time.Time
+	for _, ps := range c.panes {
+		if held(ps.p, now) {
+			if end := ps.p.HoldSince.Add(syncHoldMax); first.IsZero() || end.Before(first) {
+				first = end
+			}
+		}
+	}
+	if first.IsZero() {
+		return
+	}
+	c.holdTimer = c.after(first.Sub(now), func() {
+		c.holdTimer = nil
+		now := time.Now()
+		for _, ps := range c.panes {
+			if ps.p != nil && !ps.p.HoldSince.IsZero() && !held(ps.p, now) {
+				c.dirty = true
+				break
+			}
+		}
+		c.armHoldTimer()
+	})
 }

@@ -264,8 +264,8 @@ func TestTitleSendError(t *testing.T) {
 			onLoop(t, c, func() { n = scr.invalidated - invalidated })
 			return n
 		}
-		settle(3 * time.Second)
-		if n := attempts(); n != 3 { // at 0, 1 and 2 s, each a frame late
+		settle(3*time.Second - 20*time.Millisecond)
+		if n := attempts(); n != 3 { // at 0, 1 and 2 s, each frame at once
 			t.Errorf("%d attempts in 3 s, want 3", n)
 		}
 		onLoop(t, c, func() { scr.sendErr = nil })
@@ -345,13 +345,12 @@ func TestOutboxEarliestArms(t *testing.T) {
 			t.Fatalf("by %v: sent %q, want the copy alone", time.Since(start), got)
 		}
 		// The retry is due titleRetry after the first frame's failure, and
-		// its frame comes a frame later.
-		time.Sleep(titleRetry - time.Since(start))
-		settle(10 * time.Millisecond)
+		// its frame comes at once.
+		settle(titleRetry - 10*time.Millisecond - time.Since(start))
 		if got := sentOn(t, c); len(got) != 1 {
 			t.Fatalf("by %v: sent %q, want the retry not yet", time.Since(start), got)
 		}
-		settle(10 * time.Millisecond)
+		settle(20 * time.Millisecond)
 		if got := sentOn(t, c); len(got) != 2 || got[1] != render.TitlePush+titleSeq("work:0:one-10") {
 			t.Errorf("by %v: sent %q, want the title retried", time.Since(start), got)
 		}

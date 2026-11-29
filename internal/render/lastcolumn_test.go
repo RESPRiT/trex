@@ -481,6 +481,15 @@ func TestLastColumnSweep(t *testing.T) {
 // a wide one's left of it, or one with a single code point left; a
 // wide one joining the cell before it is erased too.
 func TestLastColumnBytes(t *testing.T) {
+	// A full redraw hides the cursor and ends with a reset; a diff
+	// leaves the cursor hidden, and the style default, as the frame
+	// before left them.
+	frameBytes := func(full bool, cells string) string {
+		if full {
+			return "\x1b[?2026h\x1b[?25l" + cells + "\x1b[0m\x1b[?2026l"
+		}
+		return "\x1b[?2026h" + cells + "\x1b[?2026l"
+	}
 	family := "\U0001F468‍\U0001F469‍\U0001F467‍\U0001F466"
 	for _, tc := range []struct {
 		name  string
@@ -489,30 +498,30 @@ func TestLastColumnBytes(t *testing.T) {
 		want  string // what the diff writes, or "" for no CSI K
 	}{
 		{"a narrow cluster ending next to the last cell", []Cell{{Text: "x", Width: 1}, {Text: "é", Width: 1}, {Text: ">", Width: 1}}, false,
-			"\x1b[1;6H\x1b[0m\x1b[Ké\x1b[1;7H>"},
+			"\x1b[1;6H\x1b[Ké\x1b[1;7H>"},
 		{"a wide one", []Cell{{Text: family, Width: 2}, {}, {Text: ">", Width: 1}}, false,
-			"\x1b[1;5H\x1b[0m\x1b[K" + family + "\x1b[1;7H>"},
+			"\x1b[1;5H\x1b[K" + family + "\x1b[1;7H>"},
 		{"a wide one ending in the last column", []Cell{{Text: "x", Width: 1}, {Text: "1️⃣", Width: 2}, {}}, false,
-			"\x1b[1;6H\x1b[0m\x1b[K1️⃣"},
+			"\x1b[1;6H\x1b[K1️⃣"},
 		{"a cluster in the last column", []Cell{{Text: "x", Width: 1}, {Text: "x", Width: 1}, {Text: "é", Width: 1}}, false, ""},
 		{"a cluster ending two before it", []Cell{{Text: "é", Width: 1}, {Text: "x", Width: 1}, {Text: ">", Width: 1}}, false, ""},
 		{"one code point", []Cell{{Text: "x", Width: 1}, {Text: "é", Width: 1}, {Text: ">", Width: 1}}, false, ""},
 		{"a wide one of one code point", []Cell{{Text: "日", Width: 2}, {}, {Text: ">", Width: 1}}, false, ""},
 		{"a full redraw", []Cell{{Text: family, Width: 2}, {}, {Text: ">", Width: 1}}, true, ""},
 		{"a filtered keycap in the second-to-last column", []Cell{{Text: "x", Width: 1}, {Text: "1️⃣‮", Width: 2}, {}}, false,
-			"\x1b[1;6H\x1b[0m\x1b[K  \x1b[1;6H\x1b[K1️⃣"},
+			"\x1b[1;6H\x1b[K  \x1b[1;6H\x1b[K1️⃣"},
 		{"in a full redraw", []Cell{{Text: "x", Width: 1}, {Text: "1️⃣‮", Width: 2}, {}}, true,
 			linkClose + "\x1b[0m\x1b[H\x1b[2J\x1b[1;1Habcdx  \x1b[1;6H\x1b[K1️⃣"},
 		{"a filtered keycap ending next to the last cell", []Cell{{Text: "1️⃣‮", Width: 2}, {}, {Text: ">", Width: 1}}, false,
-			"\x1b[1;5H\x1b[0m\x1b[K  \x1b[1;5H1️⃣\x1b[1;7H>"},
+			"\x1b[1;5H\x1b[K  \x1b[1;5H1️⃣\x1b[1;7H>"},
 		{"a filtered narrow cluster ending next to it", []Cell{{Text: "x", Width: 1}, {Text: "é‮", Width: 1}, {Text: ">", Width: 1}}, false,
-			"\x1b[1;6H\x1b[0m\x1b[K \x1b[1;6Hé\x1b[1;7H>"},
+			"\x1b[1;6H\x1b[K \x1b[1;6Hé\x1b[1;7H>"},
 		{"a filtered keycap left of the last cell", []Cell{{Text: "1️⃣‮", Width: 2}, {}, {Text: ">", Width: 1}}, true,
 			linkClose + "\x1b[0m\x1b[H\x1b[2J\x1b[1;1Habcd  \x1b[1;5H1️⃣\x1b[1;7H>"},
 		{"a filtered wide cell of one code point there", []Cell{{Text: "x", Width: 1}, {Text: "日‮", Width: 2}, {}}, false,
-			"\x1b[1;6H\x1b[0m\x1b[K  \x1b[1;6H日"},
+			"\x1b[1;6H\x1b[K  \x1b[1;6H日"},
 		{"a wide cell there joining the one before", []Cell{{Text: "\U0001F468‍", Width: 2}, {}, {Text: "\U0001F469‍", Width: 2}, {}}, false,
-			"\x1b[1;4H\x1b[0m\U0001F468‍\x1b[1;6H\x1b[K  \x1b[1;6H\x1b[K\U0001F469‍"},
+			"\x1b[1;4H\U0001F468‍\x1b[1;6H\x1b[K  \x1b[1;6H\x1b[K\U0001F469‍"},
 		{"in a full redraw", []Cell{{Text: "\U0001F468‍", Width: 2}, {}, {Text: "\U0001F469‍", Width: 2}, {}}, true,
 			linkClose + "\x1b[0m\x1b[H\x1b[2J\x1b[1;1Habc\U0001F468‍\x1b[1;6H  \x1b[1;6H\x1b[K\U0001F469‍"},
 	} {
@@ -541,7 +550,7 @@ func TestLastColumnBytes(t *testing.T) {
 			if strings.Contains(got, "\x1b[K") {
 				t.Errorf("%s: wrote %q", tc.name, got)
 			}
-		} else if want := "\x1b[?2026h\x1b[?25l" + tc.want + "\x1b[0m\x1b[?2026l"; got != want {
+		} else if want := frameBytes(tc.full, tc.want); got != want {
 			t.Errorf("%s: wrote %q, want %q", tc.name, got, want)
 		}
 	}

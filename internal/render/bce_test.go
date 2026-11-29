@@ -798,9 +798,12 @@ func TestPaneBackgroundOnlyGetters(t *testing.T) {
 }
 
 // The packed layout costs an empty cell no allocation: an empty pane
-// allocates no more than a pane of text, and less than the getters.
+// allocates no more than a pane of text, and less than the getters. The
+// drawers read every row on every Draw (reread), as a Draw of rows that
+// changed does: an unchanged row isn't read at all.
 func TestPaneDrawAllocs(t *testing.T) {
 	packed, getters := drawers(t)
+	packed.reread, getters.reread = true, true
 	allocs := func(d *PaneDrawer, seq string) float64 {
 		term := paneTerm(t, 40, 10, seq)
 		rs, err := libghostty.NewRenderState()

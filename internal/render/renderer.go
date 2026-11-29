@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/clipperhouse/displaywidth"
 )
 
 // Renderer draws frames to the outer terminal.
@@ -15,6 +17,9 @@ type Renderer struct {
 	out  io.Writer
 	prev *Frame
 	buf  bytes.Buffer
+	// spare is the frame prev was before the last Draw, which the
+	// renderer no longer reads (see Spare).
+	spare *Frame
 
 	// Truecolor enables 24-bit color; otherwise RGB colors are reduced to
 	// the 256-color palette.
@@ -28,14 +33,26 @@ type Renderer struct {
 	// a sequence that turned it off didn't arrive whole.
 	mouseEver bool
 
-	// state of the outer terminal during a draw
+	// state of the outer terminal during a draw, and from one draw to
+	// the next: the cursor's position (-1 if unknown), the style and
+	// whether it is known, the hyperlink open (nil for none); whether
+	// the cursor shows and its shape, if known (shown and shapeKnown;
+	// not after Invalidate). cups counts the cursor moves a Draw wrote.
 	curX, curY int
 	style      Style
 	styleKnown bool
-	link       *Link // the hyperlink open in the outer terminal, or nil
+	link       *Link
+	shown      bool
+	shownKnown bool
+	shape      CursorShape
+	shapeKnown bool
+	cups       int
+	wide       bool // a Draw wrote a cell that isn't printable ASCII
+	wrote      bool // the last Draw wrote anything
 
-	text  []byte // scratch for a cell's filtered text
-	dirty []bool // the cells of a row Draw writes (dirtyRow)
+	framed bytes.Buffer // what a Draw writes: its cells (buf), framed
+	text   []byte       // scratch for a cell's filtered text
+	dirty  []bool       // the cells of a row Draw writes (dirtyRow)
 }
 
 // linkClose ends the hyperlink open in the outer terminal, if any.
@@ -57,7 +74,7 @@ func (r *Renderer) Enter() error {
 		r.mouseEver = true
 		_, err = io.WriteString(r.out, mouseOn)
 	}
-	r.prev = nil
+	r.Invalidate()
 	return err
 }
 
@@ -101,8 +118,27 @@ func (r *Renderer) Leave() error {
 	return err
 }
 
-// Invalidate forces the next Draw to repaint every cell.
+// Invalidate forces the next Draw to repaint every cell, and to set the
+// cursor's visibility and shape, whatever it last set.
 func (r *Renderer) Invalidate() { r.prev = nil }
+
+// Spare returns a blank w×h frame for the caller to draw the next frame
+// in: a frame the caller drew before, which the renderer no longer
+// reads, if one of that size is free, else a new one. The caller must
+// keep no frame it has drawn once it calls Spare: the frame may be one.
+func (r *Renderer) Spare(w, h int) *Frame {
+	f := r.spare
+	r.spare = nil
+	if f == nil || f.W != w || f.H != h || f == r.prev {
+		return NewFrame(w, h)
+	}
+	f.Clear()
+	return f
+}
+
+// Wrote reports whether the last Draw wrote anything: a frame the same
+// as the one before, cursor and all, writes nothing.
+func (r *Renderer) Wrote() bool { return r.wrote }
 
 // Send writes seq, an out-of-band control sequence such as OSC 52 (see
 // OSC52), a title or a bell, to the outer terminal now. It is the one way
@@ -155,20 +191,39 @@ func OSC52(sel string, data []byte) ([]byte, error) {
 // link open. A full redraw first closes any link, whatever the previous
 // frame left (after Invalidate the terminal's state is unknown), so none
 // is open across the clear.
+//
+// Every frame ends with the default style, so the next starts from it:
+// Send writes nothing that changes it. A full redraw ends with a reset
+// whatever the style, as it always did; a diff only if a cell left
+// another style.
+//
+// The cursor's visibility and shape are written only when they change,
+// and after Invalidate (a full redraw), when the terminal's are unknown.
+// A frame identical to the last writes nothing. Changed cells are
+// written inside synchronized output (mode 2026), with the cursor
+// hidden: a terminal without mode 2026 would otherwise show the cursor
+// jumping from cell to cell as they are written, and then to its place.
+// Except for the commonest frame, a typed character's echo: one run of
+// printable ASCII cells written from where the cursor shows, ending
+// where it is to show, is written as it is, with neither, as the
+// program wrote it, since the cursor moves along the run as the
+// program's own output moved it, on any terminal. Only printable ASCII
+// has a width every terminal agrees on: after any other cell the
+// renderer forgets where the cursor is, so the frame places it
+// explicitly, and so does the next frame before its first cell.
 func (r *Renderer) Draw(f *Frame) error {
 	b := &r.buf
 	b.Reset()
-	b.WriteString("\x1b[?2026h\x1b[?25l")
 	full := r.prev == nil || r.prev.W != f.W || r.prev.H != f.H
 	if full {
 		b.WriteString(linkClose + "\x1b[0m\x1b[H\x1b[2J")
 		r.styleKnown = true
 		r.style = Style{}
-	} else {
-		r.styleKnown = false
+		r.curX, r.curY = -1, -1
+		r.shownKnown, r.shapeKnown = false, false
 	}
 	r.link = nil // the previous frame closed its link
-	r.curX, r.curY = -1, -1
+	r.cups, r.wide = 0, false
 
 	if !full && cap(r.dirty) < f.W {
 		r.dirty = make([]bool, f.W)
@@ -202,21 +257,106 @@ func (r *Renderer) Draw(f *Frame) error {
 			r.writeText(c, f, i)
 		}
 	}
-
 	r.setLink(nil)
-	b.WriteString("\x1b[0m")
-	cur := f.Cursor
-	if cur.Visible && cur.X >= 0 && cur.Y >= 0 && cur.X < f.W && cur.Y < f.H {
-		r.writeCUP(cur.X, cur.Y)
-		b.WriteString("\x1b[")
-		r.writeInt(int(cur.Shape))
-		b.WriteString(" q\x1b[?25h")
+	if full || r.style != (Style{}) {
+		b.WriteString("\x1b[0m")
+		r.style = Style{}
 	}
-	b.WriteString("\x1b[?2026l")
+	if r.wide {
+		// The outer terminal may give a cell that isn't printable
+		// ASCII another width than libghostty did (an emoji such as
+		// U+2764, an East Asian ambiguous character, newer Unicode).
+		// Within the frame, the cell after such a cell is placed
+		// explicitly (uncertain, writeText); and since where the
+		// cursor ended is not known either, it is placed explicitly
+		// now and before the next frame's first cell. So a difference
+		// shifts no other cell, in this frame or a later one; only
+		// the cell itself may show wrongly, and box drawing, exempt,
+		// would shift a border.
+		r.curX = -1
+	}
 
+	cur := f.Cursor
+	show := cur.Visible && cur.X >= 0 && cur.Y >= 0 && cur.X < f.W && cur.Y < f.H
+	move := show && (r.curX != cur.X || r.curY != cur.Y)
+	reshape := show && (!r.shapeKnown || r.shape != cur.Shape)
+	toggle := !r.shownKnown || r.shown != show
+	if r.prev != f {
+		r.spare = r.prev
+	}
 	r.prev = f
-	_, err := r.out.Write(b.Bytes())
+	out := &r.framed
+	out.Reset()
+	switch {
+	case b.Len() == 0 && !move && !reshape && !toggle:
+		// Nothing changed.
+	case !full && r.cups == 0 && b.Len() > 0 && show && !move && !reshape && !toggle:
+		// One run of printable ASCII (else move: see r.wide) from the
+		// cursor to where it is to be: the echo. The cursor was shown,
+		// so the frame before left its position known.
+		out.Write(b.Bytes())
+	case b.Len() == 0:
+		// The cursor alone: one change at a time is never seen half done.
+		if !show {
+			out.WriteString("\x1b[?25l")
+		}
+		if move {
+			appendCUP(out, cur.X, cur.Y)
+		}
+		if reshape {
+			r.writeShape(out, cur.Shape)
+		}
+		if show && toggle {
+			out.WriteString("\x1b[?25h")
+		}
+	default:
+		out.WriteString("\x1b[?2026h")
+		if !r.shownKnown || r.shown {
+			out.WriteString("\x1b[?25l")
+		}
+		out.Write(b.Bytes())
+		if show {
+			if r.curX != cur.X || r.curY != cur.Y {
+				appendCUP(out, cur.X, cur.Y)
+			}
+			if reshape {
+				r.writeShape(out, cur.Shape)
+			}
+			out.WriteString("\x1b[?25h")
+		}
+		out.WriteString("\x1b[?2026l")
+	}
+	if show {
+		r.curX, r.curY = cur.X, cur.Y
+		r.shape, r.shapeKnown = cur.Shape, true
+	}
+	r.shown, r.shownKnown = show, true
+	r.wrote = out.Len() > 0
+	if !r.wrote {
+		return nil
+	}
+	_, err := r.out.Write(out.Bytes())
 	return err
+}
+
+// TODO: Draw compares every cell of the frame with the last (dirtyRow),
+// so an echo still costs time in proportion to the window's size, about
+// 40 µs at 200x60 on an M1, where the rows the panes changed would do.
+//
+// writeShape writes the DECSCUSR sequence for shape s to out.
+func (r *Renderer) writeShape(out *bytes.Buffer, s CursorShape) {
+	out.WriteString("\x1b[")
+	out.Write(strconv.AppendInt(out.AvailableBuffer(), int64(s), 10))
+	out.WriteString(" q")
+}
+
+// appendCUP writes the sequence that moves the cursor to (x, y) to out.
+func appendCUP(out *bytes.Buffer, x, y int) {
+	out.WriteString("\x1b[")
+	out.Write(strconv.AppendInt(out.AvailableBuffer(), int64(y+1), 10))
+	out.WriteByte(';')
+	out.Write(strconv.AppendInt(out.AvailableBuffer(), int64(x+1), 10))
+	out.WriteByte('H')
 }
 
 // writeText writes c's text, at the cursor, as appendCellText filters
@@ -261,6 +401,7 @@ func (r *Renderer) writeText(c Cell, f *Frame, i int) {
 		b.WriteByte(t[0])
 		return
 	}
+	r.wide = true
 	if t != "" && mayExtend(t[0]) && x > 0 {
 		if left := f.leftOf(i, x); mayJoin(left, t) && extendsLeft(left, t) {
 			r.writeChanged(c, x, y, f.W, true)
@@ -270,6 +411,7 @@ func (r *Renderer) writeText(c Cell, f *Frame, i int) {
 	if len(t) > 1 && t[0] >= utf8.RuneSelf {
 		if p, n := utf8.DecodeRuneInString(t); n == len(t) && plainRune(p) {
 			b.WriteString(t)
+			r.uncertain(p, c.Width)
 			return
 		}
 	}
@@ -322,6 +464,9 @@ func (r *Renderer) writeText(c Cell, f *Frame, i int) {
 		// joins whatever the last column held. A cell the filter
 		// changes writes blanks first: see writeChanged.
 		b.WriteString(t)
+		if runes == 1 {
+			r.uncertain(firstRune(t), c.Width)
+		}
 		if runes > 1 {
 			// The terminal may not give a cluster the width we
 			// do: place the next cell explicitly, so a row never
@@ -334,6 +479,32 @@ func (r *Renderer) writeText(c Cell, f *Frame, i int) {
 	// terminal may give no width.
 	r.writeChanged(c, x, y, f.W, false)
 }
+
+// uncertain notes, after a cell of one code point p that isn't
+// printable ASCII and that the frame gives width w, whether the outer
+// terminal may give it another width, and if so forgets the cursor's
+// column, so the next cell is placed explicitly. A width terminals
+// agree on is trusted: w is the code point's width by Unicode's East
+// Asian Width (displaywidth), and the property isn't Ambiguous (wide in
+// a CJK locale), and p is outside U+1F000 to U+1FFFF, the emoji and
+// symbol blocks whose widths changed between Unicode versions. That
+// keeps CJK, kana, Hangul and the narrow scripts as cheap as before (a
+// cursor move per cell would triple a screen of them), and catches an
+// emoji such as U+2764 that the inner terminal drew wide. Box drawing
+// (U+2500 to U+257F, Ambiguous) is trusted too, so a border costs no
+// cursor move per cell: a terminal that draws those wide breaks every
+// border whatever trex does.
+func (r *Renderer) uncertain(p rune, w uint8) {
+	switch {
+	case p >= 0x2500 && p <= 0x257f:
+	case p >= 0x1f000 && p <= 0x1ffff, int(w) != displaywidth.Rune(p), displaywidth.Rune(p) != wideAmbiguous.Rune(p):
+		r.curX = -1
+	}
+}
+
+// wideAmbiguous measures as a terminal in a CJK locale does, giving
+// East Asian Ambiguous characters two columns.
+var wideAmbiguous = displaywidth.Options{EastAsianWidth: true}
 
 // writeChanged writes c at (x, y), where the cursor is, in a row w
 // columns wide, by the rule for a cell the filter changes; if joining, c
@@ -462,8 +633,10 @@ func (r *Renderer) moveTo(x, y int) {
 	r.curX, r.curY = x, y
 }
 
-// writeCUP writes the sequence that moves the cursor to (x, y).
+// writeCUP writes the sequence that moves the cursor to (x, y), among a
+// Draw's cells.
 func (r *Renderer) writeCUP(x, y int) {
+	r.cups++
 	b := &r.buf
 	b.WriteString("\x1b[")
 	r.writeInt(y + 1)

@@ -75,7 +75,7 @@ func (c *Client) setClipboard(sel string, data []byte) error {
 	}
 	c.supersedeProgramCopies()
 	if err := c.r.Send(seq); err != nil {
-		c.r.Invalidate()
+		c.invalidate()
 		return fmt.Errorf("writing the clipboard: %w", err)
 	}
 	return nil

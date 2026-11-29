@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"go.mitchellh.com/libghostty"
 )
@@ -27,10 +28,26 @@ type Pane struct {
 	Exited   bool
 	ExitCode int
 
+	// HoldSince is when the program began holding its output
+	// (synchronized output, mode 2026: a render hold), zero while it
+	// holds none. Meanwhile Render keeps the last complete frame, as the
+	// hold began, and Feed leaves it alone: the client keeps drawing it,
+	// without updating it from Term, until the hold ends or it gives up
+	// waiting.
+	HoldSince time.Time
+	// Captured says the last Feed updated Render, at the start of a hold.
+	Captured bool
+
 	apcStart []byte // ESC _ rex1;<nonce>;
 	buf      []byte // bytes not yet consumed
 	snapDone bool
 }
+
+// defaultCursor is the cursor style a mirror gives a program that set
+// none (or reset it with DECSCUSR 0): a hollow block, which no DECSCUSR
+// selects, so the renderer can tell it apart and leave the outer
+// terminal's own cursor style (render.shape).
+var defaultCursor = libghostty.CursorStyleBlockHollow
 
 const apcEnd = "\x1b\\"
 
@@ -58,8 +75,25 @@ func (p *Pane) Close() {
 // Ready reports whether the snapshot has been decoded.
 func (p *Pane) Ready() bool { return p.Term != nil }
 
+// renderHold is the terminal's render hold callback (see
+// libghostty.RenderHoldFunc): at a hold's start, the terminal holds the
+// last complete frame, so Render takes it.
+func (p *Pane) renderHold(t *libghostty.Terminal, held bool) {
+	if !held {
+		p.HoldSince = time.Time{}
+		return
+	}
+	if err := p.Render.Update(t); err != nil {
+		// Nothing was captured: show the output as it comes, unheld.
+		p.HoldSince = time.Time{}
+		return
+	}
+	p.HoldSince, p.Captured = time.Now(), true
+}
+
 // Feed consumes the next chunk of the stream.
 func (p *Pane) Feed(chunk []byte) error {
+	p.Captured = false
 	p.buf = append(p.buf, chunk...)
 	if !p.snapDone {
 		// The first Rex message (a resize) comes right after the snapshot,
@@ -93,6 +127,19 @@ func (p *Pane) decodeSnapshot(snap []byte) error {
 		return fmt.Errorf("decoding snapshot (%d bytes): %w", len(snap), err)
 	}
 	p.Term = term
+	// The snapshot says whether the program set a cursor style; a
+	// default changes only the style of a cursor that follows it.
+	if err := term.SetDefaultCursorStyle(&defaultCursor); err != nil {
+		return fmt.Errorf("cursor style: %w", err)
+	}
+	term.SetEffectRenderHold(p.renderHold)
+	if held, err := term.Mode(libghostty.ModeSynchronizedOutput); err == nil && held {
+		// A snapshot taken during a hold: what it shows is all there
+		// is, so it is the frame held until the hold ends; but the
+		// resize message every stream sends next ends it at once, as
+		// any resize does (libghostty's Resize).
+		p.renderHold(term, true)
+	}
 	if c, err := term.Cols(); err == nil {
 		p.Cols = int(c)
 	}
@@ -107,6 +154,11 @@ func (p *Pane) decodeSnapshot(snap []byte) error {
 // so it can't be snapshotted until the sequence ends.
 var ErrMidSequence = errors.New("pane is mid-sequence; try again")
 
+// TODO: during a render hold (HoldSince) the copy is of the terminal as
+// the program has left it so far, not of the frame the pane shows, so
+// copy mode entered mid-update starts on the partial update. Repro: a
+// program that holds its output for a second, prefix [ inside it.
+//
 // Clone returns an independent copy of the terminal, history included,
 // for a view that must not change as output arrives (copy mode). Its
 // scrollback is stored compressed. The caller closes it.

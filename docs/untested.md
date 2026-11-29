@@ -121,3 +121,21 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - A target holding a `.` but no `:` (`-t 1.0`) is taken as a session name, where tmux reads a pane of the current session; not tried.
 - A mouse gesture in progress at the switch: abandoned, its releases going to the old session's pane before the detach; not tested.
 - A switch while trex is reconnecting: `session.list` fails with no connection and nothing happens (the status line says reconnecting…); not tested.
+
+## Draw path
+
+- A real outer terminal without synchronized output (mode 2026): the cursor-hiding rule was checked with the renderer tests' emulator and against tmux's recorded output, not on such a terminal.
+- Two panes holding output at once with different limits running out: the hold timer re-arms for the next pane, but only one pane's limit is tested.
+- Copy mode entered, or a reconnect, while a pane holds its output: copy mode clones the partial update (TODO at pane.Clone); a resumed stream keeps the pane and its hold, untested.
+- A flood measured on a real terminal emulator's screen: the frame rate, bytes and CPU were measured through a pty only, which renders nothing.
+- Link lookups left pending by the budget while a pane holds its output: no test runs out of budget during a hold.
+- frameGap and drainMax under a loop slower than the gap (a frame taking longer than 8 ms to build): only measured live at 200x60.
+- How often a Rex server splits one program write across stream messages was not measured: such a write, unsynchronized and after a quiet spell, now shows its first piece frameGap before the rest (TODO at loop).
+- drainMax: no test fills the loop's inputs for longer than it under synctest, so the bound on draining before a due frame is untested.
+- handleChunk's early return for output to a held pane (no frame) is covered only through its effect on what is drawn, not by counting Draw calls.
+- PaneDrawer.Invalidate and its client callers (resize, refresh-client, a failed Send, session switch, reconnect): the differential tests call it, but no test checks that each caller does.
+- A kept row that isn't "plain" (a wide cell not followed by its spacer) and so is put back with Set: no terminal produced one in the tests.
+- The client's use of Renderer.Spare: client tests draw with screens that hand back no frames; only the renderer's own test replays spare frames.
+- The hold timer choosing the earliest of several active holds: the two-hold test starts them in the order they run out, so a timer armed for the later one first is untested.
+- armHoldTimer's "already armed" guard: no test starts a second hold while the timer is armed for one that runs out sooner and checks that the timer isn't moved.
+- A real outer terminal drawing East Asian Ambiguous characters wide (a CJK locale): the renderer places the cell after one explicitly, checked against libghostty drawing ❤ narrow, not on such a terminal.

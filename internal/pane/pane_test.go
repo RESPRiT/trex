@@ -255,3 +255,131 @@ func TestClone(t *testing.T) {
 		}
 	}
 }
+
+// A program's synchronized output (mode 2026) is a render hold: at its
+// start Render takes the last complete frame and the pane notes the
+// hold, which output during it doesn't renew; its end clears it, and so
+// does a resize.
+func TestRenderHold(t *testing.T) {
+	src, err := libghostty.NewTerminal(libghostty.WithSize(20, 5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	p := feedReady(t, src, "before")
+	if !p.HoldSince.IsZero() {
+		t.Fatal("held at once")
+	}
+	if err := p.Feed([]byte(" one\x1b[?2026h two")); err != nil {
+		t.Fatal(err)
+	}
+	if p.HoldSince.IsZero() || !p.Captured {
+		t.Fatalf("hold %v, captured %v", p.HoldSince, p.Captured)
+	}
+	since := p.HoldSince
+	if got := renderText(t, p.Render); got != "before one" {
+		t.Errorf("held frame %q", got)
+	}
+	if err := p.Feed([]byte(" three")); err != nil {
+		t.Fatal(err)
+	}
+	if p.Captured || p.HoldSince != since {
+		t.Errorf("output in the hold: captured %v, hold %v (was %v)", p.Captured, p.HoldSince, since)
+	}
+	if err := p.Feed([]byte("\x1b[?2026l")); err != nil {
+		t.Fatal(err)
+	}
+	if !p.HoldSince.IsZero() {
+		t.Error("held after the end")
+	}
+	if err := p.Feed([]byte("\x1b[?2026h" + fmt.Sprintf(`%s{"type":"resize","cols":18,"rows":5,"cell_width_px":0,"cell_height_px":0}%s`, "\x1b_rex1;5;", "\x1b\\"))); err != nil {
+		t.Fatal(err)
+	}
+	if !p.HoldSince.IsZero() {
+		t.Error("held after a resize")
+	}
+
+	// A snapshot taken in a hold restores it, but the resize message
+	// every stream sends next ends it, as any resize does.
+	src.VTWrite([]byte("mid\x1b[?2026h-update"))
+	q := feedReady(t, src, "")
+	if !q.HoldSince.IsZero() {
+		t.Error("held after the stream's first resize")
+	}
+}
+
+// renderText is the text of rs's first row, trimmed.
+func renderText(t *testing.T, rs *libghostty.RenderState) string {
+	t.Helper()
+	it, err := libghostty.NewRenderStateRowIterator()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer it.Close()
+	if err := rs.RowIterator(it); err != nil || !it.Next() {
+		t.Fatalf("no row: %v", err)
+	}
+	cells, err := libghostty.NewRenderStateRowCells()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cells.Close()
+	if err := it.Cells(cells); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for cells.Next() {
+		g, err := cells.GraphemesInto(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(g) == 0 {
+			b.WriteByte(' ')
+		}
+		for _, cp := range g {
+			b.WriteRune(rune(cp))
+		}
+	}
+	return strings.TrimRight(b.String(), " ")
+}
+
+// A program that set no cursor shape, or reset it, has the hollow block
+// the renderer reads as the outer terminal's own; one it set stays.
+func TestDefaultCursorStyle(t *testing.T) {
+	style := func(p *Pane) libghostty.CursorStyle {
+		t.Helper()
+		if err := p.Render.Update(p.Term); err != nil {
+			t.Fatal(err)
+		}
+		c, err := p.Render.Cursor()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.VisualStyle
+	}
+	src, err := libghostty.NewTerminal(libghostty.WithSize(20, 5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	p := feedReady(t, src, "")
+	if s := style(p); s != libghostty.CursorStyleBlockHollow {
+		t.Errorf("no shape set: %v", s)
+	}
+	if err := p.Feed([]byte("\x1b[6 q")); err != nil {
+		t.Fatal(err)
+	}
+	if s := style(p); s != libghostty.CursorStyleBar {
+		t.Errorf("a bar: %v", s)
+	}
+	if err := p.Feed([]byte("\x1b[0 q")); err != nil {
+		t.Fatal(err)
+	}
+	if s := style(p); s != libghostty.CursorStyleBlockHollow {
+		t.Errorf("reset: %v", s)
+	}
+	src.VTWrite([]byte("\x1b[4 q"))
+	if s := style(feedReady(t, src, "")); s != libghostty.CursorStyleUnderline {
+		t.Errorf("a snapshot with an underline: %v", s)
+	}
+}

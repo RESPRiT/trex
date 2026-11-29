@@ -447,7 +447,7 @@ func TestDrawLinks(t *testing.T) {
 	c.Text(3, 0, "d", Style{})
 	linked(c, 4, 0, "e", l1)
 	c.Text(5, 0, "fgh", Style{})
-	if got, want := draw(t, a, c), "\x1b[1;3H\x1b[0m"+open(l2)+"c"+linkClose+"d"+open(l1)+"e"+linkClose+"\x1b[0m"; !strings.Contains(got, want) {
+	if got, want := draw(t, a, c), "\x1b[1;3H"+open(l2)+"c"+linkClose+"d"+open(l1)+"e"+linkClose+"\x1b[?2026l"; !strings.Contains(got, want) {
 		t.Errorf("links changed:\n%q\nwant within it\n%q", got, want)
 	}
 
@@ -455,7 +455,7 @@ func TestDrawLinks(t *testing.T) {
 	d := NewFrame(8, 1)
 	linked(d, 0, 0, "abXd", l1)
 	d.Text(4, 0, "efgh", Style{})
-	if got, want := draw(t, a, d), "\x1b[1;3H\x1b[0m"+open(l1)+"X"+linkClose+"\x1b[0m"; !strings.Contains(got, want) {
+	if got, want := draw(t, a, d), "\x1b[1;3H"+open(l1)+"X"+linkClose+"\x1b[?2026l"; !strings.Contains(got, want) {
 		t.Errorf("partial run:\n%q\nwant within it\n%q", got, want)
 	}
 

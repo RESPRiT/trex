@@ -21,7 +21,7 @@ func cmdDetachClient(x *Ctx, _ *command.Args) error {
 }
 
 func cmdRefreshClient(x *Ctx, _ *command.Args) error {
-	x.c.r.Invalidate()
+	x.c.invalidate()
 	x.c.dirty = true
 	return nil
 }
