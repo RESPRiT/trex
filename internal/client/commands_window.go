@@ -23,6 +23,7 @@ func init() {
 		Usage: "[-abdr] [-s src-window] [-t dst-window]", ViewChanging: true, Check: checkMoveWindow}, cmdMoveWindow)
 	commands.Register(command.Spec{Name: "swap-window", Alias: "swapw", Flags: "ds:t:",
 		Usage: "[-d] [-s src-window] [-t dst-window]", ViewChanging: true}, cmdSwapWindow)
+	commands.Register(command.Spec{Name: "kill-window", Alias: "killw", Flags: "t:", Usage: "[-t target-window]", ViewChanging: true}, cmdKillWindow)
 
 	bindDefault("prefix", "c", "new-window", "Create a new window")
 	bindDefault("prefix", "n", "next-window", "Select the next window")
@@ -34,6 +35,7 @@ func init() {
 	}
 	bindDefault("prefix", ",", `command-prompt -I "#W" "rename-window -- '%%'"`, "Rename current window")
 	bindDefault("prefix", ".", `command-prompt -T target "move-window -t '%%'"`, "Move the current window")
+	bindDefault("prefix", "&", `confirm-before -p "kill-window #W? (y/n)" kill-window`, "Kill current window")
 	bindDefault("root", "MouseDown1Status", "select-window -t =", "Select the window clicked")
 	bindDefault("root", "WheelUpStatus", "previous-window", "Select the previous window")
 	bindDefault("root", "WheelDownStatus", "next-window", "Select the next window")
@@ -352,5 +354,20 @@ func cmdSwapWindow(x *Ctx, a *command.Args) error {
 		x.goView("session.move_window", moveWindowPayload(x, first, after))
 		focusWindow(x, active)
 	})
+	return nil
+}
+
+// cmdKillWindow closes the window -t names (the current one without it)
+// and every pane in it, with one session.close_window, undoable as
+// kill-pane's block.close is. The server makes the window after it
+// active, or the one before if it was last, as tmux does. With no window
+// it does nothing. Closing the session's last window empties it, and
+// trex then exits (sessionEmptied).
+func cmdKillWindow(x *Ctx, a *command.Args) error {
+	w, err := x.Window(a)
+	if err != nil || w == nil {
+		return err
+	}
+	x.goView("session.close_window", map[string]any{"session_id": x.c.session, "window_id": w.WindowID, "undoable": true})
 	return nil
 }

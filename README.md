@@ -52,9 +52,7 @@ Areas a program erases, inserts or scrolls in with a background color
 set (a screen cleared in a color, a status bar filled to the edge, vim's
 line ends with a colored background) keep that background color, as
 the terminal types Rex gives panes (`xterm-rex`, or `xterm-256color`
-where that isn't installed) advertise (`bce`). trex ignores the
-reverse-screen mode (`CSI ?5h`, DECSCNM): a pane whose program sets it
-is drawn in its normal colors.
+where that isn't installed) advertise (`bce`).
 
 Panes and your terminal can disagree about what is one character. On
 a terminal that clusters graphemes itself (Ghostty, kitty, WezTerm), a
@@ -71,9 +69,9 @@ draws narrower than the pane did (a keycap, or ❤️) leaves its last
 column showing what was there before. A letter with combining marks
 (such as a decomposed é) in your terminal's last column shows whole on
 a terminal that clusters. Of those that don't, Ghostty with
-`grapheme-width-method = legacy` shows the letter alone and puts its
-marks on the character before it, or nowhere if that cell is empty;
-others haven't been checked.
+`grapheme-width-method = legacy` and tmux (3.4, as the outer terminal)
+show the letter alone and put its marks on the character before it, or
+nowhere if that cell is empty; others haven't been checked.
 
 Keys go straight to the focused pane (through Rex, so `init.lua` bindings
 apply). trex's own commands follow tmux's defaults, after the prefix
@@ -91,7 +89,8 @@ apply). trex's own commands follow tmux's defaults, after the prefix
 | `z` | zoom the focused pane |
 | `C-`arrows / `M-`arrows | resize the focused pane 1 / 5 cells that way (repeatable) |
 | `{` / `}` | swap the focused pane with the previous / next one |
-| `x` | close the focused pane |
+| `x` | close the focused pane, after `kill-pane N? (y/n)` |
+| `&` | close the current window, after `kill-window NAME? (y/n)` |
 | `q` | show the pane numbers; typing one focuses that pane |
 | `,` / `$` | rename the window / the session |
 | `.` | move the window (prompts for where) |
@@ -120,8 +119,8 @@ holds, hiding the pane row and any cursor under it.
 `prefix :` opens tmux's command prompt on the status line. Type a
 command line in tmux's syntax, such as `split-window -h` or
 `select-window -t 2`; several commands can be joined with ` ; `. The
-commands are trex's (those its key bindings run, plus `list-keys` and
-the binding, option and config commands below), by their tmux names, aliases,
+commands are trex's (those its key bindings run, plus `list-keys`,
+`kill-session` and the binding, option and config commands below), by their tmux names, aliases,
 or any prefix unambiguous among tmux's commands; an unknown one shows
 `unknown command: …`, one of tmux's that trex lacks (`break-pane`,
 say) `not supported in trex: …`, and nothing on the line runs. The first
@@ -155,6 +154,36 @@ nothing; two sessions may share a name; and a session renamed outside
 trex may hold a `:`, which then can't be named in a target's session
 part. A name accepted at `prefix ,` or `prefix $` goes into the command
 history, as in tmux, so `prefix :` and Up offer it.
+
+`prefix x` and `prefix &` ask first, as tmux's do (`confirm-before -p
+"kill-pane #P? (y/n)" kill-pane` and `… "kill-window #W? (y/n)"
+kill-window`): `y` closes the pane or the window, any other key leaves
+it. `confirm-before [-by] [-c confirm-key] [-p prompt] command`
+(`confirm`) is tmux's: one key, the confirm key (`y`, or `-c`'s: one
+printable character) runs the command, and with `-y` so does Enter;
+the prompt is `-p`'s, with `#S`, `#W`, `#I`, `#P` and `##` expanded,
+or `Confirm 'NAME'? (y/n)`. As in tmux 3.4, `Y` doesn't confirm; the
+rest of a list waits for the answer (with `-b`, it doesn't); the
+command acts on the pane and window the prompt was opened for, even if
+another client has switched windows since. Unlike tmux, a command that
+can't run (`confirm-before nosuch`) is refused when it is bound, not
+when the key is answered. `kill-window [-t target-window]` (`killw`)
+closes a window and every pane in it; `kill-session [-t
+target-session]` destroys the attached session (`-t` can only name it,
+as `rename-session`'s), detaching every client, and trex exits with
+`[exited]`. Not yet: `kill-window -a`, `kill-session -a` and `-C`.
+
+When the session loses its last window while trex is attached (the last
+window or pane killed, its shell exiting, another client closing it),
+trex exits with `[exited]` (status 0), as tmux does. It removes the
+session only if no other client is attached (one that disconnected in
+the last minute still counts) and no detached program is left in it;
+otherwise the empty session stays, and `rex` can list and remove it.
+Unlike tmux, two trex clients on the session both exit and leave it
+there, empty. Attaching to a
+session that is already empty doesn't end trex: it shows only the
+status line, and `prefix c` makes a window. trex also exits with
+`[exited]` when the session is destroyed under it.
 
 `prefix l` (`last-window`, `last`) goes back to the window that was
 current before this one, and `prefix ;` (`last-pane`, `lastp`) to the
@@ -725,7 +754,7 @@ characters in names and messages are shown as `^X`, and invalid bytes as
 `�`.
 
 Commands take tmux's `-t` targets (`select-window`, `rename-window`,
-`last-pane`, `select-pane`, `kill-pane`, `split-window`, `resize-pane`, `swap-pane`, `copy-mode`,
+`last-pane`, `select-pane`, `kill-pane`, `kill-window`, `split-window`, `resize-pane`, `swap-pane`, `copy-mode`,
 `send-keys -X`, `if-shell -F`, and `join-pane`'s, `move-window`'s and `swap-window`'s `-s` and `-t`), in the forms Rex's windows and panes can express. A window
 target is `[session:]window`, split at the first `:`; a pane target is
 `[session:]window.pane`, `.pane`, or a bare word, split at the last `.`
@@ -884,8 +913,9 @@ behind the waiting list, acts on the view the list made, and is dropped
 with it if the server doesn't answer. Two bindings pressed in quick
 succession don't wait for each other: `prefix c` then `prefix %` before
 the server answers splits the old window (tmux splits the new one), and
-`prefix x` twice closes one pane and says `can't find pane` (tmux, with
-`x` bound to plain `kill-pane`, closes two).
+`prefix c` then `prefix &` `y` closes the old window; a key bound to
+plain `kill-pane` pressed twice, or `prefix x` `y` twice, closes one
+pane and says `can't find pane` (tmux closes two).
 
 A paste (the terminal's bracketed paste) goes to the focused pane as
 pasted text, never as keys, so a newline or the prefix key in it is just

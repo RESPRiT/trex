@@ -2,6 +2,7 @@ package client
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/RESPRiT/trex/internal/command"
@@ -10,6 +11,7 @@ import (
 func init() {
 	commands.Register(command.Spec{Name: "rename-session", Alias: "rename", Flags: "t:", MinArgs: 1, MaxArgs: 1,
 		Usage: "[-t target-session] new-name", ViewChanging: true}, cmdRenameSession)
+	commands.Register(command.Spec{Name: "kill-session", Flags: "t:", Usage: "[-t target-session]"}, cmdKillSession)
 
 	bindDefault("prefix", "$", `command-prompt -I "#S" "rename-session -- '%%'"`, "Rename current session")
 }
@@ -60,4 +62,30 @@ func (x *Ctx) sessionTarget(t string) error {
 		return e.checkSession(s)
 	}
 	return err
+}
+
+// cmdKillSession destroys the attached session with session.destroy,
+// closing every window and pane in it; -t, if given, must name that
+// session (sessionTarget). Every client attached is detached, this one
+// included, which then exits with [exited], as tmux's does: once the
+// reply says the session is gone, or at its session_destroyed, whichever
+// comes first (sessionGone). A refusal shows as any command's does. It
+// isn't ViewChanging: no view follows, and nothing waits for one.
+func cmdKillSession(x *Ctx, a *command.Args) error {
+	if t, ok := a.Get('t'); ok {
+		if err := x.sessionTarget(t); err != nil {
+			return err
+		}
+	}
+	c := x.c
+	request(c, "session.destroy", map[string]any{"session_id": c.session}, func(_ struct{}, err error) {
+		if err != nil {
+			x.onErr(fmt.Errorf("kill-session: %w", err))
+			return
+		}
+		if c.quit == nil {
+			c.sessionGone()
+		}
+	})
+	return nil
 }

@@ -691,24 +691,24 @@ func TestSessionDestroyedEvent(t *testing.T) {
 	})
 }
 
-// Closing the last pane (here with kill-pane) or the last window leaves
-// the session on the server, empty: there is no session_destroyed, so
-// the client stays, showing only the status line, and keys and detach
-// still work.
-func TestLastWindowClosed(t *testing.T) {
+// noWindows empties the fake's session before the client attaches.
+func noWindows(f *fakeRex) { f.layout.Windows, f.layout.ActiveWindowID = nil, "" }
+
+// Attached to a session that is already empty (Rex keeps one), the
+// client stays, showing only the status line, and keys and detach still
+// work: only losing the last window while attached ends it
+// (TestSessionEmptied). Nothing asks for the clients or destroys.
+func TestEmptySessionAttached(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, l := loopClient(t)
+		c, f, l := loopClient(t, noWindows)
 		_, finished := startLoop(t, c)
 		synctest.Wait()
-		l.sent()
-		send(t, c, "ctrl+b", "x")
-		if got := l.sent(); len(got) != 1 || got[0].Method != "block.close" {
-			t.Fatalf("kill-pane sent %v", got)
-		}
-		f.closeWindows()
 		settle(time.Second)
 		if _, ended := finished(); ended {
-			t.Fatal("quit when the session became empty")
+			t.Fatal("quit attached to an empty session")
+		}
+		if got := l.requested(); slices.Contains(got, "session.list_clients") || f.destroys() != 0 {
+			t.Errorf("requested %v, %d destroys", got, f.destroys())
 		}
 		onLoop(t, c, func() {
 			if len(c.view.Windows) != 0 || c.lay != nil {
@@ -751,13 +751,12 @@ func TestNoWindows(t *testing.T) {
 	for _, ours := range []bool{true, false} {
 		t.Run(fmt.Sprintf("new-window from us=%v", ours), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c, f, l := loopClient(t)
+				c, f, l := loopClient(t, noWindows)
 				startLoop(t, c)
 				synctest.Wait()
-				f.closeWindows()
 				settle(time.Second)
 				l.sent()
-				send(t, c, "ctrl+b", "x", "ctrl+b", "%", "ctrl+b", `"`, "ctrl+b", "z", "ctrl+b", "[")
+				send(t, c, "ctrl+b", "x", "y", "ctrl+b", "%", "ctrl+b", `"`, "ctrl+b", "z", "ctrl+b", "[")
 				if got := l.sent(); len(got) != 0 {
 					t.Errorf("pane commands sent %v", got)
 				}

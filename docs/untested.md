@@ -89,3 +89,13 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - `-N` with a click, or a paste with `-N`: trex ignores both; tmux was measured only with a key.
 - The size label of a pane narrower than it (`3x10` in 3 columns shows `x10`, as tmux does): drawn by the same clipping as every cell, not tested.
 - More than 36 panes: numbers past 35 have no key, as in tmux 3.8's letters (checked only up to 11 panes in tmux).
+
+## Killing windows and sessions
+
+- A trex attaching after another client's emptying of the session: it is listed, so the session stays (the other-client path the two-trex test covers); attaching after its `session.list_clients` answer (and before `session.destroy`), it is destroyed under it (`[exited]`), too narrow a race to stage on the fake.
+- A client listed as "connection lost" keeps an emptied session for up to 60 s, until the server drops it: seen live, not tested (the fake's lost client is one listed entry, the other-client path).
+- `session.destroy` from a trex while the server's `session_destroyed` and the empty view arrive in the other order: both end in `sessionGone`/`ErrExited`; the fake sends the event only.
+- A `rex` command attached to the session for a moment (it lists as a client of kind cli) keeping an emptied session: the same other-client path the Rex.app test covers.
+- confirm-before opened while lists wait for the view (the unpinned case of `promptRun`): the shared path command-prompt's tests cover (TestRenamePromptWhileListWaits).
+- `C-y` and other control keys at a confirm prompt: tmux 3.4 ignores some (the prompt stays) where trex's single-key prompt takes them as a cancel; the shared Single prompt's key reading, not this feature's.
+- confirm-before -b with a rest that opens another overlay (it replaces the confirm prompt, which cancels): follows the shared overlay rule.

@@ -161,7 +161,7 @@ func TestPrefixCommands(t *testing.T) {
 		{"z", "w0", []call{{"session.zoom_block", `{"session_id":"sess","window_id":"w0"}`}}},
 		{"z", "w1", []call{{"session.zoom_block", `{"session_id":"sess","window_id":"w1"}`}}},
 		{"z", "", nil},
-		{"x", "w1", []call{{"block.close", `{"block_id":"b1","session_id":"sess","undoable":true}`}}},
+		{"x", "w1", nil}, // confirm-before: TestPrefixXAndAmpersand
 		{"x", "", nil},
 		{"0", "w1", []call{{"session.focus_window", `{"session_id":"sess","window_id":"w0"}`}}},
 		{"1", "w0", []call{{"session.focus_window", `{"session_id":"sess","window_id":"w1"}`}}},
@@ -408,7 +408,7 @@ func TestDefaultBindings(t *testing.T) {
 		"d": "detach-client", "c": "new-window", "n": "next-window", "p": "previous-window",
 		"%": "split-window -h", `"`: "split-window -v", "o": "select-pane -t :.+",
 		"Up": "select-pane -U", "Down": "select-pane -D", "Left": "select-pane -L", "Right": "select-pane -R",
-		"z": "resize-pane -Z", "x": "kill-pane", "r": "refresh-client", "C-b": "send-prefix",
+		"z": "resize-pane -Z", "r": "refresh-client", "C-b": "send-prefix",
 		"C-Up": "resize-pane -U", "C-Down": "resize-pane -D", "C-Left": "resize-pane -L", "C-Right": "resize-pane -R",
 		"M-Up": "resize-pane -U 5", "M-Down": "resize-pane -D 5", "M-Left": "resize-pane -L 5", "M-Right": "resize-pane -R 5",
 		"{": "swap-pane -U", "}": "swap-pane -D",
@@ -420,6 +420,8 @@ func TestDefaultBindings(t *testing.T) {
 		",": `command-prompt -I '#W' "rename-window -- '%%'"`,
 		"$": `command-prompt -I '#S' "rename-session -- '%%'"`,
 		".": `command-prompt -T target "move-window -t '%%'"`,
+		"x": `confirm-before -p 'kill-pane #P? (y/n)' kill-pane`,
+		"&": `confirm-before -p 'kill-window #W? (y/n)' kill-window`,
 	}
 	for i := range 10 {
 		want[strconv.Itoa(i)] = "select-window -t :=" + strconv.Itoa(i)

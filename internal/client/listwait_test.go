@@ -112,14 +112,15 @@ func TestListSeesPreviousView(t *testing.T) {
 
 // kill-pane twice in a one-pane, one-window session: the second finds
 // the session empty and fails as the resolver does (no pane: nothing
-// sent, nothing shown).
+// sent, nothing shown); the session emptied, the client then leaves
+// (sessionEmptied).
 func TestKillPaneTwiceLastPane(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, f, l := loopClient(t, paneCalls, func(f *fakeRex) {
 			f.layout.Windows = f.layout.Windows[1:]
 			f.layout.ActiveWindowID = "w1"
 		})
-		startLoop(t, c)
+		_, finished := startLoop(t, c)
 		synctest.Wait()
 		l.sent()
 		if err := runOnLoop(t, c, SrcKey, "kill-pane ; kill-pane"); err != nil {
@@ -129,14 +130,9 @@ func TestKillPaneTwiceLastPane(t *testing.T) {
 		if got := viewCallsOf(l.sent()); !slices.Equal(got, []string{"block.close b1"}) {
 			t.Errorf("sent %v", got)
 		}
-		f.mu.Lock()
-		n := len(f.layout.Windows)
-		f.mu.Unlock()
-		onLoop(t, c, func() {
-			if n != 0 || len(c.view.Windows) != 0 || len(c.lists) != 0 {
-				t.Errorf("windows %d on the server, %d shown; %d lists waiting", n, len(c.view.Windows), len(c.lists))
-			}
-		})
+		if err, ended := finished(); !ended || err != ErrExited || f.destroys() != 1 {
+			t.Errorf("ended %v with %v, %d destroys", ended, err, f.destroys())
+		}
 	})
 }
 
@@ -1352,7 +1348,7 @@ func TestTypedListSeesPreviousView(t *testing.T) {
 // input only with some arguments, or only in a state this client
 // isn't in, needs a line in variants.
 func TestTakesInputMarked(t *testing.T) {
-	variants := map[string][]string{}
+	variants := map[string][]string{"confirm-before": {"confirm-before kill-pane"}}
 	marked := 0
 	for _, spec := range commands.Specs() {
 		lines := variants[spec.Name]

@@ -356,6 +356,15 @@ func (l *fakeLink) Call(ctx context.Context, method string, payload, out any) er
 			reply, ok = l.srv.attachReply(l.clientID), true
 		case processMethod:
 			return l.srv.process(b, out)
+		case "session.list_clients":
+			reply, ok = l.srv.listClients(), true
+		case "session.list_blocks":
+			reply, ok = l.srv.listBlocks(), true
+		case "session.destroy":
+			if err := l.srv.destroy(); err != nil {
+				return err
+			}
+			reply, ok = `{}`, true
 		case "session.view":
 			reply, ok = l.srv.viewReply(), true
 			l.mu.Lock()
@@ -547,6 +556,14 @@ func (l *fakeLink) emit(ev rex.Event) {
 	}
 }
 
+// isEnded reports whether the link has ended (dropped, abandoned, or
+// closed).
+func (l *fakeLink) isEnded() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.ended
+}
+
 // sent returns the Go calls so far and forgets them.
 func (l *fakeLink) sent() []call {
 	l.mu.Lock()
@@ -674,6 +691,18 @@ type fakeRex struct {
 	// labeled is the windows set_window_label gave a label, which the
 	// first window's revision label doesn't replace (view).
 	labeled map[string]bool
+	// others are the clients session.list_clients lists after the live
+	// links' (each a trex, as a server lists them: client_id and info),
+	// as JSON objects: another kind of client, say. destroyed counts
+	// session.destroy calls, each of which ends the session for every
+	// link (session_destroyed); gone is set once one has.
+	others    []string
+	destroyed int
+	gone      bool
+	// detached is the blocks in the session but in no window
+	// (session.detach_block, or session.new_block not yet placed), which
+	// session.list_blocks lists and the view doesn't.
+	detached []string
 }
 
 func newFakeRex(t *testing.T, c *Client) *fakeRex {
@@ -788,6 +817,78 @@ func (f *fakeRex) attachReply(clientID string) string {
 	defer f.mu.Unlock()
 	b, _ := json.Marshal(f.view())
 	return fmt.Sprintf(`{"client_id":%q,"view":%s}`, clientID, b)
+}
+
+// listClients answers session.list_clients as a Rex server does
+// (checked on rex 0.1.0-preview.25): each live link, which is a trex,
+// in the order it connected, then others. Each trex's info is what its
+// hello said.
+func (f *fakeRex) listClients() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var cs []string
+	for _, l := range f.links {
+		if !l.isEnded() {
+			cs = append(cs, fmt.Sprintf(`{"client_id":%q,"principal":{"kind":"peer","transport":"unix","display":"uid 1000"},"info":{"kind":"app","name":"trex","version":"0.0.1-dev"},"connected_at":"2026-01-01T00:00:00Z","connection_state":"connected"}`, l.clientID))
+		}
+	}
+	cs = append(cs, f.others...)
+	return `{"clients":[` + strings.Join(cs, ",") + `]}`
+}
+
+// listBlocks answers session.list_blocks in the shape of rex's protocol
+// reference (llms.txt): every block in a window, placed, and every
+// detached one, sorted by block_id.
+func (f *fakeRex) listBlocks() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	type entry struct {
+		BlockID   string `json:"block_id"`
+		Label     string `json:"label"`
+		Placement string `json:"placement"`
+		WindowID  string `json:"window_id,omitempty"`
+		Owner     string `json:"owner,omitempty"`
+	}
+	bs := []entry{}
+	for _, w := range f.layout.Windows {
+		for _, l := range w.Layers {
+			for _, b := range l.Blocks {
+				bs = append(bs, entry{b.BlockID, "shell", "placed", w.WindowID, f.owners[b.BlockID]})
+			}
+		}
+	}
+	for _, b := range f.detached {
+		bs = append(bs, entry{b, "shell", "detached", "", f.owners[b]})
+	}
+	slices.SortFunc(bs, func(a, b entry) int { return strings.Compare(a.BlockID, b.BlockID) })
+	out, _ := json.Marshal(map[string]any{"blocks": bs})
+	return string(out)
+}
+
+// destroy is session.destroy: the session ends, every link told
+// (session_destroyed); a second fails with session_not_found.
+func (f *fakeRex) destroy() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.destroyed++
+	if f.gone {
+		return &rex.APIError{Code: "session_not_found", Message: "session not found", Status: 404}
+	}
+	f.gone = true
+	f.layout.Windows, f.layout.ActiveWindowID = nil, ""
+	f.detached = nil
+	ev := rex.Event{Session: "sess", Type: "session_destroyed", Payload: json.RawMessage(`{"session_id":"sess"}`)}
+	for _, l := range f.links {
+		l.emit(ev)
+	}
+	return nil
+}
+
+// destroys reports how many session.destroy calls the server had.
+func (f *fakeRex) destroys() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.destroyed
 }
 
 // process answers a process call: the block's foreground process from
@@ -956,6 +1057,8 @@ func (f *fakeRex) handleGo(l *fakeLink, method string, b []byte) {
 		}
 	case "session.resize_layer":
 		f.resizeLayer(b)
+	case "session.close_window":
+		f.closeWindow(p.WindowID)
 	}
 	f.mu.Lock()
 	panes := f.paneCalls
@@ -1648,6 +1751,26 @@ func (f *fakeRex) setActive(window string) {
 		return
 	}
 	f.layout.ActiveWindowID = window
+	f.changed()
+}
+
+// closeWindow is session.close_window: the window and its blocks go;
+// if it was active, the window after it becomes active, or the one
+// before if it was last.
+func (f *fakeRex) closeWindow(window string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	wi := slices.IndexFunc(f.layout.Windows, func(w rex.Window) bool { return w.WindowID == window })
+	if wi < 0 {
+		return
+	}
+	f.layout.Windows = slices.Delete(f.layout.Windows, wi, wi+1)
+	if f.layout.ActiveWindowID == window {
+		f.layout.ActiveWindowID = ""
+		if n := len(f.layout.Windows); n > 0 {
+			f.layout.ActiveWindowID = f.layout.Windows[min(wi, n-1)].WindowID
+		}
+	}
 	f.changed()
 }
 

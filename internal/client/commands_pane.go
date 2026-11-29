@@ -45,7 +45,7 @@ func init() {
 	bindDefaultRepeat("prefix", "M-Right", "resize-pane -R 5", "Resize the pane right by 5")
 	bindDefault("prefix", "{", "swap-pane -U", "Swap the active pane with the pane above")
 	bindDefault("prefix", "}", "swap-pane -D", "Swap the active pane with the pane below")
-	bindDefault("prefix", "x", "kill-pane", "Kill the active pane")
+	bindDefault("prefix", "x", `confirm-before -p "kill-pane #P? (y/n)" kill-pane`, "Kill the active pane")
 
 	// tmux's, but for its menus and paste buffers, which trex lacks:
 	// buttons 2 and 3 select and pass the click on, as button 1 does.

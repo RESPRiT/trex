@@ -183,6 +183,9 @@ type sessionState struct {
 	// procs holds the foreground processes' names, for automatic window
 	// names (procs.go).
 	procs procCache
+	// emptied is set once the session has lost its last window while
+	// attached, and trex is leaving it (sessionEmptied).
+	emptied bool
 }
 
 func newSessionState(session string, view *rex.View) *sessionState {
@@ -1078,10 +1081,123 @@ func (c *Client) fetchView() {
 // installed here (attach, fetch, reattach), so the layout and the
 // tracking are up to date before anything can run against the new
 // view: the rest of a waiting list (settleLists), applyView, a key.
+//
+// A view with no window replacing one with windows is the session
+// emptied while attached (sessionEmptied); the view a client attaches
+// with is no such change, however empty.
 func (c *Client) installView(v *rex.View) {
+	had := c.view != nil && len(c.view.Windows) > 0
 	c.view = v
 	c.relayout()
 	c.trackFocus()
+	if had && len(v.Windows) == 0 {
+		c.sessionEmptied()
+	}
+}
+
+// sessionEmptied ends the client because its session has lost its last
+// window while attached (a kill-window, a kill-pane of the last pane, a
+// shell exiting, another client): trex exits with [exited], as tmux does
+// when its last window closes.
+//
+// The rule: trex destroys the empty session, which Rex keeps, only if
+// session.list_clients lists no client but this one and then
+// session.list_blocks lists no block. Any other client listed (another
+// trex, one whose connection is lost) keeps the session, and so does a
+// detached block, which runs in no window. If either call fails or
+// times out, or the session has a window again by an answer, the
+// session stays; if session.destroy fails, it is only logged. Either
+// way trex exits, once the answers are in, or at once without a
+// connection: request's timeout bounds each, and the loop ending (a
+// detach meanwhile, the session destroyed under it) ends them.
+//
+// TODO: two trex clients on one session both exit when its last window
+// closes and each finds the other listed, so the empty session stays on
+// the server (repro: attach two trex to a one-window session, prefix &
+// y in one). A variant that also destroys when every other client is a
+// trex is undecided.
+//
+// TODO: a window created after the answers and before session.destroy
+// is destroyed with the session: one an unattached client creates
+// (repro: a script calling session.new_window in that gap), or the
+// user's own, since keys still run while the answers are awaited (repro:
+// prefix c right after the last window closes, against a slow server).
+//
+// TODO: no test drops the connection while an answer is awaited (the
+// callback gets errConnReplaced and must still set quit). Repro: hold
+// session.list_clients, close the windows, drop the link; expect
+// ErrExited and no destroy.
+func (c *Client) sessionEmptied() {
+	if c.emptied {
+		return
+	}
+	c.emptied = true
+	log.Printf("session %s (%s) has no windows left", c.view.Label, c.session)
+	if !c.online() {
+		c.quit = ErrExited
+		return
+	}
+	stay := func(why string, args ...any) {
+		log.Printf(why+": the session stays", args...)
+		c.quit = ErrExited
+	}
+	request(c, "session.list_clients", map[string]any{"session_id": c.session}, func(r clientList, err error) {
+		switch {
+		case err != nil:
+			stay("session.list_clients: %v", err)
+			return
+		case len(c.view.Windows) > 0:
+			stay("the session has a window again")
+			return
+		case r.others(c.clientID):
+			stay("another client is attached")
+			return
+		}
+		request(c, "session.list_blocks", map[string]any{"session_id": c.session}, func(r blockList, err error) {
+			switch {
+			case err != nil:
+				stay("session.list_blocks: %v", err)
+				return
+			case len(c.view.Windows) > 0:
+				stay("the session has a window again")
+				return
+			case len(r.Blocks) > 0:
+				stay("the session holds %d blocks", len(r.Blocks))
+				return
+			}
+			request(c, "session.destroy", map[string]any{"session_id": c.session}, func(_ struct{}, err error) {
+				if err != nil {
+					log.Printf("session.destroy: %v", err)
+				}
+				c.quit = ErrExited
+			})
+		})
+	})
+}
+
+// clientList is session.list_clients' answer, as much as trex reads.
+type clientList struct {
+	Clients []struct {
+		ClientID string `json:"client_id"`
+	} `json:"clients"`
+}
+
+// others reports whether a client other than self is listed.
+func (l clientList) others(self string) bool {
+	for _, cl := range l.Clients {
+		if cl.ClientID != self {
+			return true
+		}
+	}
+	return false
+}
+
+// blockList is session.list_blocks' answer, as much as trex reads: every
+// block in the session, detached ones included.
+type blockList struct {
+	Blocks []struct {
+		BlockID string `json:"block_id"`
+	} `json:"blocks"`
 }
 
 // relayout lays out the active window of the view for the client's size
