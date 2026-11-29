@@ -1112,21 +1112,39 @@ func (c *Client) installView(v *rex.View) {
 // when its last window closes.
 //
 // The rule: trex destroys the empty session, which Rex keeps, only if
-// session.list_clients lists no client but this one and then
-// session.list_blocks lists no block. Any other client listed (another
-// trex, one whose connection is lost) keeps the session, and so does a
-// detached block, which runs in no window. If either call fails or
-// times out, or the session has a window again by an answer, the
-// session stays; if session.destroy fails, it is only logged. Either
-// way trex exits, once the answers are in, or at once without a
-// connection: request's timeout bounds each, and the loop ending (a
-// detach meanwhile, the session destroyed under it) ends them.
+// every client session.list_clients lists is this one or another trex
+// (info.name rex.ClientName, connected or lost), and then
+// session.list_blocks lists no block. Another trex saw the same empty
+// view and is leaving too, so it doesn't keep the session: two trex
+// clients emptied together don't each leave it to the other, and both
+// may send session.destroy (the second's session_not_found, or the
+// session_destroyed before it, is only logged; sessionGone exits the
+// same way). A client of any other name, or with no info or no name
+// (Rex.app, rex attach, a rex command attached for the moment), keeps
+// the session, and so does a detached block, which runs in no window.
 //
-// TODO: two trex clients on one session both exit when its last window
-// closes and each finds the other listed, so the empty session stays on
-// the server (repro: attach two trex to a one-window session, prefix &
-// y in one). A variant that also destroys when every other client is a
-// trex is undecided.
+// The name is self-reported: any client can call itself trex. So the
+// name check only waives other clients, and the blocks check, made
+// after it whatever it found, still gates the destroy: a client named
+// trex can only ever cause the destroy of a session that is already
+// empty of windows and of blocks.
+//
+// If either call fails or times out, or the session has a window again
+// by an answer, the session stays; if session.destroy fails, it is only
+// logged. Either way trex exits, once the answers are in, or at once
+// without a connection: request's timeout bounds each, and the loop
+// ending (a detach meanwhile, the session destroyed under it) ends them.
+//
+// TODO: a trex without this rule (an older build), or one that attached
+// or switched to the already-empty session before the list answered,
+// stays attached and has the session destroyed under it, showing
+// [exited]; one that switched in doesn't go back to the session it came
+// from (repro: an older trex and this one on a one-window session,
+// prefix & y in this one).
+//
+// TODO: no test fails when one switched() check below is removed alone:
+// request already drops an answer once the session state is replaced,
+// and the check just before session.destroy repeats the one above it.
 //
 // TODO: a window created after the answers and before session.destroy
 // is destroyed with the session: one an unattached client creates
@@ -1174,8 +1192,8 @@ func (c *Client) sessionEmptied() {
 		case len(c.view.Windows) > 0:
 			stay("the session has a window again")
 			return
-		case r.others(c.clientID):
-			stay("another client is attached")
+		case !r.othersLeaving(c.clientID):
+			stay("a client other than trex is attached")
 			return
 		}
 		request(c, "session.list_blocks", map[string]any{"session_id": id}, func(r blockList, err error) {
@@ -1212,17 +1230,22 @@ func (c *Client) sessionEmptied() {
 type clientList struct {
 	Clients []struct {
 		ClientID string `json:"client_id"`
+		Info     struct {
+			Name string `json:"name"`
+		} `json:"info"`
 	} `json:"clients"`
 }
 
-// others reports whether a client other than self is listed.
-func (l clientList) others(self string) bool {
+// othersLeaving reports whether every client listed is self or names
+// itself trex (rex.ClientName), so is leaving the emptied session too
+// (sessionEmptied). A client with no info or no name is not a trex.
+func (l clientList) othersLeaving(self string) bool {
 	for _, cl := range l.Clients {
-		if cl.ClientID != self {
-			return true
+		if cl.ClientID != self && cl.Info.Name != rex.ClientName {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // blockList is session.list_blocks' answer, as much as trex reads: every

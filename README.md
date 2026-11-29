@@ -177,11 +177,11 @@ as `rename-session`'s), detaching every client, and trex exits with
 When the session loses its last window while trex is attached (the last
 window or pane killed, its shell exiting, another client closing it),
 trex exits with `[exited]` (status 0), as tmux does. It removes the
-session only if no other client is attached (one that disconnected in
-the last minute still counts) and no detached program is left in it;
-otherwise the empty session stays, and `rex` can list and remove it.
-Unlike tmux, two trex clients on the session both exit and leave it
-there, empty. Attaching to a
+session only if the only other clients attached are trex clients
+(they exit too) and no detached program is left in it. Any other kind
+of client (Rex.app, `rex attach`, a client that disconnected in the
+last minute and isn't a trex) keeps the empty session, and `rex` can
+list and remove it. Attaching to a
 session that is already empty doesn't end trex: it shows only the
 status line, and `prefix c` makes a window. trex also exits with
 `[exited]` when the session is destroyed under it.

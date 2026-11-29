@@ -101,8 +101,10 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 
 ## Killing windows and sessions
 
-- A trex attaching after another client's emptying of the session: it is listed, so the session stays (the other-client path the two-trex test covers); attaching after its `session.list_clients` answer (and before `session.destroy`), it is destroyed under it (`[exited]`), too narrow a race to stage on the fake.
-- A client listed as "connection lost" keeps an emptied session for up to 60 s, until the server drops it: seen live, not tested (the fake's lost client is one listed entry, the other-client path).
+- A trex attaching to the session after another trex's emptying of it, before or after that one's `session.list_clients` answer: it is listed as a trex (or not listed yet), so the session is destroyed under it and it shows `[exited]` (the TODO at `sessionEmptied`); too narrow a race to stage on the fake.
+- An older trex, without the every-other-client-is-a-trex rule, attached with this one: it is listed as a trex, so this one destroys the session under it (`[exited]`), and when it empties first it sends no destroy itself (this one still does); the fake has only this build's clients.
+- A non-trex client listed as "connection lost" keeps an emptied session for up to 60 s, until the server drops it, and a lost trex doesn't: both seen live, not tested beyond the fake's single listed entries.
+- A client that isn't trex but calls itself `trex` in its hello: it waives only the clients check, so it can get an emptied session with no blocks destroyed (as if it were a trex leaving) and never one holding a block; the blocks-check tests cover the gate, no impostor client is staged.
 - `session.destroy` from a trex while the server's `session_destroyed` and the empty view arrive in the other order: both end in `sessionGone`/`ErrExited`; the fake sends the event only.
 - A `rex` command attached to the session for a moment (it lists as a client of kind cli) keeping an emptied session: the same other-client path the Rex.app test covers.
 - confirm-before opened while lists wait for the view (the unpinned case of `promptRun`): the shared path command-prompt's tests cover (TestRenamePromptWhileListWaits).

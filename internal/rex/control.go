@@ -235,6 +235,10 @@ func (c *Conn) Reconnect(ctx context.Context) (*Conn, error) {
 	return n, nil
 }
 
+// ClientName is the name trex gives the server for itself in its hello,
+// which session.list_clients reports as the client's info.name.
+const ClientName = "trex"
+
 // dial opens a control connection, continuing the client that token names
 // if it isn't "".
 func dial(ctx context.Context, socket, version string, d dialFunc, token string) (*Conn, error) {
@@ -251,7 +255,7 @@ func dial(ctx context.Context, socket, version string, d dialFunc, token string)
 	h := map[string]any{
 		"type":         "hello",
 		"api_revision": APIRevision,
-		"client":       map[string]string{"kind": "app", "name": "trex", "version": version},
+		"client":       map[string]string{"kind": "app", "name": ClientName, "version": version},
 	}
 	if token != "" {
 		h["reconnect_token"] = token
