@@ -75,6 +75,8 @@ func TestFloatInteractionsTake(t *testing.T) {
 		focus string
 		do    func(g geo) []uv.Event
 		cmd   string
+		// status is pane-border-status, for the box's controls.
+		status string
 	}{
 		{name: "key", focus: "b9", do: func(geo) []uv.Event { return []uv.Event{uv.KeyPressEvent(key("a"))} }},
 		{name: "click on the float", focus: "b0", do: func(g geo) []uv.Event {
@@ -107,6 +109,14 @@ func TestFloatInteractionsTake(t *testing.T) {
 		{name: "ctrl drag a new one", focus: "b9", do: func(geo) []uv.Event {
 			return drag(uv.ModCtrl, [2]int{50, 16}, [2]int{55, 18})
 		}},
+		{name: "click its zoom control", focus: "b0", status: "top-floating", do: func(g geo) []uv.Event {
+			x := g.outer.X + g.outer.W - 6
+			return []uv.Event{press(x, g.outer.Y, 0), release(x, g.outer.Y, 0)}
+		}},
+		{name: "click its kill control", focus: "b0", status: "bottom-floating", do: func(g geo) []uv.Event {
+			x, y := g.outer.X+g.outer.W-3, g.outer.Y+g.outer.H-1
+			return []uv.Event{press(x, y, 0), release(x, y, 0)}
+		}},
 		{name: "move-pane", focus: "b9", cmd: "move-pane -X 1"},
 		{name: "resize-pane", focus: "b9", cmd: "resize-pane -R 2"},
 		{name: "minimize-pane", focus: "b9", cmd: "minimize-pane"},
@@ -127,6 +137,13 @@ func TestFloatInteractionsTake(t *testing.T) {
 				addDrawer(t, c)
 				startLoop(t, c)
 				synctest.Wait()
+				if tc.status != "" {
+					onLoop(t, c, func() {
+						if err := runCmd(c, SrcPrompt, "set -g pane-border-status "+tc.status); err != nil {
+							t.Error(err)
+						}
+					})
+				}
 				for _, b := range []string{"b0", "b2", "b9", "b8"} {
 					othersTake(f, b, 20, 5)
 				}
@@ -140,6 +157,9 @@ func TestFloatInteractionsTake(t *testing.T) {
 					g.outer = c.lay.Floats[0].Outer
 					g.b9, _ = c.paneRect("b9")
 					g.b0, _ = c.paneRect("b0")
+					if tc.status != "" && len(c.mouse.ctls) != 1 {
+						t.Errorf("controls drawn %+v", c.mouse.ctls)
+					}
 				})
 				l.sent()
 				if tc.cmd != "" {

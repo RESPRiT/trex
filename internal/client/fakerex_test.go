@@ -1251,11 +1251,12 @@ func (f *fakeRex) swap(a, b string) {
 // move moves block next to anchor, both in a window's layout, as
 // session.move_block does (as probed on a Rex server): a new split
 // replaces the anchor, block before it if side is "before"; the block's
-// sibling takes its old place, and a window it empties closes. The focus
-// moves with the block, its new window becoming active, only if it was
-// its window's focused block; else its old window's focus, if it was
-// there, goes to another of its blocks. A zoom of the block ends if it
-// leaves its window, and the destination's ends if the focus moves in.
+// sibling takes its old place, a floating layer it empties goes, and a
+// window it empties closes. The focus moves with the block, its new
+// window becoming active, only if it was its window's focused block;
+// else its old window's focus, if it was there, goes to another of its
+// blocks. A zoom of the block ends if it leaves its window, and the
+// destination's ends if the focus moves in.
 func (f *fakeRex) move(block, anchor, direction, side string, ratio float64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1272,9 +1273,18 @@ func (f *fakeRex) move(block, anchor, direction, side string, ratio float64) {
 	if srcID != dstID && sw.TiledZoomedBlockID == block {
 		sw.TiledZoomedBlockID, sw.ZoomedBlockID = "", ""
 	}
-	if len(sw.Layers[sli].Blocks) == 0 {
+	switch {
+	case len(sw.Layers[sli].Blocks) == 0 && &sw.Layers[sli] != sw.Tiled():
+		// An emptied floating layer goes, not its window.
+		sw.Layers = slices.Delete(sw.Layers, sli, sli+1)
+		if focused && srcID != dstID {
+			if t := sw.Tiled(); t != nil && len(t.Blocks) > 0 {
+				sw.FocusedBlockID = t.Blocks[0].BlockID
+			}
+		}
+	case len(sw.Layers[sli].Blocks) == 0:
 		f.layout.Windows = slices.Delete(f.layout.Windows, swi, swi+1)
-	} else if focused && srcID != dstID {
+	case focused && srcID != dstID:
 		sw.FocusedBlockID = sw.Layers[sli].Blocks[0].BlockID
 	}
 	dw := f.layout.Window(dstID)

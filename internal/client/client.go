@@ -122,8 +122,11 @@ type sessionState struct {
 	// decided whether to raise the pane focused (raiseCoveredFocus); 0
 	// for none.
 	raiseAfter uint64
-	panes      map[string]*paneState
-	opening    map[string]bool
+	// boxTitles are the floating panes' titles as their status lines
+	// draw them, by float (boxTitle).
+	boxTitles []titleMemo
+	panes     map[string]*paneState
+	opening   map[string]bool
 	// sizes is the size trex last sent each block, which the server
 	// keeps as this client's for the block, applying it whenever the
 	// client becomes the owner.

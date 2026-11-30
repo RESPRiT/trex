@@ -387,6 +387,11 @@ func TestDefaultBindings(t *testing.T) {
 		"M-MouseDrag1Border": "move-pane -M",
 		"C-MouseDrag1Pane":   "new-pane -M",
 		"MouseDrag1Border":   "resize-pane -M",
+		// tmux 3.8's float controls, with quoted commands for its {}
+		// blocks, and confirm-before for its menu.
+		"MouseDown1Control7": `if-shell -F -t = '#{pane_floating_flag}' join-pane 'break-pane -W'`,
+		"MouseDown1Control8": "resize-pane -Z",
+		"MouseDown1Control9": `confirm-before -p 'Kill pane #P? (y/n)' kill-pane`,
 		"MouseDown1Status":   "select-window -t =",
 		"WheelUpStatus":      "previous-window",
 		"WheelDownStatus":    "next-window",

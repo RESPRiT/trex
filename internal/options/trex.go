@@ -58,6 +58,10 @@ var trexOptions = map[string]struct {
 	// in halves.
 	// TODO: arrows and both don't draw tmux's arrow markers.
 	"pane-border-indicators": {},
+	// Floating panes' status lines and their controls
+	// (internal/client/floatctl.go).
+	// TODO: top and bottom don't give tiled panes theirs.
+	"pane-border-status": {},
 	// Whose size panes take (internal/client's claimMode): latest, or
 	// manual, where trex takes no panes; not largest or smallest.
 	// TODO: a value tmux doesn't have gets the same refusal, where tmux

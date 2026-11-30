@@ -92,6 +92,10 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - `new-pane -M` when the new layer's answer comes after the release: the release's box is kept and sent once the layer is known; only the fake's immediate answer is tested.
 - Alt-drag on a floating pane whose program reports the mouse: the program gets the press and the release (measured from where the pane was at the press), not the drag; not tried live.
 - A floating pane's split dragged while its layer is moved or resized by keys: the split's lines are re-found in the layer's layout each motion; not tested.
+- A box control clicked in the frame after its box moved (another client's view arriving between frame and click): the hit uses the controls the last frame drew against the newest layout; not tested.
+- tmux's box controls under a status line wrapped to the box's bottom edge with the box at the window's last row: measured only with the box inside the window.
+- `[t]` on a float whose window has no tiled pane left (another client floated them all): join-pane's refusal shows; not tried live.
+- The `[x]` prompt answered after another client closed or moved the pane: confirm-before's own handling (the pane it opened on); not tested for the control.
 
 ## window-size
 

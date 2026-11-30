@@ -39,6 +39,9 @@ var (
 type borderStyles struct {
 	normal, active render.Style
 	halves         bool
+	// status is where floating panes' boxes carry tmux's status line
+	// (boxStatus: pane-border-status), boxStatusOff for trex's label.
+	status int
 }
 
 // frameBorders are the borders' styles for a frame, from
@@ -60,7 +63,7 @@ func (c *Client) frameBorders() borderStyles {
 	c.liveStyleOpt(&c.borderOpt)
 	c.liveStyleOpt(&c.activeOpt)
 	ind := c.opt.String("pane-border-indicators")
-	return borderStyles{c.borderOpt.or(styleBorder), c.activeOpt.or(styleBorderActive), ind == "colour" || ind == "both"}
+	return borderStyles{c.borderOpt.or(styleBorder), c.activeOpt.or(styleBorderActive), ind == "colour" || ind == "both", c.boxStatus()}
 }
 
 // draw builds a frame, queues the title if it changed (queueTitle) and
@@ -106,6 +109,7 @@ func (c *Client) frame() (*render.Frame, error) {
 	win := c.activeWindow()
 	var cursor render.Cursor
 	c.focusWarn = focusShown
+	c.mouse.ctls = c.mouse.ctls[:0] // drawFloat records those it draws
 	if win != nil && c.lay != nil {
 		fi, err := c.drawLayout(f, win)
 		if err != nil {
@@ -219,7 +223,7 @@ func (c *Client) drawLayout(f *render.Frame, win *rex.Window) (focusInfo, error)
 		c.drawOutside(f, focusRect, bs)
 	}
 	for fi := range c.lay.Floats {
-		if err := c.drawFloat(f, win, &c.lay.Floats[fi], &cursor, bs); err != nil {
+		if err := c.drawFloat(f, win, fi, &cursor, bs); err != nil {
 			return cursor, err
 		}
 	}
@@ -320,23 +324,26 @@ func (c *Client) focusState(win *rex.Window, fi focusInfo) int {
 // drawFloat draws floating layer fl of win (see drawLayout). Its box is
 // in the active border style while the layer holds the window's focused
 // block, and its top edge carries the label of that block, or else of
-// the layer's first, as far as it fits; bs are the frame's border styles.
-func (c *Client) drawFloat(f *render.Frame, win *rex.Window, fl *layout.Float, cursor *focusInfo, bs borderStyles) error {
+// the layer's first, as far as it fits, or with pane-border-status on,
+// tmux's status line for that block on its top or bottom edge
+// (drawBoxStatus); bs are the frame's border styles.
+func (c *Client) drawFloat(f *render.Frame, win *rex.Window, fi int, cursor *focusInfo, bs borderStyles) error {
+	fl := &c.lay.Floats[fi]
 	o := fl.Outer
 	f.Fill(o.X, o.Y, o.W, o.H, render.Cell{Text: " ", Width: 1})
 	var l *rex.Layer
 	if fl.Layer >= 0 && fl.Layer < len(win.Layers) {
 		l = &win.Layers[fl.Layer]
 	}
-	label, holds := "", false
+	label, labelled, holds := "", "", false
 	if l != nil {
 		for i, b := range l.Blocks {
 			if b.BlockID == win.FocusedBlockID {
-				label, holds = b.Label, true
+				label, labelled, holds = b.Label, b.BlockID, true
 				break
 			}
 			if i == 0 {
-				label = b.Label
+				label, labelled = b.Label, b.BlockID
 			}
 		}
 	}
@@ -376,7 +383,12 @@ func (c *Client) drawFloat(f *render.Frame, win *rex.Window, fl *layout.Float, c
 		// "┌─ label ─┐": a dash and the corner stay on each side.
 		// TODO: the label takes the border style's attributes too, so a
 		// style with reverse, underscore or hidden draws the label so.
-		if label != "" && o.W >= 7 {
+		switch {
+		case bs.status == boxStatusTop:
+			c.drawBoxStatus(f, fi, o, o.Y, win, labelled, label, st)
+		case bs.status == boxStatusBottom:
+			c.drawBoxStatus(f, fi, o, b, win, labelled, label, st)
+		case label != "" && o.W >= 7:
 			drawCut(f, o.X+2, o.Y, r-1, " "+render.TitleText(label)+" ", st)
 		}
 	}

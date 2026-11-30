@@ -1018,6 +1018,28 @@ The pane moves when Rex's new view comes back, as a tiled border does,
 and its program gets its new size once, when you let go, as for a
 border drag.
 
+`pane-border-status` (off by default, as in tmux) puts tmux 3.8's status
+line on each floating pane's box: `top-floating` and `top` on its top
+edge, `bottom-floating` and `bottom` on its bottom edge, in place of
+trex's label. As in tmux it shows the pane's number (reversed while it
+is the focused pane) and title, and with the mouse on, the controls
+`[t][z][x]` at its right end, cut from the left in a narrow box: a click
+on `[t]` tiles the pane again (`join-pane`), on `[z]` zooms it
+(`resize-pane -Z`), on `[x]` asks before killing it; the click does
+nothing else (no focus, no drag, nothing to the program), as tmux binds
+`MouseDown1Control7`, `8` and `9`. Unlike tmux: `[x]` asks on the status
+line (`Kill pane 1? (y/n)`, `confirm-before`) instead of a menu at the
+pointer; `top` and `bottom` give tiled panes no status line (trex says
+so when they are set), so tiled panes have no `[f]` control; a
+`pane-border-format` of your own isn't drawn (tmux's default is); a
+layer with a split shows one line, for its focused pane or else its
+first, and its controls act on that pane; the second control always
+reads `[z]`, since trex draws floating panes over a zoomed tiled pane
+(tmux hides them) and the control zooms the float; and `[t]` leaves the
+focus where it was unless the pane had it, as `join-pane` does (tmux
+focuses the pane). tmux 3.8 has no way to minimize a floating pane;
+trex's `minimize-pane` has no control.
+
 Two changes from before floating layers show in windows without them: a
 pane's placeholder (`connecting…`, `error: …`) is cut to its pane's
 width instead of running into the pane beside it, and the status line

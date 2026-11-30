@@ -76,6 +76,11 @@ type hit struct {
 	// border has it unset. A border drag (#10) on one of these drags the
 	// floating pane's box or split instead (floatdrag.go, borderdrag.go).
 	Float bool
+	// Control is, on a floating pane's status line, the control range
+	// under the pointer (7 to 9: floatctl.go), whose location
+	// (Control7…) the event is named by instead of Border; Block is then
+	// the pane the control is for. 0 for none: trex makes no Control0.
+	Control int
 	// Window is the position of the window whose name is under the
 	// pointer on the status line, or -1.
 	Window int
@@ -123,6 +128,11 @@ func (c *Client) hit(x, y int) hit {
 	case layout.TopBorder:
 		return hit{Kind: hitBorder, Block: borderPane(c.lay, x, y), Window: -1}
 	case layout.TopFloatBox, layout.TopFloatSplit:
+		if t.Kind == layout.TopFloatBox {
+			if n, block := c.control(t.Float, x, y); n > 0 {
+				return hit{Kind: hitBorder, Block: block, Window: -1, Float: true, Control: n}
+			}
+		}
 		return hit{Kind: hitBorder, Block: borderPane(c.lay.Floats[t.Float].Lay, x, y), Window: -1, Float: true}
 	}
 	return hit{Window: -1}
@@ -267,6 +277,7 @@ type mouseState struct {
 	spans    []status.Span // where the windows' names were, nil while a message showed
 	list     status.Span   // the window list's columns, between the session and the indicators
 	msgShown bool          // a message covered the status line
+	ctls     []ctlSpan     // the floating panes' controls drawn (floatctl.go)
 
 	// exiting: the loop has ended (cleanup); what is sent now is kept in
 	// exitCalls for leave to send within its bound, after the terminal
@@ -640,6 +651,9 @@ func (m *mouseEvent) name() string {
 		loc = keys.LocPane
 	case hitBorder:
 		loc = keys.LocBorder
+		if n := m.Hit.Control; n > 0 && n < len(ctlLocs) {
+			loc = ctlLocs[n]
+		}
 	case hitStatus:
 		loc = m.Hit.Place
 	default:
@@ -1007,7 +1021,8 @@ func (c *Client) dispatchMouse(me *mouseEvent) {
 }
 
 // runMouseBinding runs b's commands for me, against me's pane when they
-// have no -t. A press or the wheel is use (SrcKey), from any table, so
+// have no -t (for a floating pane's control, the pane it is for). A
+// press or the wheel is use (SrcKey), from any table, so
 // a click that focuses a pane takes the panes shown, as a key that
 // does would; motion and releases never are (SrcModeKey). Unlike a key
 // binding it doesn't redraw by itself: what its commands change marks
@@ -1021,6 +1036,12 @@ func (c *Client) runMouseBinding(b *command.Binding, me *mouseEvent) {
 	var opts []ctxOption
 	if p := me.pane(); p != "" {
 		opts = append(opts, withPane(p))
+	}
+	if src == SrcKey && me.Hit.Control > 0 {
+		// A press on a floating pane's control takes the window, as a
+		// click on its box does, even when its command sends nothing yet
+		// (the kill control's confirm-before).
+		c.use()
 	}
 	x := c.newCtx(src, opts...)
 	x.Key, x.Event, x.Mouse = b.Key, me.Ev, me

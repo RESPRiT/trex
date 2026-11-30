@@ -63,6 +63,8 @@ import (
 //     (draw.go, frameBorders).
 //   - pane-border-indicators: colour and both split the line between
 //     two panes (layout's ActiveBorder); arrows aren't drawn.
+//   - pane-border-status: floating panes' status lines and controls
+//     (floatctl.go); top and bottom draw no tiled pane's.
 //   - display-panes-time, display-panes-colour,
 //     display-panes-active-colour: display-panes (displaypanes.go); a
 //     colour trex can't draw (a format, an X11 name) is the default's.
@@ -374,6 +376,12 @@ func (c *Client) optionChanged(x *Ctx, name string) {
 	case "pane-active-border-style":
 		skip, fromFile := c.optionSkip(x)
 		c.setStyleOpt(&c.activeOpt, skip, fromFile)
+	case "pane-border-status":
+		// TODO: tiled panes' status lines (floatctl.go).
+		if v := c.opt.String(name); v == "top" || v == "bottom" {
+			skip, _ := c.optionSkip(x)
+			skip("pane-border-status " + v + ": trex draws status lines on floating panes only")
+		}
 	}
 }
 

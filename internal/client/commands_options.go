@@ -28,8 +28,9 @@ func init() {
 // skipped; from the prompt or a key it is set as usual.
 //
 // TODO: with one value per option, set -p or setw (without -g) on
-// pane-border-style, pane-active-border-style or pane-border-indicators
-// changes every border, where tmux changes only that pane's or window's.
+// pane-border-style, pane-active-border-style, pane-border-indicators or
+// pane-border-status changes every border (every floating pane's status
+// line), where tmux changes only that pane's or window's.
 func cmdSetOption(x *Ctx, a *command.Args) error {
 	name, value, hasValue, f := setArgs(a)
 	if x.Src == SrcFile {
