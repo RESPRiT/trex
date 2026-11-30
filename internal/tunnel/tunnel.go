@@ -4,7 +4,6 @@
 package tunnel
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -34,6 +33,14 @@ var (
 	// killDelay is how long ssh has to end after SIGTERM: one that is
 	// asking for a password turns the terminal's echo back on first.
 	killDelay = 500 * time.Millisecond
+	// authWait is the wait after ssh was refused for want of an answer
+	// only the user could give. Long, so that a host that counts failed
+	// logins doesn't shut the user out.
+	authWait = 5 * time.Minute
+	// checkEvery is how often the socket is checked to be there still.
+	checkEvery = 10 * time.Second
+	// forwardTimeout bounds asking the connected ssh for the forward.
+	forwardTimeout = 10 * time.Second
 )
 
 // maxSocketPath is the longest socket path trex makes: a sockaddr_un's
@@ -43,8 +50,8 @@ const maxSocketPath = 103 - 17
 
 // Target is what an ssh:// address names.
 type Target struct {
-	dest string // the destination, as ssh takes it
-	// Host is the machine's name, for messages.
+	user, port string // "" for ssh's own choice
+	// Host is the machine's name, as ssh takes it.
 	Host string
 	// socket is the Rex server's socket there, "" to look for it.
 	socket string
@@ -76,10 +83,10 @@ func Parse(s string) (Target, error) {
 	case strings.ContainsFunc(u.Hostname()+user, func(r rune) bool { return r <= ' ' || r == 0x7f }):
 		return bad("a name has a space or a control character")
 	}
-	t := Target{dest: (&url.URL{Scheme: "ssh", User: u.User, Host: u.Host}).String(), Host: u.Hostname()}
+	t := Target{user: user, port: u.Port(), Host: u.Hostname()}
 	if u.Path != "" && u.Path != "/" {
 		if !forwardable(u.Path) {
-			return bad("ssh can't forward that socket path")
+			return bad("ssh can't forward that socket path, or it is too long")
 		}
 		t.socket = u.Path
 	}
@@ -87,9 +94,10 @@ func Parse(s string) (Target, error) {
 }
 
 // forwardable reports whether path can be a side of ssh's -L, which splits
-// at colons, unescapes backslashes, and expands % and ${}.
+// at colons, unescapes backslashes, and expands % and ${}, and holds both
+// sides to this machine's limit on a socket's path (macOS's 103 here).
 func forwardable(path string) bool {
-	return strings.HasPrefix(path, "/") && !strings.ContainsFunc(path, func(r rune) bool {
+	return len(path) <= 103 && strings.HasPrefix(path, "/") && !strings.ContainsFunc(path, func(r rune) bool {
 		return r < ' ' || r == 0x7f || strings.ContainsRune(`:\%$[]`, r)
 	})
 }
@@ -114,13 +122,6 @@ type Tunnel struct {
 // ctx ends an Open in progress, and has no effect later. Close the Tunnel
 // to end it. If the process is killed, its ssh ends by itself (see start).
 func Open(ctx context.Context, target Target, stderr io.Writer) (*Tunnel, error) {
-	if target.socket == "" {
-		path, err := find(ctx, target, stderr)
-		if err != nil {
-			return nil, err
-		}
-		target.socket = path
-	}
 	dir, err := makeDir()
 	if err != nil {
 		return nil, err
@@ -133,7 +134,7 @@ func Open(ctx context.Context, target Target, stderr io.Writer) (*Tunnel, error)
 	// First as every later one is started, so that where nothing needs
 	// asking the first ssh, too, is out of reach of the terminal's signals.
 	p, err := t.start(run, nil)
-	if err != nil && run.Err() == nil {
+	if errors.Is(err, errAuth) && run.Err() == nil {
 		t.Asked = true
 		p, err = t.start(run, stderr)
 	}
@@ -167,7 +168,7 @@ func (t *Tunnel) supervise(ctx context.Context, p *process) {
 	wait, up := restartMin, time.Now()
 	for {
 		if p != nil {
-			<-p.done
+			t.watch(p)
 			log.Printf("ssh to %s ended: %v", t.target.Host, p.err)
 			if time.Since(up) >= restartStable {
 				wait = restartMin
@@ -186,53 +187,133 @@ func (t *Tunnel) supervise(ctx context.Context, p *process) {
 		}
 		up = time.Now()
 		if err != nil {
-			log.Printf("ssh to %s: %v", t.target.Host, err)
+			log.Printf("ssh to %s: %q", t.target.Host, err) // it may quote the other machine
+		}
+		if errors.Is(err, errAuth) {
+			wait = authWait
+		} else if wait > restartMax {
+			wait = restartMin
+		}
+	}
+}
+
+// watch waits for p to end, and ends it if its socket is gone (a cleaner
+// of old temporary files, say): its connections would go on, but nothing
+// new could connect.
+func (t *Tunnel) watch(p *process) {
+	tick := time.NewTicker(checkEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-p.done:
+			return
+		case <-tick.C:
+			if _, err := os.Lstat(t.Socket); errors.Is(err, os.ErrNotExist) {
+				log.Printf("ssh to %s: the tunnel's socket is gone", t.target.Host)
+				p.cancel()
+			}
 		}
 	}
 }
 
 // process is an ssh that has forwarded the socket.
 type process struct {
-	done chan struct{} // closed when it has ended
-	err  error         // why; read after done
+	cancel context.CancelFunc // ends it
+	done   chan struct{}      // closed when it has ended
+	err    error              // why; read after done
 }
 
-// options are for every ssh trex runs: nothing in the user's config may
-// put a command, a forward or a fork in the way, and no connection is
-// shared, so that a dead shared one can't hold trex up.
+// errAuth is start's error when ssh was refused for want of something it
+// could have asked the user for: a password, a passphrase, a host key.
+var errAuth = errors.New("ssh would have to ask")
+
+// authFailures are what ssh, or the ssh of a jump host, says then.
+var authFailures = []string{"Permission denied", "Host key verification failed", "Too many authentication failures"}
+
+// mark begins the line the remote command prints once connected; the
+// server's socket follows it.
+const mark = "trex-socket:"
+
+// findScript prints the mark and the first of a Rex server's default
+// sockets that exists, if any. It looks rather than asking rex, which
+// often isn't on the PATH of a shell that isn't interactive.
+const findScript = `p=; for s in "$XDG_RUNTIME_DIR/rex/server.sock" "/run/user/$(id -u)/rex/server.sock" ` +
+	`"$HOME/Library/Application Support/rex/server.sock"; do ` +
+	`if [ -S "$s" ]; then p=$s; break; fi; done; echo "` + mark + `$p"`
+
+// script is the remote command. It is one line, with nothing that any
+// login shell treats specially inside single quotes. Its first echo ends
+// a line that the shell's startup files may have left open.
+func (t Target) script() string {
+	find := findScript
+	if t.socket != "" {
+		find = "echo " + mark
+	}
+	return "sh -c 'echo; " + find + "; exec cat >/dev/null'"
+}
+
+// options are for every ssh that connects. They keep the user's config
+// from adding forwards (which may be taken, or be another ssh's), a
+// command, a fork or a shared connection.
 var options = []string{
 	"-T", "-x", "-a",
-	"-o", "ControlMaster=no", "-o", "ControlPath=none",
-	"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
+	"-o", "ClearAllForwardings=yes", "-o", "Tunnel=no",
+	"-o", "ControlMaster=yes", "-o", "ControlPersist=no",
+	"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=15",
 	"-o", "RemoteCommand=none", "-o", "PermitLocalCommand=no",
+	"-o", "ExitOnForwardFailure=no", "-o", "StreamLocalBindUnlink=yes", "-o", "StreamLocalBindMask=0177",
 }
 
-const readyMark = "trex-tunnel-ready"
+// newOptions do the same, for the settings OpenSSH has had since 8.7. An
+// older ssh refuses them, so it is asked first, once.
+var newOptions = []string{"-o", "ForkAfterAuthentication=no", "-o", "SessionType=default", "-o", "StdinNull=no"}
+
+func sshOptions(ctx context.Context) []string {
+	opts := append([]string{}, options...)
+	probe := append([]string{"-F", "/dev/null", "-G"}, newOptions...)
+	if command(ctx, append(probe, "--", "localhost")).Run() == nil {
+		opts = append(opts, newOptions...)
+	}
+	return opts
+}
 
 // start starts an ssh that forwards the socket, and returns once it has.
 //
-// The ssh runs a cat on the other machine, reading a pipe that only this
+// The ssh is a private control master without forwards, which is asked
+// for trex's once it has connected, since ssh can't be told to ignore the
+// config's forwards and not trex's own.
+//
+// It runs a cat on the other machine, reading a pipe that only this
 // process holds: when trex ends, however it ends (SIGKILL too), the pipe
-// closes, so the cat ends, and so does ssh. ssh runs the command only once
-// the forward is listening (ExitOnForwardFailure), so the mark the command
-// prints means the socket is ready.
+// closes, so the cat ends, and so does ssh.
 //
 // With stderr, ssh may ask on the terminal, and what it says goes to
 // stderr until the socket is ready, then to the log. With nil it can't
 // touch the terminal: it is in a session of its own.
 func (t *Tunnel) start(ctx context.Context, stderr io.Writer) (*process, error) {
 	ctx, cancel := context.WithCancel(ctx)
-	args := append([]string{}, options...)
-	if stderr == nil {
-		args = append(args, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15")
+	control := filepath.Join(t.dir, "c")
+	os.Remove(control) // a killed ssh leaves them
+	os.Remove(t.Socket)
+	args := append(sshOptions(ctx), "-o", "ControlPath="+control)
+	if t.target.user != "" {
+		args = append(args, "-l", t.target.user)
 	}
-	args = append(args,
-		"-o", "ExitOnForwardFailure=yes", "-o", "StreamLocalBindUnlink=yes", "-o", "StreamLocalBindMask=0177",
-		"-L", t.Socket+":"+t.target.socket,
-		"--", t.target.dest, "echo "+readyMark+"; cat >/dev/null")
-	cmd := command(ctx, args)
-	if stderr == nil {
+	if t.target.port != "" {
+		args = append(args, "-p", t.target.port)
+	}
+	batch := stderr == nil
+	if batch {
+		args = append(args, "-o", "BatchMode=yes")
+	}
+	cmd := command(ctx, append(args, "--", t.target.Host, t.target.script()))
+	if batch {
+		// Its own process group too, so that a ProxyCommand or the ssh of
+		// a ProxyJump, which ssh leaves behind, can be ended with it.
+		// BatchMode doesn't reach those: they mustn't open a dialog.
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+		cmd.Env = append(os.Environ(), "SSH_ASKPASS_REQUIRE=never")
 	}
 	said := &stderrSink{out: stderr}
 	cmd.Stderr = said
@@ -241,39 +322,67 @@ func (t *Tunnel) start(ctx context.Context, stderr io.Writer) (*process, error) 
 		cancel()
 		return nil, err
 	}
-	ready := make(chan struct{})
-	cmd.Stdout = &markWriter{found: ready}
+	found := make(chan string, 1)
+	cmd.Stdout = &markWriter{found: found}
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return nil, err
 	}
-	p := &process{done: make(chan struct{})}
+	p := &process{cancel: cancel, done: make(chan struct{})}
 	go func() {
 		p.err = cmd.Wait()
+		if batch {
+			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
 		stdin.Close()
 		cancel()
 		close(p.done)
 	}()
+	fail := func(err error) (*process, error) {
+		cancel()
+		<-p.done
+		return nil, err
+	}
 	var timeout <-chan time.Time
-	if stderr == nil {
+	if batch {
 		timer := time.NewTimer(readyTimeout)
 		defer timer.Stop()
 		timeout = timer.C
 	}
 	select {
-	case <-ready:
+	case path := <-found:
+		if t.target.socket == "" {
+			switch {
+			case path == "":
+				return fail(errors.New("no Rex server is running there (or name its socket: ssh://HOST/SOCKET)"))
+			case !forwardable(path):
+				return fail(fmt.Errorf("ssh can't forward the Rex server's socket %q", path))
+			}
+			t.target.socket = path
+		}
 		said.quiet()
+		if err := t.forward(ctx, control); err != nil {
+			return fail(err)
+		}
 		return p, nil
 	case <-timeout:
-		cancel()
-		<-p.done
-		return nil, fmt.Errorf("not connected after %v", readyTimeout)
+		return fail(fmt.Errorf("not connected after %v", readyTimeout))
 	case <-p.done:
-		if last := said.lastLine(); last != "" {
-			return nil, errors.New(last)
-		}
-		return nil, fmt.Errorf("ended early: %v", p.err)
+		return nil, said.failure(p.err)
 	}
+}
+
+// forward asks the ssh whose control socket is control to forward the
+// socket.
+func (t *Tunnel) forward(ctx context.Context, control string) error {
+	ctx, cancel := context.WithTimeout(ctx, forwardTimeout)
+	defer cancel()
+	out, err := command(ctx, []string{"-F", "/dev/null", "-o", "ControlPath=" + control,
+		"-O", "forward", "-L", t.Socket + ":" + t.target.socket, "--", "trex"}).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("forwarding the socket: %v: %s", err, bytes.TrimSpace(out))
+	}
+	return nil
 }
 
 // command is an ssh with args that SIGTERM ends when ctx does, or SIGKILL
@@ -283,45 +392,6 @@ func command(ctx context.Context, args []string) *exec.Cmd {
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = killDelay
 	return cmd
-}
-
-const findMark = "trex-socket:"
-
-// findScript prints the first of a Rex server's default sockets that
-// exists. It looks rather than asking rex, which often isn't on the PATH
-// of a shell that isn't interactive. One line, without single quotes, so
-// that any login shell can pass it on to sh.
-const findScript = `for s in "$XDG_RUNTIME_DIR/rex/server.sock" "/run/user/$(id -u)/rex/server.sock" ` +
-	`"$HOME/Library/Application Support/rex/server.sock"; do ` +
-	`if [ -S "$s" ]; then echo "` + findMark + `$s"; exit 0; fi; done; echo "` + findMark + `"`
-
-// find asks target's machine where its server's socket is.
-func find(ctx context.Context, target Target, stderr io.Writer) (string, error) {
-	cmd := command(ctx, append(append([]string{}, options...), "--", target.dest, "sh -c '"+findScript+"'"))
-	cmd.Stderr = stderr
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	err := cmd.Run()
-	if ctx.Err() != nil {
-		return "", ctx.Err()
-	}
-	if err != nil {
-		return "", fmt.Errorf("ssh to %s: %w", target.Host, err)
-	}
-	sc := bufio.NewScanner(&out)
-	for sc.Scan() { // past whatever the shell's startup files print
-		path, ok := strings.CutPrefix(strings.TrimSuffix(sc.Text(), "\r"), findMark)
-		switch {
-		case !ok:
-		case path == "":
-			return "", fmt.Errorf("no Rex server is running on %s (or name its socket: ssh://HOST/PATH)", target.Host)
-		case !forwardable(path):
-			return "", fmt.Errorf("ssh can't forward the Rex server's socket on %s: %q", target.Host, path)
-		default:
-			return path, nil
-		}
-	}
-	return "", fmt.Errorf("couldn't look for a Rex server on %s: no answer from its shell", target.Host)
 }
 
 // makeDir makes the directory, private to the user, that the socket is in:
@@ -359,9 +429,10 @@ func checkDir(dir string) error {
 	return nil
 }
 
-// markWriter closes found when a line of what is written is readyMark.
+// markWriter sends found what follows the mark on the first line that
+// begins with it.
 type markWriter struct {
-	found chan struct{}
+	found chan string
 	line  []byte
 	over  bool
 }
@@ -371,12 +442,12 @@ func (w *markWriter) Write(p []byte) (int, error) {
 		switch {
 		case w.over:
 		case b == '\n':
-			if string(bytes.TrimSuffix(w.line, []byte("\r"))) == readyMark {
+			if path, ok := strings.CutPrefix(strings.TrimSuffix(string(w.line), "\r"), mark); ok {
 				w.over = true
-				close(w.found)
+				w.found <- path
 			}
 			w.line = w.line[:0]
-		case len(w.line) <= len(readyMark)+1: // longer: no match anyway
+		case len(w.line) < 4096: // no path is longer
 			w.line = append(w.line, b)
 		}
 	}
@@ -388,19 +459,21 @@ func (w *markWriter) Write(p []byte) (int, error) {
 type stderrSink struct {
 	mu   sync.Mutex
 	out  io.Writer
-	last string
+	said []byte // the first of it
 }
 
 func (s *stderrSink) Write(p []byte) (int, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.out != nil {
-		s.out.Write(p)
+	out := s.out
+	if room := 8192 - len(s.said); room > 0 {
+		s.said = append(s.said, p[:min(room, len(p))]...)
+	}
+	s.mu.Unlock()
+	// Not under mu: the terminal may have stopped reading.
+	if out != nil {
+		out.Write(p)
 	} else {
 		log.Printf("ssh: %q", p)
-	}
-	if t := strings.TrimSpace(string(p)); t != "" {
-		s.last = t[strings.LastIndexByte(t, '\n')+1:]
 	}
 	return len(p), nil
 }
@@ -411,8 +484,26 @@ func (s *stderrSink) quiet() {
 	s.out = nil
 }
 
-func (s *stderrSink) lastLine() string {
+// failure is the error for an ssh that ended, with ended, before it had
+// connected: the last line it said, if any.
+func (s *stderrSink) failure(ended error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.last
+	said := strings.TrimSpace(string(s.said))
+	last := strings.TrimSpace(said[strings.LastIndexByte(said, '\n')+1:])
+	if last == "" {
+		last = fmt.Sprintf("ended early: %v", ended)
+	}
+	for _, f := range authFailures {
+		if strings.Contains(said, f) {
+			return authError(last)
+		}
+	}
+	return errors.New(last)
 }
+
+// authError is an errAuth that says what ssh did.
+type authError string
+
+func (e authError) Error() string        { return string(e) }
+func (e authError) Is(target error) bool { return target == errAuth }

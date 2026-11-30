@@ -15,17 +15,18 @@ import (
 
 func TestParse(t *testing.T) {
 	for in, want := range map[string]Target{
-		"ssh://h":                   {dest: "ssh://h", Host: "h"},
-		"ssh://h/":                  {dest: "ssh://h", Host: "h"},
-		"ssh://u@h:22/run/a b.sock": {dest: "ssh://u@h:22", Host: "h", socket: "/run/a b.sock"},
-		"ssh://[::1]:22":            {dest: "ssh://[::1]:22", Host: "::1"},
+		"ssh://h":                   {Host: "h"},
+		"ssh://@h/":                 {Host: "h"},
+		"ssh://u@h:22/run/a b.sock": {user: "u", port: "22", Host: "h", socket: "/run/a b.sock"},
+		"ssh://[::1]:22":            {port: "22", Host: "::1"},
 	} {
 		if got, err := Parse(in); err != nil || got != want {
 			t.Errorf("Parse(%q) = %+v, %v; want %+v", in, got, err, want)
 		}
 	}
 	for _, in := range []string{"ssh://", "ssh:///p", "ssh://u:p@h", "ssh://h?q", "ssh://h#f", "ssh://-oProxyCommand=x",
-		"ssh://-l@h", "ssh://h/a:b", "ssh://h/a%25d", "ssh://h/$HOME", "http://h", "ssh://a%20b@h"} {
+		"ssh://-l@h", "ssh://h/a:b", "ssh://h/a%25d", "ssh://h/$HOME", "http://h", "ssh://a%20b@h",
+		"ssh://h/" + strings.Repeat("a", 103)} {
 		if got, err := Parse(in); err == nil {
 			t.Errorf("Parse(%q) = %+v, want an error", in, got)
 		}
@@ -34,19 +35,25 @@ func TestParse(t *testing.T) {
 
 // fakeSSH puts an ssh on PATH that logs a line per run and then runs body:
 // $n is which run it is, $batch whether it may ask nothing, $LAST the
-// remote command, $SOCK the local socket.
+// remote command. Asked for the forward, it makes the local socket.
 func fakeSSH(t *testing.T, body string) (dir string) {
 	t.Helper()
 	dir = t.TempDir()
 	script := `#!/bin/sh
-echo "$$ run" >>"` + dir + `/runs"
-n=$(wc -l <"` + dir + `/runs" | tr -d " ")
 batch=no
 for a in "$@"; do
   LAST=$a
-  case $a in BatchMode=yes) batch=yes;; /*:/*) SOCK=${a%%:*};; esac
+  case $a in
+  -G) exit 0;;
+  BatchMode=yes) batch=yes;;
+  -O) forward=yes;;
+  /*:/*) SOCK=${a%%:*}; echo "$a" >>"` + dir + `/forwards";;
+  esac
 done
-ready() { : >"$SOCK"; echo motd; echo ` + readyMark + `; exec cat >/dev/null; }
+[ "$forward" ] && { : >"$SOCK"; exit 0; }
+echo "$$ run" >>"` + dir + `/runs"
+n=$(wc -l <"` + dir + `/runs" | tr -d " ")
+ready() { printf "title"; echo; echo "` + mark + `$1"; exec cat >/dev/null; }
 ` + body + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -91,7 +98,7 @@ func eventually(t *testing.T, what string, f func() bool) {
 
 func gone(pid int) bool { return syscall.Kill(pid, 0) != nil }
 
-var target = Target{dest: "ssh://h", Host: "h", socket: "/r/s"}
+var target = Target{Host: "h", socket: "/r/s"}
 
 func noDirs(t *testing.T) {
 	t.Helper()
@@ -143,7 +150,7 @@ func TestContextAfterOpen(t *testing.T) {
 }
 
 func TestAsked(t *testing.T) {
-	fakeSSH(t, `[ $batch = yes ] && { echo denied >&2; exit 255; }; echo hello >&2; ready`)
+	fakeSSH(t, `[ $batch = yes ] && { echo Permission denied >&2; echo closed >&2; exit 255; }; echo hello >&2; sleep 0.3; ready`)
 	var out bytes.Buffer
 	tun, err := Open(t.Context(), target, &out)
 	if err != nil {
@@ -153,15 +160,18 @@ func TestAsked(t *testing.T) {
 	if !tun.Asked {
 		t.Error("not Asked")
 	}
-	if strings.Contains(out.String(), "denied") {
+	if strings.Contains(out.String(), "denied") || !strings.Contains(out.String(), "hello") {
 		t.Errorf("stderr %q has the batch attempt's", out.String())
 	}
 }
 
 func TestOpenFails(t *testing.T) {
-	fakeSSH(t, "echo nope >&2; exit 255")
+	dir := fakeSSH(t, "echo nope >&2; exit 255")
 	if _, err := Open(t.Context(), target, &bytes.Buffer{}); err == nil || err.Error() != "ssh to h: nope" {
 		t.Errorf("err %v", err)
+	}
+	if n := len(pids(dir)); n != 1 {
+		t.Errorf("%d tries: only a refusal is worth asking the user", n)
 	}
 	noDirs(t)
 }
@@ -202,29 +212,88 @@ func TestRestartHangs(t *testing.T) {
 	}
 }
 
+// A refused restart isn't tried again soon.
+func TestRestartRefused(t *testing.T) {
+	dir := fakeSSH(t, `[ $n = 1 ] || { echo "u@h: Permission denied (publickey)." >&2; exit 255; }; ready`)
+	tun, err := Open(t.Context(), target, os.Stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tun.Close()
+	syscall.Kill(pids(dir)[0], syscall.SIGKILL)
+	eventually(t, "a second ssh", func() bool { return len(pids(dir)) == 2 })
+	time.Sleep(300 * time.Millisecond)
+	if n := len(pids(dir)); n != 2 {
+		t.Errorf("%d runs", n)
+	}
+}
+
+// An ssh whose socket is removed is replaced.
+func TestSocketGone(t *testing.T) {
+	old := checkEvery
+	checkEvery = 20 * time.Millisecond
+	defer func() { checkEvery = old }()
+	dir := fakeSSH(t, "ready")
+	tun, err := Open(t.Context(), target, os.Stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tun.Close()
+	os.Remove(tun.Socket)
+	eventually(t, "the socket back", func() bool {
+		_, err := os.Stat(tun.Socket)
+		return len(pids(dir)) == 2 && err == nil
+	})
+}
+
+// A command ssh started (a ProxyCommand) ends with it.
+func TestProxyEnds(t *testing.T) {
+	dir := fakeSSH(t, `sleep 60 & echo $! >"${0%/*}/proxy"; ready`)
+	tun, err := Open(t.Context(), target, os.Stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun.Close()
+	b, _ := os.ReadFile(filepath.Join(dir, "proxy"))
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	if pid == 0 {
+		t.Fatal("no proxy")
+	}
+	eventually(t, "the proxy gone", func() bool { return gone(pid) })
+}
+
 func TestFind(t *testing.T) {
 	for _, c := range []struct{ out, path, err string }{
-		{"echo hi; echo '" + findMark + "/a b/s'", "/a b/s", ""},
-		{"echo " + findMark, "", "no Rex server is running on h"},
-		{"echo '" + findMark + "/a:b'", "", "can't forward"},
-		{"echo hi", "", "no answer"},
-		{"exit 255", "", "ssh to h: exit status 255"},
+		{"ready '/a b/s'", "/a b/s", ""},
+		{"ready ''", "", "no Rex server is running there"},
+		{"ready /a:b", "", "can't forward"},
 	} {
-		fakeSSH(t, c.out)
-		path, err := find(t.Context(), target, os.Stderr)
-		if path != c.path || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
-			t.Errorf("%s: %q, %v", c.out, path, err)
+		dir := fakeSSH(t, c.out)
+		tun, err := Open(t.Context(), Target{Host: "h"}, os.Stderr)
+		if c.err != "" {
+			if err == nil || !strings.Contains(err.Error(), c.err) {
+				t.Errorf("%s: %v", c.out, err)
+			}
+			noDirs(t)
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		tun.Close()
+		if b, _ := os.ReadFile(filepath.Join(dir, "forwards")); string(b) != tun.Socket+":"+c.path+"\n" {
+			t.Errorf("%s: forwarded %q", c.out, b)
 		}
 	}
 }
 
-// findScript finds a socket, run by a real shell through a login shell's
-// quoting.
-func TestFindScript(t *testing.T) {
+// The remote command finds a socket, run by a real shell through a login
+// shell's quoting, after startup output that leaves its line open.
+func TestScript(t *testing.T) {
 	if strings.ContainsAny(findScript, "'!\n") {
 		t.Error("findScript isn't safe inside single quotes in every shell")
 	}
-	fakeSSH(t, `exec sh -c "$LAST"`)
+	dir := fakeSSH(t, `printf "open line"; exec sh -c "$LAST"`)
 	tmp := os.Getenv("TMPDIR")
 	t.Setenv("XDG_RUNTIME_DIR", tmp)
 	want := filepath.Join(tmp, "rex", "server.sock")
@@ -236,7 +305,12 @@ func TestFindScript(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	if got, err := find(t.Context(), target, os.Stderr); got != want || err != nil {
-		t.Errorf("found %q, %v; want %q", got, err, want)
+	tun, err := Open(t.Context(), Target{Host: "h"}, os.Stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun.Close()
+	if b, _ := os.ReadFile(filepath.Join(dir, "forwards")); string(b) != tun.Socket+":"+want+"\n" {
+		t.Errorf("forwarded %q, want %q", b, want)
 	}
 }

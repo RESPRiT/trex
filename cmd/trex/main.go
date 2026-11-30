@@ -19,6 +19,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/term"
+
 	"github.com/RESPRiT/trex/internal/client"
 	"github.com/RESPRiT/trex/internal/options"
 	"github.com/RESPRiT/trex/internal/render"
@@ -138,8 +140,9 @@ func main() {
 		if err != nil {
 			fatal(err)
 		}
-		printSessions(os.Stdout, sessions)
 		conn.Close()
+		closeTunnel() // before a write that a closed pipe may end trex at
+		printSessions(os.Stdout, sessions)
 	case "attach", "a":
 		target := ""
 		if len(args) > 0 {
@@ -175,8 +178,13 @@ func main() {
 // calls it first; if trex is killed, the tunnel ends by itself.
 var closeTunnel = func() {}
 
-// openTunnel forwards target's server and returns the local socket. A stop
-// signal while it does ends trex, leaving nothing behind.
+// releaseSignals stops openTunnel's watch for stop signals: client.Attach
+// has its own.
+var releaseSignals = func() {}
+
+// openTunnel forwards target's server and returns the local socket. Until
+// releaseSignals, a stop signal ends trex, closing the tunnel; a second
+// one, or two seconds, ends it whatever it is stuck on.
 func openTunnel(target tunnel.Target) string {
 	sigs := make(chan os.Signal, 1)
 	for _, sig := range []os.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT} {
@@ -184,27 +192,41 @@ func openTunnel(target tunnel.Target) string {
 			signal.Notify(sigs, sig)
 		}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	var got os.Signal
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		select {
-		case got = <-sigs:
-			cancel()
-		case <-ctx.Done():
+	releaseSignals = func() { signal.Stop(sigs) }
+	// An ssh ended while it asks for a password may leave echo off.
+	stdin := int(os.Stdin.Fd())
+	state, stateErr := term.GetState(stdin)
+	restore := func() {
+		if stateErr == nil {
+			term.Restore(stdin, state)
 		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	opened := make(chan struct{})
+	go func() {
+		sig := <-sigs
+		signal.Stop(sigs)
+		status := 1
+		if s, ok := sig.(syscall.Signal); ok {
+			status = 128 + int(s)
+		}
+		time.AfterFunc(2*time.Second, func() {
+			restore()
+			os.Exit(status)
+		})
+		cancel()
+		<-opened
+		closeTunnel()
+		restore()
+		os.Exit(status)
 	}()
 	t, err := tunnel.Open(ctx, target, os.Stderr)
-	signal.Stop(sigs)
-	cancel()
-	<-done
 	if t != nil {
 		closeTunnel = t.Close
 	}
-	if sig, ok := got.(syscall.Signal); ok {
-		closeTunnel()
-		os.Exit(128 + int(sig))
+	close(opened)
+	if ctx.Err() != nil {
+		select {} // the signal's goroutine exits
 	}
 	if err != nil {
 		fatal(err)
@@ -298,6 +320,7 @@ func attach(conn *rex.Conn, id string, opts client.Options) {
 		closeTunnel()
 		return signalStatus(sig)
 	}
+	releaseSignals()
 	err := client.Attach(conn, id, os.Stdin, os.Stdout, opts)
 	closeTunnel()
 	line, toStderr, status := attachResult(err)

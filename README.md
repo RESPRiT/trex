@@ -35,8 +35,8 @@ comes back when ssh can connect again, instead of leaving your terminal
 in trex's modes. The other machine needs a running Rex server, but not
 trex; the config files read are this machine's. A dead connection is
 noticed after about 45 seconds. ssh may ask for a password or a host key
-at the start (possibly twice), but never after: where it has to ask, trex
-says so, and can't reconnect. Without `/SOCKET`, trex looks for the
+at the start, but not after: where it has to ask, trex says so, and
+can't reconnect by itself. Without `/SOCKET`, trex looks for the
 server's default socket. trex needs a UTF-8 terminal: in a
 Latin-1 one, the bytes 0x80 to 0x9F inside valid UTF-8 text, in panes as
 anywhere, act as C1 control characters.
