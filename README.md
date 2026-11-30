@@ -1133,6 +1133,20 @@ attaches, so another client's panes keep that client's size while it is
 attached (when it leaves, they take yours). To take them back before
 that, `set -g window-size latest`, then type a key.
 
+While another client's size is smaller than trex's, trex draws the
+window as tmux does: at that size in the top-left, with a border down
+its right edge and along its bottom (joined to the borders between its
+panes) and middle dots (`·`) outside it, the status line still full
+width. As in tmux, a click on that border focuses the pane beside it
+and a drag from where a line between panes meets it moves that line.
+Unlike tmux: a click or the wheel on the dots does nothing, where a
+click there in tmux makes that client the latest (so the window takes
+its size); the dots take the colour of trex's inactive borders; and
+`fill-character` and `pane-border-style` are accepted but not applied.
+A window another client sized larger than trex's terminal is laid out
+by its proportions in trex's terminal, each pane showing its top-left,
+where tmux shows the part of the window around the active pane.
+
 Hyperlinks (OSC 8) that programs print in a pane, such as those from
 `ls --hyperlink`, are passed on to your terminal, in copy mode too, if
 their scheme is `http` or `https`, `mailto` with no `?` (no subject,

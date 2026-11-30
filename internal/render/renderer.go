@@ -411,7 +411,7 @@ func (r *Renderer) writeText(c Cell, f *Frame, i int) {
 	if len(t) > 1 && t[0] >= utf8.RuneSelf {
 		if p, n := utf8.DecodeRuneInString(t); n == len(t) && plainRune(p) {
 			b.WriteString(t)
-			r.uncertain(p, c.Width)
+			r.uncertain(p, c.Width, c.Fill)
 			return
 		}
 	}
@@ -465,7 +465,7 @@ func (r *Renderer) writeText(c Cell, f *Frame, i int) {
 		// changes writes blanks first: see writeChanged.
 		b.WriteString(t)
 		if runes == 1 {
-			r.uncertain(firstRune(t), c.Width)
+			r.uncertain(firstRune(t), c.Width, c.Fill)
 		}
 		if runes > 1 {
 			// The terminal may not give a cluster the width we
@@ -493,10 +493,16 @@ func (r *Renderer) writeText(c Cell, f *Frame, i int) {
 // emoji such as U+2764 that the inner terminal drew wide. Box drawing
 // (U+2500 to U+257F, Ambiguous) is trusted too, so a border costs no
 // cursor move per cell: a terminal that draws those wide breaks every
-// border whatever trex does.
-func (r *Renderer) uncertain(p rune, w uint8) {
+// border whatever trex does. So is a cell of a fill trex draws itself
+// (Cell.Fill: the middle dots, U+00B7, Ambiguous, outside a window
+// another client sized) that has its Unicode width, for the same reason:
+// a terminal that draws it wide breaks that fill whatever trex does, and
+// placing each dot would cost about five times its bytes on a full
+// redraw. The same character in a pane's text is placed as any other.
+func (r *Renderer) uncertain(p rune, w uint8, fill bool) {
 	switch {
 	case p >= 0x2500 && p <= 0x257f:
+	case fill && int(w) == displaywidth.Rune(p) && p < 0x1f000:
 	case p >= 0x1f000 && p <= 0x1ffff, int(w) != displaywidth.Rune(p), displaywidth.Rune(p) != wideAmbiguous.Rune(p):
 		r.curX = -1
 	}

@@ -54,6 +54,11 @@ type Cell struct {
 	Width uint8
 	Style Style
 	Link  *Link // the cell's hyperlink, or nil
+	// Fill marks a cell of a fill trex draws itself (the dots outside a
+	// window another client sized), never a pane's: its width is trusted
+	// (Renderer.uncertain) where the same character in a pane's text
+	// isn't. It takes no room: it sits in Width's padding.
+	Fill bool
 }
 
 var blank = Cell{Text: " ", Width: 1}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/RESPRiT/trex/internal/layout"
 	"github.com/RESPRiT/trex/internal/render"
+	"github.com/RESPRiT/trex/internal/rex"
 )
 
 // The status line's options (#26, step D): status on or off,
@@ -57,6 +58,36 @@ func (c *Client) paneArea() layout.Rect {
 		return layout.Rect{Y: 1, W: c.w, H: max(c.h-1, 0)}
 	}
 	return layout.Rect{W: c.w, H: max(c.h-1, 0)}
+}
+
+// windowArea is where win is laid out: the pane area (paneArea), or,
+// while another client sizes trex's window smaller (layout.Within), the
+// cells of the pane area that window takes, at its top-left. A window
+// other than trex's own is taken to fill the pane area.
+func (c *Client) windowArea(win *rex.Window) layout.Rect {
+	if c.lay != nil && win != nil && c.layWin == win.WindowID && c.lay.Outside() {
+		return c.lay.Area
+	}
+	return c.paneArea()
+}
+
+// commandArea is where x's command measures win in cells: the window as
+// laid out (windowArea), unless the command takes the panes (takes),
+// which gives the window trex's size before the counts apply: then the
+// pane area, as tmux has resized the window to its latest client when
+// the command runs.
+func (x *Ctx) commandArea(win *rex.Window) layout.Rect {
+	if x.takes() {
+		return x.c.paneArea()
+	}
+	return x.c.windowArea(win)
+}
+
+// takes reports whether x's command, once done, takes the panes shown: it
+// is use (a key's or the prompt's, goView) under a window-size whose use
+// takes (claimMode), on a live connection.
+func (x *Ctx) takes() bool {
+	return x.Src.isUse() && x.c.online() && claimMode(claimUse, x.c.opt.String("window-size")) == "take"
 }
 
 // statusOptionChanged applies a status option's new value, reporting what

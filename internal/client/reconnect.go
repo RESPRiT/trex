@@ -265,6 +265,7 @@ func (c *Client) reattach(a attempt) {
 	v := a.view
 	c.installView(&v)
 	clear(c.pending)
+	clear(c.held)
 	c.expireUse()
 	used := c.viewCalls > 0 || c.owed
 	c.viewCalls, c.owed, c.owedRev, c.owedSeq = 0, false, 0, 0

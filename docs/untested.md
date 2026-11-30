@@ -71,7 +71,23 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 
 ## window-size
 
-- A pane drawn at another client's size (smaller or larger than this client's area) under `manual`: only the claims are tested (the fake server); how such a pane is drawn is checked by eye in a live run only.
+- A pane drawn at another client's size, larger than this client's area, under `manual`: only the claims are tested (the fake server); how such a pane is drawn is checked by eye in a live run only (a smaller one is the outside area's, below).
+
+## Outside area
+
+- Rex.app as the client that sized the window: its panes are laid out in pixels, so their sizes may not add up to a window (TODO at layout.Extent); only trex clients were tried.
+- A pane the sizing client hides (a split with no room for both sides) keeps an old size, which Extent adds in all the same; not staged.
+- The panes owned by two different other clients at once: Extent adds them up as one window; not tested.
+- A floating pane's zoom with an outside area: the outer border stays in the inactive style (no tiled pane is focused); not compared with tmux.
+- `status-position top` with an outside area: the window starts on row 1 as the pane area does; only the bottom status line is tested.
+- A take that times out (claimTimeout) without the view answering: the outside area stays (it ends only when the view says the panes are trex's); only a refused take is tested.
+- A pending take answered by a third client taking the panes: the outside area takes the third client's size from the mirrors; not staged.
+- claim given trex's full-size layout rather than the drawn one: a pane hidden at the other client's size can't be staged (Extent leaves room for every pane), so no test tells the two apart.
+- A floating pane's zoom in Extent (its size is the window's): only a tiled zoom is tested.
+- A border drag whose layout switches from the other client's size to trex's mid-gesture (the view saying the panes are trex's): the lines are found again by split ID in the new layout; not tested.
+- Copy-mode selection when trex's take lands mid-drag (the pane moves to its place at trex's size): not tested.
+- A gesture pressed in a pane and dragged into the dots or onto the outer border: goes to its owner by the existing gesture rule; not tested there.
+- A real outer terminal drawing U+00B7 wide (a CJK locale): the fill is trusted as box drawing is, so it would overflow; not tried on such a terminal.
 
 ## Rex Lua prompts
 

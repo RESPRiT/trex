@@ -14,6 +14,18 @@ var (
 	styleBorder       = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 8}}
 	styleBorderActive = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 2}}
 	styleDim          = render.Style{Attrs: render.AttrFaint}
+	// styleFill is the fill outside a window smaller than trex's pane
+	// area (drawOutside). tmux 3.8's is fill-character's default,
+	// #[fg=themelightgrey]#[acs]~, a middle dot (U+00B7) in the colour of
+	// its default pane-border-style (fg=themelightgrey; both palette 7,
+	// SGR 37, with `theme terminal`). trex's inactive border has its own
+	// colour, palette 8, which the fill takes, keeping tmux's rule that
+	// the two match.
+	//
+	// TODO: fill-character (and pane-border-style, for the borders) is
+	// accepted by set-option but not applied: a format with is_inside
+	// and is_outside, and #[acs], which trex's formats don't expand.
+	styleFill = styleBorder
 )
 
 // draw builds a frame, queues the title if it changed (queueTitle), sends
@@ -154,6 +166,9 @@ func (c *Client) drawLayout(f *render.Frame, win *rex.Window) (focusInfo, error)
 			f.Set(x, y, render.Cell{Text: string(c.lay.BorderRune(x, y)), Width: 1, Style: st})
 		}
 	}
+	if c.lay.Outside() {
+		c.drawOutside(f, focusRect)
+	}
 	for fi := range c.lay.Floats {
 		if err := c.drawFloat(f, win, &c.lay.Floats[fi], &cursor); err != nil {
 			return cursor, err
@@ -163,6 +178,40 @@ func (c *Client) drawLayout(f *render.Frame, win *rex.Window) (focusInfo, error)
 		cursor.cursor.Visible = false // under something in front of it
 	}
 	return cursor, nil
+}
+
+// drawOutside draws, for a window smaller than the pane area (another
+// client sized it: layout.Within), its outer border down its right edge
+// and along its bottom edge, joined to the borders between its panes by
+// BorderRune, and the fill outside it, as tmux 3.8 draws them. A cell of
+// the border is in the active style where it touches the focused tiled
+// pane (focusRect), even with one pane, as tmux colours it; elsewhere
+// in the border style.
+//
+// TODO: a floating pane's box flush with the window's right or bottom
+// edge doesn't join the outer border (┐│ side by side, not one line).
+func (c *Client) drawOutside(f *render.Frame, focusRect *layout.Rect) {
+	right, below := c.lay.FillRects()
+	dot := render.Cell{Text: "·", Width: 1, Style: styleFill, Fill: true}
+	f.Fill(right.X, right.Y, right.W, right.H, dot)
+	f.Fill(below.X, below.Y, below.W, below.H, dot)
+	a := c.lay.Area
+	set := func(x, y int) {
+		if !c.lay.OuterBorder(x, y) {
+			return
+		}
+		st := styleBorder
+		if focusRect != nil && layout.Adjacent(*focusRect, x, y) {
+			st = styleBorderActive
+		}
+		f.Set(x, y, render.Cell{Text: string(c.lay.BorderRune(x, y)), Width: 1, Style: st})
+	}
+	for y := a.Y; y <= a.Y+a.H; y++ {
+		set(a.X+a.W, y)
+	}
+	for x := a.X; x < a.X+a.W; x++ {
+		set(x, a.Y+a.H)
+	}
 }
 
 // focusInfo is what drawing the focused pane found: the cursor to show,

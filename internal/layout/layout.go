@@ -42,6 +42,13 @@ type Result struct {
 	Panes   []Pane
 	Borders []bool // len Area.W*Area.H, true for border cells
 	Floats  []Float
+	// Screen is set when the window is smaller than the cells it is
+	// shown in (Within): those cells, with Area at their top-left. The
+	// window's outer border, on its right and bottom edges, is then
+	// outside Area but a border cell (IsBorder, Top), and the rest of
+	// Screen is the fill outside the window (Outside). It is zero
+	// otherwise.
+	Screen Rect
 	// Dups lists the blocks a buggy view places more than once (in two
 	// layers, or twice in one tree), in layout order: only the first
 	// place is laid out, so a block has at most one pane.
@@ -107,6 +114,9 @@ const (
 func (r *Result) Top(x, y int) Top {
 	none := Top{Kind: TopNone, Pane: -1, Float: -1}
 	if !r.Area.Contains(x, y) {
+		if r.OuterBorder(x, y) {
+			return Top{Kind: TopBorder, Pane: -1, Float: -1}
+		}
 		return none
 	}
 	if r.top == nil {
@@ -171,7 +181,7 @@ func (r *Result) Equal(o *Result) bool {
 	if r == nil || o == nil {
 		return r == o
 	}
-	if r.Area != o.Area || !slices.Equal(r.Panes, o.Panes) || !slices.Equal(r.Borders, o.Borders) ||
+	if r.Area != o.Area || r.Screen != o.Screen || !slices.Equal(r.Panes, o.Panes) || !slices.Equal(r.Borders, o.Borders) ||
 		!slices.Equal(r.top, o.top) || len(r.Floats) != len(o.Floats) {
 		return false
 	}
@@ -196,10 +206,11 @@ func (r *Result) Shown(block string) bool {
 }
 
 // IsBorder reports whether the cell (x, y), in absolute coordinates, is a
-// border cell.
+// border cell: one between panes, or of the window's outer border
+// (OuterBorder).
 func (r *Result) IsBorder(x, y int) bool {
 	if !r.Area.Contains(x, y) {
-		return false
+		return r.OuterBorder(x, y)
 	}
 	return r.Borders[(y-r.Area.Y)*r.Area.W+(x-r.Area.X)]
 }
@@ -726,8 +737,11 @@ func (r *Result) lineAt(x, y int) int {
 // and for each of its four neighbours, each once, the cell's own first.
 // So a press on a junction, or on the end of a line next to another
 // line, drags both; a press on the middle of a line drags that line
-// alone. It appends nothing when the cell is not a border cell. With
-// room in dst it allocates nothing.
+// alone. It appends nothing when the cell is not a border cell. A cell
+// of the window's outer border (OuterBorder) is on no line, so it picks
+// up only a neighbour's: the line that ends against it, as tmux 3.8
+// drags the line ending at a ┤ or ┴ there, and nothing elsewhere on it
+// (measured). With room in dst it allocates nothing.
 //
 // The set is fixed at the press, where tmux picks again at the previous
 // pointer position on every motion, so this is tmux's set for the first
@@ -737,13 +751,16 @@ func (r *Result) lineAt(x, y int) int {
 // which doesn't end the drag.
 func (r *Result) FindBorders(x, y int, dst []Border) []Border {
 	own := r.lineAt(x, y)
-	if own < 0 {
+	var seen [5]int
+	n := 0
+	switch {
+	case own >= 0:
+		dst = append(dst, r.lines[own])
+		seen[0] = own
+		n = 1
+	case !r.OuterBorder(x, y):
 		return dst
 	}
-	dst = append(dst, r.lines[own])
-	var seen [5]int
-	seen[0] = own
-	n := 1
 	for _, d := range [4][2]int{{0, 1}, {1, 0}, {0, -1}, {-1, 0}} {
 		i := r.lineAt(x+d[0], y+d[1])
 		if i < 0 || slices.Contains(seen[:n], i) {

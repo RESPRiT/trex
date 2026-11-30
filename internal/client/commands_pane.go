@@ -338,7 +338,7 @@ func resizeTiled(x *Ctx, a *command.Args, win *rex.Window, block string) error {
 	if err != nil {
 		return err
 	}
-	area := c.paneArea() // the window as relayout lays it out
+	area := x.commandArea(win)
 	cols, err := resizeSize(a, 'x', area.W)
 	if err != nil {
 		return err

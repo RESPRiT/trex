@@ -127,7 +127,11 @@ type sessionState struct {
 	othersSize map[string]bool
 	// pending holds the takes trex has sent and not seen answered (see
 	// claim), and claimWhy what the next online applyView claims for.
-	pending  map[string]pendingTake
+	pending map[string]pendingTake
+	// held is, per window, the size another client gave it (otherSize)
+	// when trex sent a take of its panes: drawn while the take is
+	// pending, whatever sizes the panes' mirrors take meanwhile.
+	held     map[string]size
 	claimWhy claimReason
 	// viewCalls counts the view-changing calls of commands the user ran
 	// here that are unanswered (see goView), the newest sent at viewSent;
@@ -200,6 +204,7 @@ func newSessionState(session string, view *rex.View) *sessionState {
 		sizes:      map[string]size{},
 		othersSize: map[string]bool{},
 		pending:    map[string]pendingTake{},
+		held:       map[string]size{},
 		claimWhy:   claimAttach,
 		retry:      map[string]*paneRetry{},
 		paneModes:  map[string]PaneMode{},
@@ -919,6 +924,7 @@ func (c *Client) handleAsyncErr(err error) {
 	if errors.As(err, &ce) && ce.Method == "session.own_block" {
 		log.Printf("async: %v", err)
 		clear(c.pending)
+		c.takeEnded()
 		return
 	}
 	if c.link.Err() != nil {
@@ -1447,12 +1453,102 @@ func (c *Client) relayout() {
 	if win == nil {
 		return
 	}
-	c.lay = layout.ComputeWindow(win, c.paneArea())
+	c.lay = c.layoutFor(win)
 	c.layWin = win.WindowID
 	if len(c.lay.Dups) > 0 && c.dupsLogged != c.view.Revision {
 		c.dupsLogged = c.view.Revision
 		log.Printf("view %d places blocks more than once; shown at their first place only: %v", c.view.Revision, c.lay.Dups)
 	}
+}
+
+// layoutFor lays out win in the pane area (paneArea), or, while another
+// client sizes it (otherSize), at that client's size in the pane area's
+// top-left, with an outer border and a fill outside it as tmux draws a
+// window smaller than its client (layout.Within). Where that size is
+// larger than the pane area, the window is laid out by its ratios in the
+// pane area, as before.
+func (c *Client) layoutFor(win *rex.Window) *layout.Result {
+	a := c.paneArea()
+	if w, h, ok := c.otherSize(win); ok {
+		return layout.Within(win, a, w, h)
+	}
+	return layout.ComputeWindow(win, a)
+}
+
+// otherSize is the size another client gave win, if every pane laid out
+// in it (its tiled layout's, or its zoomed pane) is another client's: the
+// size of the window as that client lays it out (layout.Extent), from the
+// sizes of the panes' mirrors, which are that client's. ok is false while
+// any of those mirrors isn't ready. A pane trex owns, or nobody does, has
+// trex's size, so a window with one is trex's size.
+//
+// A take of the panes (a use of trex under window-size latest) doesn't
+// end it: the view saying they are trex's does. While the take is
+// pending the size is held at what it was when the take was sent (held),
+// though the server may resize some of the panes' mirrors before its
+// view comes, so the layout drawn, and what a click in it hits, stay as
+// they were for the rest of the event and the gesture, and a pane whose
+// mirror has grown meanwhile is cut to its place. The take's sizes come
+// from trex's own layout (settleView). A take the server refuses, or
+// that times out, ends the hold (takeEnded): the size is found again
+// from the mirrors as they are.
+func (c *Client) otherSize(win *rex.Window) (cols, rows int, ok bool) {
+	held, holding := c.held[win.WindowID]
+	holding = holding && c.takingIn(win)
+	w, h, ok := layout.Extent(win, func(id string) (int, int, bool) {
+		o := blockOwner(win, id)
+		if o == "" || o == c.clientID {
+			return 0, 0, false
+		}
+		if holding {
+			return 1, 1, true // the held size counts, not the mirrors'
+		}
+		ps := c.panes[id]
+		if !ready(ps) || ps.p.Cols <= 0 || ps.p.Rows <= 0 {
+			return 0, 0, false
+		}
+		return ps.p.Cols, ps.p.Rows, true
+	})
+	if ok && holding {
+		return held.w, held.h, true
+	}
+	return w, h, ok
+}
+
+// takingIn reports whether trex has a take pending of a block of win.
+func (c *Client) takingIn(win *rex.Window) bool {
+	for _, l := range win.Layers {
+		for _, b := range l.Blocks {
+			if c.taking(b.BlockID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// takeEnded settles the view again if the layout is no longer the one
+// drawn, as when a take that held another client's size of the window
+// (otherSize) has been refused or has timed out.
+func (c *Client) takeEnded() {
+	if c.view == nil || c.lay == nil {
+		return
+	}
+	if win := c.activeWindow(); win != nil && win.WindowID == c.layWin && !c.layoutFor(win).Equal(c.lay) {
+		c.applyView()
+	}
+}
+
+// blockOwner is block's owner in win's layers, "" for none.
+func blockOwner(win *rex.Window, block string) string {
+	for _, l := range win.Layers {
+		for _, b := range l.Blocks {
+			if b.BlockID == block {
+				return b.Owner
+			}
+		}
+	}
+	return ""
 }
 
 // activeWindow is trex's own current window (ownwin.go), which may not
@@ -1508,13 +1604,26 @@ func (c *Client) settleView() {
 	if c.lay == nil { // no active window
 		return
 	}
-	for _, lp := range c.lay.Panes {
+	// The panes are opened, claimed and sized as trex lays the window
+	// out at its own size: while another client sizes it (c.lay has an
+	// outside area), that is another layout than the one drawn, which
+	// stays the other client's until the view says the panes are
+	// trex's (otherSize). So a take sizes them for trex, and claims a
+	// pane too small to show at the other client's size too.
+	own := c.lay
+	if own.Outside() {
+		own = layout.ComputeWindow(c.activeWindow(), c.paneArea())
+	}
+	for _, lp := range own.Panes {
 		if _, ok := c.panes[lp.BlockID]; !ok && !c.opening[lp.BlockID] {
 			c.open(lp.BlockID)
 		}
 	}
-	c.claim(why, owners)
-	for _, lp := range c.lay.Panes {
+	c.claim(why, owners, own)
+	// TODO: a pane trex owns in a window another client sizes (a float
+	// trex made there) is sized for trex's layout but drawn in the other
+	// client's.
+	for _, lp := range own.Panes {
 		id, want := lp.BlockID, size{lp.Rect.W, lp.Rect.H}
 		if o := owners[id]; o != "" && o != c.clientID && !c.taking(id) {
 			continue // another client's: it keeps that client's size
@@ -1613,13 +1722,13 @@ type pendingTake struct {
 // A pane trex owns is never claimed, nor one whose take is pending;
 // "request" asks only for panes nobody owns, and isn't pending, since
 // nothing sends it again.
-func (c *Client) claim(why claimReason, owners map[string]string) {
+func (c *Client) claim(why claimReason, owners map[string]string, lay *layout.Result) {
 	mode := claimMode(why, c.opt.String("window-size"))
 	if mode == "" {
 		return
 	}
 	var ids []string
-	for _, lp := range c.lay.Panes {
+	for _, lp := range lay.Panes {
 		id, o := lp.BlockID, owners[lp.BlockID]
 		if o == c.clientID || c.taking(id) || mode == "request" && o != "" {
 			continue
@@ -1628,6 +1737,13 @@ func (c *Client) claim(why claimReason, owners map[string]string) {
 	}
 	if len(ids) == 0 {
 		return
+	}
+	if win := c.activeWindow(); mode == "take" && win != nil && c.lay != nil && c.lay.Outside() && c.layWin == win.WindowID {
+		// Hold the size drawn while the take is pending (otherSize).
+		if w, h, ok := c.otherSize(win); ok {
+			c.held[win.WindowID] = size{w, h}
+			c.after(claimTimeout, c.takeEnded)
+		}
 	}
 	c.link.Go("session.own_block", map[string]any{"session_id": c.session, "block_ids": ids, "mode": mode})
 	if mode == "take" {
@@ -1651,6 +1767,9 @@ func (c *Client) settleTakes(owners map[string]string) {
 		if o, ok := owners[id]; !ok || o != p.owner || !c.taking(id) {
 			delete(c.pending, id)
 		}
+	}
+	if len(c.pending) == 0 {
+		clear(c.held)
 	}
 }
 
@@ -2000,9 +2119,20 @@ func (c *Client) handleChunk(ch chunk) {
 	}
 	now := time.Now()
 	was := held(ps.p, now)
+	cols, rows := ps.p.Cols, ps.p.Rows
 	if err := ps.p.Feed(ch.data); err != nil {
 		log.Printf("feed %s: %v", ch.block, err)
 		ps.err = err
+	}
+	// TODO: only a pane the layout shows counts, so a size change of one
+	// the other client's small layout hides waits for the next view.
+	if (ps.p.Cols != cols || ps.p.Rows != rows) && c.lay != nil && c.lay.Shown(ch.block) {
+		// Another client's size of the window comes from its panes'
+		// sizes (otherSize): settle the view again if this one changes
+		// the layout, so trex sizes what it owns there for it.
+		if win := c.activeWindow(); win != nil && !c.layoutFor(win).Equal(c.lay) {
+			c.applyView()
+		}
 	}
 	delete(c.mouse.stale, ch.block) // its mirror has news (mouseFresh)
 	if ps.p.Captured {

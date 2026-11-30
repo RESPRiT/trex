@@ -83,7 +83,7 @@ func (c *Client) startFloatDrag(me *mouseEvent, move bool) {
 		return // a zoomed floating pane covers the window: no box
 	}
 	f := &c.lay.Floats[fi]
-	area := c.paneArea()
+	area := c.windowArea(win)
 	o := f.Outer
 	fd := &floatDrag{layer: f.LayerID, px: me.DownX, py: me.DownY, sess: c.sessionState, win: win.WindowID,
 		box: layout.Rect{X: o.X - area.X, Y: o.Y - area.Y, W: o.W, H: o.H}}
@@ -130,16 +130,17 @@ func (c *Client) startFloatHandler(fd *floatDrag, me *mouseEvent) bool {
 }
 
 // floatBox is fd's box for the pointer at (x, y): moved, or its edges
-// moved, by the pointer's movement since the press, inside the pane area
-// and at least 3x3.
+// moved, by the pointer's movement since the press, inside the window
+// (windowArea) and at least 3x3.
 func (c *Client) floatBox(fd *floatDrag, x, y int) layout.Rect {
 	a := c.floatArea()
 	dx, dy := x-fd.px, y-fd.py
 	r := fd.box
 	if fd.isNew {
 		// From the press to the pointer, both cells inside.
-		x0, y0 := fd.px-c.paneArea().X, fd.py-c.paneArea().Y
-		x1, y1 := x-c.paneArea().X, y-c.paneArea().Y
+		wa := c.windowArea(c.activeWindow())
+		x0, y0 := fd.px-wa.X, fd.py-wa.Y
+		x1, y1 := x-wa.X, y-wa.Y
 		l, rr := min(x0, x1), max(x0, x1)+1
 		t, b := min(y0, y1), max(y0, y1)+1
 		l, t = max(l, 0), max(t, 0)
@@ -180,7 +181,7 @@ func (c *Client) dragFloat(fd *floatDrag, me *mouseEvent) {
 		fd.want = r // new-pane -M: sent once its layer is known
 		return
 	}
-	c.moveLayer(fd.layer, c.bounds(r))
+	c.moveLayer(fd.layer, c.bounds(r, c.floatArea()))
 }
 
 // floatDragLive reports whether fd can go on: the same session and window
@@ -259,7 +260,7 @@ func newPaneMouse(x *Ctx, a *command.Args) error {
 	sess := c.sessionState
 	followed := x.followWindow(win.WindowID) // trex's own: focus makes it the session's
 	x.goViewThen("session.new_layer", map[string]any{
-		"session_id": c.session, "window_id": win.WindowID, "bounds": c.bounds(r),
+		"session_id": c.session, "window_id": win.WindowID, "bounds": c.bounds(r, c.floatArea()),
 		"layout": map[string]any{"block": block}, "focus": true,
 	}, func(result json.RawMessage, err error) {
 		followed(result, err)
@@ -271,7 +272,7 @@ func newPaneMouse(x *Ctx, a *command.Args) error {
 		}
 		fd.layer = res.LayerID
 		if fd.want != r {
-			c.moveLayer(fd.layer, c.bounds(fd.want))
+			c.moveLayer(fd.layer, c.bounds(fd.want, c.floatArea()))
 		}
 	})
 	return nil

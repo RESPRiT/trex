@@ -180,11 +180,22 @@ func checkMovePane(a *command.Args) error {
 // tiled one.
 var errNotFloating = errors.New("pane is not floating")
 
-// floatArea is the size of the cells a window's layers are laid out in
-// (paneArea), at the origin: boxes here are measured from the pane
-// area's top-left corner, as fractions of the window are.
+// floatArea is the size of the cells trex's window's layers are drawn
+// in (windowArea), at the origin: boxes here are measured from the pane
+// area's top-left corner, as fractions of the window are. A float drag
+// measures in it, the pointer's cells being the window's as drawn.
 func (c *Client) floatArea() layout.Rect {
-	a := c.paneArea()
+	a := c.windowArea(c.activeWindow())
+	return layout.Rect{W: a.W, H: a.H}
+}
+
+// floatArea is the size of the cells x's command measures floating
+// boxes in (commandArea), at the origin.
+//
+// TODO: it is trex's own window's; a command on a float of another
+// window another client sizes measures it in trex's.
+func (x *Ctx) floatArea() layout.Rect {
+	a := x.commandArea(x.c.activeWindow())
 	return layout.Rect{W: a.W, H: a.H}
 }
 
@@ -216,7 +227,7 @@ func (x *Ctx) floatOf(a *command.Args, flag byte) (*rex.Window, *rex.Layer, stri
 	if !floating {
 		return nil, nil, "", layout.Rect{}, errNotFloating
 	}
-	return w, l, block, layout.Cells(l.Bounds, x.c.floatArea()), nil
+	return w, l, block, layout.Cells(l.Bounds, x.floatArea()), nil
 }
 
 // newBox is a new floating pane's box: -x and -y's size, by default tmux
@@ -225,8 +236,7 @@ func (x *Ctx) floatOf(a *command.Args, flag byte) (*rex.Window, *rex.Layer, stri
 // floating layer of the window moves the next one 4 columns right and 2
 // rows down). A box that doesn't fit is refused; a cascaded one that
 // would leave the window starts again at the top-left.
-func (c *Client) newBox(name string, a *command.Args, w *rex.Window) (layout.Rect, error) {
-	area := c.floatArea()
+func (c *Client) newBox(name string, a *command.Args, w *rex.Window, area layout.Rect) (layout.Rect, error) {
 	r := layout.Rect{W: min(area.W/2+2, area.W), H: min(area.H/4+2, area.H)}
 	if v, ok := a.Get('x'); ok {
 		r.W = cellsOf(v, area.W)
@@ -251,21 +261,21 @@ func (c *Client) newBox(name string, a *command.Args, w *rex.Window) (layout.Rec
 	if v, ok := a.Get('Y'); ok {
 		r.Y = cellsOf(v, area.H)
 	}
-	return r, c.fits(name, r)
+	return r, c.fits(name, r, area)
 }
 
-// fits refuses a box that isn't inside the window's area.
-func (c *Client) fits(name string, r layout.Rect) error {
-	area := c.floatArea()
+// fits refuses a box that isn't inside the window's area, of area's size.
+func (c *Client) fits(name string, r layout.Rect, area layout.Rect) error {
 	if r.X < 0 || r.Y < 0 || r.X+r.W > area.W || r.Y+r.H > area.H {
 		return fmt.Errorf("%s: a %dx%d floating pane at %d,%d doesn't fit in the window (%dx%d)", name, r.W, r.H, r.X, r.Y, area.W, area.H)
 	}
 	return nil
 }
 
-// bounds is r as a floating layer's bounds (layout.Fractions).
-func (c *Client) bounds(r layout.Rect) []float64 {
-	b := layout.Fractions(r, c.floatArea())
+// bounds is r, in a window of area's size, as a floating layer's bounds
+// (layout.Fractions).
+func (c *Client) bounds(r layout.Rect, area layout.Rect) []float64 {
+	b := layout.Fractions(r, area)
 	return b[:]
 }
 
@@ -282,7 +292,7 @@ func cmdNewPane(x *Ctx, a *command.Args) error {
 	if err != nil || w == nil {
 		return err
 	}
-	r, err := x.c.newBox("new-pane", a, w)
+	r, err := x.c.newBox("new-pane", a, w, x.floatArea())
 	if err != nil {
 		return err
 	}
@@ -295,7 +305,7 @@ func cmdNewPane(x *Ctx, a *command.Args) error {
 		then = x.followWindow(w.WindowID) // focus makes w the session's active window
 	}
 	x.goViewThen("session.new_layer", map[string]any{
-		"session_id": x.c.session, "window_id": w.WindowID, "bounds": x.c.bounds(r),
+		"session_id": x.c.session, "window_id": w.WindowID, "bounds": x.c.bounds(r, x.floatArea()),
 		"layout": map[string]any{"block": block}, "focus": !a.Has('d'),
 	}, then)
 	return nil
@@ -321,11 +331,11 @@ func cmdBreakPane(x *Ctx, a *command.Args) error {
 	if t := w.Tiled(); t != nil && len(t.Blocks) == 1 && t.Blocks[0].BlockID == block {
 		return errors.New("break-pane: the window's only tiled pane can't float")
 	}
-	r, err := x.c.newBox("break-pane", a, w)
+	r, err := x.c.newBox("break-pane", a, w, x.floatArea())
 	if err != nil {
 		return err
 	}
-	x.goView("session.float_block", map[string]any{"session_id": x.c.session, "block_id": block, "bounds": x.c.bounds(r)})
+	x.goView("session.float_block", map[string]any{"session_id": x.c.session, "block_id": block, "bounds": x.c.bounds(r, x.floatArea())})
 	if !a.Has('d') && block != w.FocusedBlockID {
 		x.selectBlock(block, false)
 	}
@@ -396,7 +406,7 @@ func cmdMovePane(x *Ctx, a *command.Args) error {
 	if err != nil {
 		return err
 	}
-	area := x.c.floatArea()
+	area := x.floatArea()
 	moved := false
 	step := func(f byte) int {
 		v, ok := a.Get(f)
@@ -428,10 +438,10 @@ func cmdMovePane(x *Ctx, a *command.Args) error {
 		// TODO: -P top-left-centre and the other quadrant centres can
 		// put a default-sized float past the edge, and are refused:
 		// clamp them into the window instead.
-		if err := x.c.fits("move-pane", r); err != nil {
+		if err := x.c.fits("move-pane", r, area); err != nil {
 			return err
 		}
-		x.goView("session.resize_layer", map[string]any{"session_id": x.c.session, "layer_id": l.LayerID, "bounds": x.c.bounds(r)})
+		x.goView("session.resize_layer", map[string]any{"session_id": x.c.session, "layer_id": l.LayerID, "bounds": x.c.bounds(r, x.floatArea())})
 	}
 	if slices.Contains(zMoves, p) {
 		x.restack(w, l, p)
@@ -520,7 +530,7 @@ func (x *Ctx) restackAt(w *rex.Window, l *rex.Layer, n int) {
 // only by -x or -y.
 func resizeFloat(x *Ctx, a *command.Args, win *rex.Window, block string) error {
 	l, _ := layerOf(win, block)
-	area := x.c.floatArea()
+	area := x.floatArea()
 	r := layout.Cells(l.Bounds, area)
 	n, err := resizeAdjustment(a)
 	if err != nil {
@@ -552,7 +562,7 @@ func resizeFloat(x *Ctx, a *command.Args, win *rex.Window, block string) error {
 	left, right := max(r.X-edge('L'), 0), min(r.X+r.W+edge('R'), area.W)
 	top, bottom := max(r.Y-edge('U'), 0), min(r.Y+r.H+edge('D'), area.H)
 	r = layout.Rect{X: left, Y: top, W: right - left, H: bottom - top}
-	x.goView("session.resize_layer", map[string]any{"session_id": x.c.session, "layer_id": l.LayerID, "bounds": x.c.bounds(r)})
+	x.goView("session.resize_layer", map[string]any{"session_id": x.c.session, "layer_id": l.LayerID, "bounds": x.c.bounds(r, x.floatArea())})
 	return nil
 }
 

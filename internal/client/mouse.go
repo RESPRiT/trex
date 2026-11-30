@@ -934,6 +934,12 @@ func (c *Client) forwardMouse(me *mouseEvent) {
 		return
 	}
 	g := &c.mouse
+	// A press or the wheel is use, which may change the layout; the
+	// cell is where the user pointed, in the layout they saw. (A take
+	// holds the layout drawn until it is answered (otherSize), so this
+	// is redundant today; it stays in case use ever relays out.)
+	var at struct{ x, y int }
+	atOK := false
 	switch me.Kind {
 	case keys.MouseDown:
 		if block != g.owner {
@@ -944,6 +950,7 @@ func (c *Client) forwardMouse(me *mouseEvent) {
 			return
 		}
 		g.sent |= buttonBit(me.Button)
+		at.x, at.y, atOK = c.eventCell(me)
 		c.use()
 		c.assertWin() // a click makes trex's window the session's
 	case keys.MouseUp, keys.MouseDragEnd:
@@ -974,7 +981,18 @@ func (c *Client) forwardMouse(me *mouseEvent) {
 		// shown, so a notch the program gets draws nothing, unless use
 		// changed the layout or the panes (it gives failed streams
 		// another try, say).
+		at.x, at.y, atOK = c.eventCell(me)
 		c.use()
+		if atOK {
+			c.sendMouseAt(me, at.x, at.y)
+		}
+		return
+	}
+	if me.Kind == keys.MouseDown {
+		if atOK {
+			c.sendMouseAt(me, at.x, at.y)
+		}
+		return
 	}
 	c.sendMouse(me)
 }
@@ -985,12 +1003,18 @@ func (c *Client) forwardMouse(me *mouseEvent) {
 // to that rect). For the owner, buttons names only those whose press it
 // got.
 func (c *Client) sendMouse(me *mouseEvent) {
+	if x, y, ok := c.eventCell(me); ok {
+		c.sendMouseAt(me, x, y)
+	}
+}
+
+// sendMouseAt is sendMouse with the cell already found (eventCell).
+func (c *Client) sendMouseAt(me *mouseEvent, x, y int) {
 	g := &c.mouse
 	if me.Target == g.owner && !me.wheel() && me.Kind != keys.MouseMove {
 		me.Held = g.sent
 	}
-	x, y, ok := c.eventCell(me)
-	if !ok || !c.online() {
+	if !c.online() {
 		return
 	}
 	p := mousePayload(c.session, me.Target, x, y, me)
