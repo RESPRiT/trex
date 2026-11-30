@@ -1,3 +1,5 @@
 /trex
 /dist/
 /.deps
+/.notes
+*.un~
