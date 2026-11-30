@@ -274,18 +274,16 @@ type Client struct {
 	mouseReporting bool
 	mouseDrain     *timer
 	// statusStyle is the status line's style from status-style, status-bg
-	// and status-fg (statusopts.go), nil for the default. statusGood is
-	// status-style's last value trex could take, kept for a value it
-	// can't (nil for none since it was set), and statusSkip says what was
-	// last reported about a value it can't, so a frame reports a change
-	// once.
+	// and status-fg (statusopts.go), nil for the default; statusOpt is
+	// status-style's state, borderOpt pane-border-style's and activeOpt
+	// pane-active-border-style's (draw.go, frameBorders).
 	statusStyle *render.Style
-	statusGood  *render.Style
-	statusSkip  string
-	// statusFlash says the formatted status-style was last set from the
-	// prompt or a key, not a config file: a frame's report of it is
-	// flashed too.
-	statusFlash bool
+	statusOpt   styleOpt
+	borderOpt   styleOpt
+	activeOpt   styleOpt
+	// styleExpands counts the style values with a format expanded
+	// (expandStyle), for tests of the work a frame does.
+	styleExpands int
 	// title is the outer terminal's title as trex set it (passthrough.go).
 	title titleState
 	// focusWarn is what the last frame found the user can see of the
@@ -393,6 +391,9 @@ func newClient(opts Options) (*Client, error) {
 		chunkCh:   make(chan chunk, 256),
 		inputCh:   make(chan uv.Event, 256),
 		attemptCh: make(chan attempt),
+		statusOpt: styleOpt{name: "status-style"},
+		borderOpt: styleOpt{name: "pane-border-style"},
+		activeOpt: styleOpt{name: "pane-active-border-style"},
 	}
 	// -prefix (Options.Prefix), -mouse and -title, over the defaults.
 	if err := c.initOptions(); err != nil {

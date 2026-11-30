@@ -59,6 +59,8 @@ import (
 //     largest and smallest are refused.
 //   - status, status-position, status-style, status-bg, status-fg: the
 //     status line's row and colours (statusopts.go).
+//   - pane-border-style, pane-active-border-style: the borders' styles
+//     (draw.go, frameBorders).
 //   - display-panes-time, display-panes-colour,
 //     display-panes-active-colour: display-panes (displaypanes.go); a
 //     colour trex can't draw (a format, an X11 name) is the default's.
@@ -362,15 +364,25 @@ func (c *Client) optionChanged(x *Ctx, name string) {
 			c.setMouse(c.opt.Flag("mouse"))
 		}
 	case "status", "status-position", "status-style", "status-bg", "status-fg":
-		// What trex doesn't take: a skip line from a config file, else a
-		// message, as a refused value's.
-		skip := func(msg string) { logSkip(msg); c.flash(msg) }
-		fromFile := x != nil && x.Src == SrcFile
-		if fromFile {
-			skip = x.reportSkip
-		}
+		skip, fromFile := c.optionSkip(x)
 		c.statusOptionChanged(name, skip, fromFile)
+	case "pane-border-style":
+		skip, fromFile := c.optionSkip(x)
+		c.setStyleOpt(&c.borderOpt, skip, fromFile)
+	case "pane-active-border-style":
+		skip, fromFile := c.optionSkip(x)
+		c.setStyleOpt(&c.activeOpt, skip, fromFile)
 	}
+}
+
+// optionSkip is how an option set by a command run from x reports what
+// trex doesn't take of it: a skip line from a config file (fromFile),
+// else a message, as a refused value's.
+func (c *Client) optionSkip(x *Ctx) (skip func(string), fromFile bool) {
+	if x != nil && x.Src == SrcFile {
+		return x.reportSkip, true
+	}
+	return func(msg string) { logSkip(msg); c.flash(msg) }, false
 }
 
 // bindingsChanged is called when bindings in table changed: Rex's

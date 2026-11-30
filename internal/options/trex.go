@@ -50,6 +50,9 @@ var trexOptions = map[string]struct {
 	"status-style":    {},
 	"status-bg":       {},
 	"status-fg":       {},
+	// The borders' styles (internal/client/draw.go, frameBorders).
+	"pane-border-style":        {},
+	"pane-active-border-style": {},
 	// Whose size panes take (internal/client's claimMode): latest, or
 	// manual, where trex takes no panes; not largest or smallest.
 	// TODO: a value tmux doesn't have gets the same refusal, where tmux

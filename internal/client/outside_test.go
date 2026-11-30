@@ -168,10 +168,10 @@ func TestOutsideStyles(t *testing.T) {
 		{5, 6, "─", styleBorder},        // under b0
 		{10, 6, "┴", styleBorderActive}, // b3's corner too
 		{15, 6, "─", styleBorderActive}, // under b3
-		{21, 0, "·", styleFill},
-		{30, 6, "·", styleFill},
-		{0, 7, "·", styleFill},
-		{39, 10, "·", styleFill},
+		{21, 0, "·", styleBorder},
+		{30, 6, "·", styleBorder},
+		{0, 7, "·", styleBorder},
+		{39, 10, "·", styleBorder},
 	} {
 		got := f.At(tc.x, tc.y)
 		if got.Text != tc.text || got.Style != tc.st {

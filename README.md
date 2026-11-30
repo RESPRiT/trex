@@ -134,6 +134,27 @@ the panes, while it shows, and the pending prefix doesn't show; the
 focus warning (`focus: hidden pane`) does the same, for as long as it
 holds, hiding the pane row and any cursor under it.
 
+The borders between panes follow `pane-border-style`, and where they
+touch the focused pane `pane-active-border-style` (by tmux's rule for
+which cells those are), as do a floating pane's box and, while another
+client sizes the window, its outer border and the dots outside it (in
+`pane-border-style`). Their `fg=`, `bg=` and attributes are drawn, a
+colour not named being the terminal's, as in tmux. Each is read as
+`status-style` is: one with a format is expanded each time a frame is
+drawn (for the focused pane), and one trex can't take whole isn't
+applied at all, the borders keeping the last value taken, said once.
+Unlike tmux: unset, the borders keep trex's colours (grey, palette 8,
+and green), where tmux's defaults are `fg=themelightgrey` and a format
+choosing the active colour by the pane's state (modal, marked,
+synchronized, in a mode); both are expanded for the focused pane, where
+tmux expands them for each pane; a formatted value that comes out
+invalid keeps the last look, where tmux draws those borders with no
+style; and `align=` and the like in a formatted value make it invalid,
+where tmux skips them. `set -a` on either option while it is unset
+doesn't work: it appends to tmux's default, which trex can't take
+(`themelightgrey`, and a format reading the pane's state), so the result
+is refused as a whole.
+
 `prefix :` opens tmux's command prompt on the status line. Type a
 command line in tmux's syntax, such as `split-window -h` or
 `select-window -t 2`; several commands can be joined with ` ; `. The
@@ -454,7 +475,8 @@ pointer had left the terminal: the program gets its release, a
 copy-mode drag stops where it was; `-mouse=false` keeps it off whatever
 config files say, and `set -gu mouse` goes back to that), and the
 status line's `status`, `status-position`, `status-style`, `status-bg`
-and `status-fg` (below). `mode-keys` takes only `vi` and `renumber-windows` only `on`;
+and `status-fg`, and the borders' `pane-border-style` and
+`pane-active-border-style` (below). `mode-keys` takes only `vi` and `renumber-windows` only `on`;
 another value is logged and ignored. A value trex refuses says why on the status line
 (`mode-keys: trex has vi keys only`); the rest of tmux's options are
 kept with no effect, silently. `show-options` (`show`) shows them as
@@ -883,8 +905,8 @@ unzooms and keeps the active pane.
 
 Floating panes (Rex's floating layers, which trex makes with
 `new-pane` and `break-pane -W`, and Rex.app and scripts make too) are
-drawn over the window's panes, back to front, each in a single-line box in the border style (the
-active one while it holds the focused pane) with its focused pane's
+drawn over the window's panes, back to front, each in a single-line box in `pane-border-style` (in
+`pane-active-border-style` while it holds the focused pane) with its focused pane's
 label, or its first pane's, in the top edge. A layer smaller than 3x3
 cells has no box and so no label; one that rounds to no cells isn't
 drawn, nor is a minimized one. A floating pane works as a tiled one does:
@@ -1160,8 +1182,9 @@ width. As in tmux, a click on that border focuses the pane beside it
 and a drag from where a line between panes meets it moves that line.
 Unlike tmux: a click or the wheel on the dots does nothing, where a
 click there in tmux makes that client the latest (so the window takes
-its size); the dots take the colour of trex's inactive borders; and
-`fill-character` and `pane-border-style` are accepted but not applied.
+its size); the dots take `pane-border-style` (trex's grey while it is
+unset), where tmux's stay `themelightgrey` whatever `pane-border-style`
+is; and `fill-character` is accepted but not applied.
 A window another client sized larger than trex's terminal is laid out
 by its proportions in trex's terminal, each pane showing its top-left,
 where tmux shows the part of the window around the active pane.

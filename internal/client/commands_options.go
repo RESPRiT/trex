@@ -26,6 +26,10 @@ func init() {
 // The command line's flags win over config files, at startup and on a
 // reload: from a file (SrcFile), an option a flag gave (flagGiven) is
 // skipped; from the prompt or a key it is set as usual.
+//
+// TODO: with one value per option, set -p or setw (without -g) on
+// pane-border-style or pane-active-border-style recolours every border,
+// where tmux recolours only that pane's or window's.
 func cmdSetOption(x *Ctx, a *command.Args) error {
 	name, value, hasValue, f := setArgs(a)
 	if x.Src == SrcFile {

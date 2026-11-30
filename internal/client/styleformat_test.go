@@ -321,8 +321,10 @@ func TestStatusStyleConfig(t *testing.T) {
 	if c.statusStyle == nil || *c.statusStyle != (render.Style{Fg: pal(232), Bg: pal(117)}) {
 		t.Errorf("example: %+v", c.statusStyle)
 	}
-	want := []string{"~/.tmux.conf:2: pane-active-border-style: no effect in trex"}
-	if got := msgTexts(c, true); !slices.Equal(got, want) {
+	if bs := c.frameBorders(); bs.active != (render.Style{Fg: pal(117)}) {
+		t.Errorf("active border: %+v", bs.active)
+	}
+	if got := msgTexts(c, true); len(got) != 0 {
 		t.Errorf("skips %q", got)
 	}
 
@@ -335,7 +337,7 @@ func TestStatusStyleConfig(t *testing.T) {
 	if got := msgTexts(c, true); len(got) != 0 {
 		t.Errorf("skips before a frame %q", got)
 	}
-	want = []string{"status-style not applied: unsupported format: #{client_prefix}"}
+	want := []string{"status-style not applied: unsupported format: #{client_prefix}"}
 	for range 2 {
 		c.statusModel()
 		if got := msgTexts(c, true); !slices.Equal(got, want) {

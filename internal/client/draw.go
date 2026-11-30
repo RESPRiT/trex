@@ -11,27 +11,44 @@ import (
 )
 
 var (
+	// styleBorder and styleBorderActive are trex's borders while
+	// pane-border-style and pane-active-border-style are unset
+	// (frameBorders); tmux's defaults differ (fg=themelightgrey, and a
+	// format choosing among themegreen and others by the pane's state),
+	// trex keeping its own look.
 	styleBorder       = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 8}}
 	styleBorderActive = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 2}}
 	styleDim          = render.Style{Attrs: render.AttrFaint}
-	// styleFill is the fill outside a window smaller than trex's pane
-	// area (drawOutside). tmux 3.8's is fill-character's default,
-	// #[fg=themelightgrey]#[acs]~, a middle dot (U+00B7) in the colour of
-	// its default pane-border-style (fg=themelightgrey; both palette 7,
-	// SGR 37, with `theme terminal`). trex's inactive border has its own
-	// colour, palette 8, which the fill takes, keeping tmux's rule that
-	// the two match.
+	// The fill outside a window smaller than trex's pane area
+	// (drawOutside) is the inactive border's style. tmux 3.8's is
+	// fill-character's default, #[fg=themelightgrey]#[acs]~, a middle
+	// dot (U+00B7) in the colour of its default pane-border-style, which
+	// trex keeps as a rule: the fill follows pane-border-style, and
+	// unset, trex's palette 8. (tmux's stays themelightgrey whatever
+	// pane-border-style is, measured.)
 	//
-	// TODO: fill-character (and pane-border-style, for the borders) is
-	// accepted by set-option but not applied: a format with is_inside
-	// and is_outside, and #[acs], which trex's formats don't expand.
-	// TODO: pane-border-style and pane-active-border-style are accepted
-	// but not applied. When they are, expand their formats and refuse a
-	// value whole as status-style does (evalStyle, resolveStatusStyle):
-	// tmux's default pane-active-border-style chooses its colour with
-	// #{?pane_modal_flag,...}, variables trex doesn't know yet.
-	styleFill = styleBorder
+	// TODO: fill-character is accepted by set-option but not applied: a
+	// format with is_inside and is_outside, and #[acs], which trex's
+	// formats don't expand.
 )
+
+// borderStyles are the styles of a frame's borders: inactive, and the
+// active pane's.
+type borderStyles struct{ normal, active render.Style }
+
+// frameBorders are the borders' styles for a frame, from
+// pane-border-style and pane-active-border-style as styleOpt has them
+// (each expanded once a frame if it has a format, for the focused pane),
+// trex's own while unset.
+//
+// TODO: tmux expands pane-border-style for each pane, so a format
+// reading the pane's state (pane_in_mode) colours each pane's border
+// its own way; trex expands both for the focused pane only.
+func (c *Client) frameBorders() borderStyles {
+	c.liveStyleOpt(&c.borderOpt)
+	c.liveStyleOpt(&c.activeOpt)
+	return borderStyles{c.borderOpt.or(styleBorder), c.activeOpt.or(styleBorderActive)}
+}
 
 // draw builds a frame, queues the title if it changed (queueTitle), sends
 // the out-of-band sequences due (flushOOB), and draws the frame.
@@ -144,6 +161,7 @@ type frameSpares interface {
 func (c *Client) drawLayout(f *render.Frame, win *rex.Window) (focusInfo, error) {
 	var cursor focusInfo
 	var focusRect *layout.Rect
+	bs := c.frameBorders()
 	tiled := 0
 	for i := range c.lay.Panes {
 		lp := &c.lay.Panes[i]
@@ -166,18 +184,18 @@ func (c *Client) drawLayout(f *render.Frame, win *rex.Window) (focusInfo, error)
 			if !c.lay.IsBorder(x, y) {
 				continue
 			}
-			st := styleBorder
+			st := bs.normal
 			if focusRect != nil && tiled > 1 && layout.Adjacent(*focusRect, x, y) {
-				st = styleBorderActive
+				st = bs.active
 			}
 			f.Set(x, y, render.Cell{Text: string(c.lay.BorderRune(x, y)), Width: 1, Style: st})
 		}
 	}
 	if c.lay.Outside() {
-		c.drawOutside(f, focusRect)
+		c.drawOutside(f, focusRect, bs)
 	}
 	for fi := range c.lay.Floats {
-		if err := c.drawFloat(f, win, &c.lay.Floats[fi], &cursor); err != nil {
+		if err := c.drawFloat(f, win, &c.lay.Floats[fi], &cursor, bs); err != nil {
 			return cursor, err
 		}
 	}
@@ -193,13 +211,13 @@ func (c *Client) drawLayout(f *render.Frame, win *rex.Window) (focusInfo, error)
 // BorderRune, and the fill outside it, as tmux 3.8 draws them. A cell of
 // the border is in the active style where it touches the focused tiled
 // pane (focusRect), even with one pane, as tmux colours it; elsewhere
-// in the border style.
+// in the border style; the fill in the border style too (bs).
 //
 // TODO: a floating pane's box flush with the window's right or bottom
 // edge doesn't join the outer border (┐│ side by side, not one line).
-func (c *Client) drawOutside(f *render.Frame, focusRect *layout.Rect) {
+func (c *Client) drawOutside(f *render.Frame, focusRect *layout.Rect, bs borderStyles) {
 	right, below := c.lay.FillRects()
-	dot := render.Cell{Text: "·", Width: 1, Style: styleFill, Fill: true}
+	dot := render.Cell{Text: "·", Width: 1, Style: bs.normal, Fill: true}
 	f.Fill(right.X, right.Y, right.W, right.H, dot)
 	f.Fill(below.X, below.Y, below.W, below.H, dot)
 	a := c.lay.Area
@@ -207,9 +225,9 @@ func (c *Client) drawOutside(f *render.Frame, focusRect *layout.Rect) {
 		if !c.lay.OuterBorder(x, y) {
 			return
 		}
-		st := styleBorder
+		st := bs.normal
 		if focusRect != nil && layout.Adjacent(*focusRect, x, y) {
-			st = styleBorderActive
+			st = bs.active
 		}
 		f.Set(x, y, render.Cell{Text: string(c.lay.BorderRune(x, y)), Width: 1, Style: st})
 	}
@@ -276,8 +294,8 @@ func (c *Client) focusState(win *rex.Window, fi focusInfo) int {
 // drawFloat draws floating layer fl of win (see drawLayout). Its box is
 // in the active border style while the layer holds the window's focused
 // block, and its top edge carries the label of that block, or else of
-// the layer's first, as far as it fits.
-func (c *Client) drawFloat(f *render.Frame, win *rex.Window, fl *layout.Float, cursor *focusInfo) error {
+// the layer's first, as far as it fits; bs are the frame's border styles.
+func (c *Client) drawFloat(f *render.Frame, win *rex.Window, fl *layout.Float, cursor *focusInfo, bs borderStyles) error {
 	o := fl.Outer
 	f.Fill(o.X, o.Y, o.W, o.H, render.Cell{Text: " ", Width: 1})
 	var l *rex.Layer
@@ -296,9 +314,9 @@ func (c *Client) drawFloat(f *render.Frame, win *rex.Window, fl *layout.Float, c
 			}
 		}
 	}
-	st := styleBorder
+	st := bs.normal
 	if holds {
-		st = styleBorderActive
+		st = bs.active
 	}
 	in := fl.Lay
 	if fl.Box {
@@ -330,6 +348,8 @@ func (c *Client) drawFloat(f *render.Frame, win *rex.Window, fl *layout.Float, c
 		f.Set(o.X, b, render.Cell{Text: "└", Width: 1, Style: st})
 		f.Set(r, b, render.Cell{Text: "┘", Width: 1, Style: st})
 		// "┌─ label ─┐": a dash and the corner stay on each side.
+		// TODO: the label takes the border style's attributes too, so a
+		// style with reverse, underscore or hidden draws the label so.
 		if label != "" && o.W >= 7 {
 			drawCut(f, o.X+2, o.Y, r-1, " "+render.TitleText(label)+" ", st)
 		}
@@ -350,9 +370,9 @@ func (c *Client) drawFloat(f *render.Frame, win *rex.Window, fl *layout.Float, c
 			if !in.IsBorder(x, y) {
 				continue
 			}
-			bst := styleBorder
+			bst := bs.normal
 			if focusRect != nil && len(in.Panes) > 1 && layout.Adjacent(*focusRect, x, y) {
-				bst = styleBorderActive
+				bst = bs.active
 			}
 			f.Set(x, y, render.Cell{Text: string(in.BorderRune(x, y)), Width: 1, Style: bst})
 		}

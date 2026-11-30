@@ -110,101 +110,43 @@ func (c *Client) statusOptionChanged(name string, skip func(string), fromFile bo
 		// is toggled (its top isn't clamped to the new rows until the
 		// next scroll).
 	case "status-style", "status-bg", "status-fg":
-		// A status-style with a format is judged when drawn
-		// (liveStatusStyle), not now: what it reads may be set by a
-		// later line (set -g @c colour114). The next frame reports it
-		// again if it can't be taken: set from the prompt or a key, as a
-		// message too, as a value without a format is now.
-		//
-		// TODO: from a config file that report is a show-messages line
-		// without the file:N: prefix, and not in the load's skipped count;
-		// a source-file setting the same value again is no change, so a
-		// still-bad value isn't reported again.
-		formatted := strings.Contains(c.opt.String("status-style"), "#{")
-		if name == "status-style" && formatted {
-			c.statusSkip, c.statusFlash = "", !fromFile
+		if name == "status-style" {
+			c.setStyleOpt(&c.statusOpt, skip, fromFile)
 		}
-		c.statusStyle = c.resolveStatusStyle(name == "status-style", func(opt, msg string) bool {
-			if opt != name || opt == "status-style" && formatted {
-				return false // only what this change set
+		c.statusStyle = c.statusColours(func(opt, msg string) {
+			if opt == name {
+				skip(msg) // only what this change set
 			}
-			skip(msg)
-			return true
 		})
 	}
 }
 
-// liveStatusStyle is the status line's style for a frame. A status-style
-// with a format is expanded again for each, as tmux draws it, so that
-// what it depends on (a user option, the focused pane's mode) takes
-// effect without setting it again; what trex can't take of the result
-// is reported once (a skip line in show-messages and the log), until
-// the result changes.
+// liveStatusStyle is the status line's style for a frame: status-style
+// as liveStyleOpt has it, with status-bg and status-fg over it.
 func (c *Client) liveStatusStyle() *render.Style {
-	if v := c.opt.String("status-style"); c.opt.IsSet("status-style") && strings.Contains(v, "#{") {
-		st := c.resolveStatusStyle(false, func(opt, msg string) bool {
-			if opt != "status-style" {
-				return false
-			}
-			// TODO: a result alternating between two values trex can't
-			// take adds a line at each flip, and between a good and a bad
-			// one a line (and a log line) at each change to the bad.
-			c.addConfigMessages([]confMsg{{text: msg, skip: true}})
-			if c.statusFlash {
-				c.flash(msg)
-			}
-			return true
-		})
-		if st == nil || c.statusStyle == nil || *st != *c.statusStyle {
+	if c.liveStyleOpt(&c.statusOpt) {
+		if st := c.statusColours(nil); st == nil || c.statusStyle == nil || *st != *c.statusStyle {
 			c.statusStyle = st
 		}
 	}
 	return c.statusStyle
 }
 
-// resolveStatusStyle is the row's style from status-style, status-bg and
-// status-fg, nil while none of them is set (status's default look). As
-// tmux 3.8 draws them (measured): status-bg and status-fg, unless default,
-// replace status-style's background and foreground, whichever was set
-// last; status-style alone is the whole style, a colour it doesn't name
-// being the terminal's default.
-//
-// status-style's formats are expanded first (expandStyle), as tmux does
-// for a value with #{ in it, for the focused pane. A value trex can't
-// take whole (a format it can't expand, a colour it can't draw, a
-// keyword it doesn't have) isn't applied at all: status-style keeps the
-// last value it took (statusGood), or its default, and skip is told
-// once, unless forced (the option was just set), until what it can't
-// take changes. A status-bg or status-fg trex can't draw is its own
-// value not applied.
-//
-// skip is told, by option, what trex doesn't take, and says whether it
-// passed it on: status-style's message counts as told (statusSkip) only
-// then.
-func (c *Client) resolveStatusStyle(force bool, skip func(opt, msg string) bool) *render.Style {
+// statusColours is the row's style from status-style (statusOpt, as last
+// resolved), status-bg and status-fg, nil while none of them is set
+// (status's default look). As tmux 3.8 draws them (measured): status-bg
+// and status-fg, unless default, replace status-style's background and
+// foreground, whichever was set last; status-style alone is the whole
+// style, a colour it doesn't name being the terminal's default, and one
+// trex can't take (styleOpt) leaves status's default. A status-bg or
+// status-fg trex can't draw is its own value not applied, told to skip
+// (by option) unless skip is nil.
+func (c *Client) statusColours(skip func(opt, msg string)) *render.Style {
 	bg, fg := c.opt.String("status-bg"), c.opt.String("status-fg")
-	if !c.opt.IsSet("status-style") {
-		c.statusGood, c.statusSkip = nil, ""
-		if bg == "default" && fg == "default" {
-			return nil
-		}
+	if !c.opt.IsSet("status-style") && bg == "default" && fg == "default" {
+		return nil
 	}
-	st := statusDefault
-	if c.opt.IsSet("status-style") {
-		raw := c.opt.String("status-style")
-		parsed, err := c.evalStyle(raw, c.focusedBlock())
-		if err == nil {
-			st, c.statusGood, c.statusSkip = parsed, &parsed, ""
-		} else {
-			if c.statusGood != nil {
-				st = *c.statusGood
-			}
-			msg := "status-style not applied: " + err.Error()
-			if (force || msg != c.statusSkip) && skip("status-style", msg) {
-				c.statusSkip = msg
-			}
-		}
-	}
+	st := c.statusOpt.or(statusDefault)
 	for _, o := range []struct {
 		name, v string
 		to      *render.Color
@@ -214,11 +156,122 @@ func (c *Client) resolveStatusStyle(force bool, skip func(opt, msg string) bool)
 		}
 		if col, ok := parseColour(o.v); ok {
 			*o.to = col
-		} else {
+		} else if skip != nil {
 			skip(o.name, o.name+": trex ignores "+o.v)
 		}
 	}
 	return &st
+}
+
+// styleOpt is what trex keeps of a style option it draws with
+// (status-style, pane-border-style, pane-active-border-style), whose
+// value may hold formats.
+//
+// A value with a format is expanded again for each frame (liveStyleOpt),
+// as tmux draws it, so that what it depends on (a user option, the
+// focused pane's mode) takes effect without setting it again. A value
+// trex can't take whole (a format it can't expand, a colour it can't
+// draw, a keyword it doesn't have) isn't applied at all: the option
+// keeps the last value it took until it is unset (good), or the
+// caller's default, and says so once until what it can't take changes.
+type styleOpt struct {
+	name string
+	// cur is the style drawn: the value as last resolved, or good while
+	// that can't be taken; nil for the caller's default.
+	cur  *render.Style
+	good *render.Style
+	// told is the report last given of a value trex can't take, so a
+	// frame reports a change once.
+	told string
+	// flash says a formatted value was last set from the prompt or a
+	// key, not a config file: a frame's report of it is flashed too.
+	flash bool
+}
+
+// or is o's style as drawn, d while o has none.
+func (o *styleOpt) or(d render.Style) render.Style {
+	if o.cur != nil {
+		return *o.cur
+	}
+	return d
+}
+
+// formatted reports whether o is set to a value with a format, which is
+// judged when drawn.
+func (c *Client) formatted(o *styleOpt) bool {
+	return c.opt.IsSet(o.name) && strings.Contains(c.opt.String(o.name), "#{")
+}
+
+// setStyleOpt applies o's new value, reporting what trex can't take with
+// skip (a config file's skip line, else a message), fromFile when a
+// config file set it. A value with a format is judged when drawn
+// (liveStyleOpt), not now: what it reads may be set by a later line (set
+// -g @c colour114); it is resolved now, unreported, so that a client
+// has its style before a frame.
+//
+// TODO: from a config file a formatted value's report is a
+// show-messages line without the file:N: prefix, and not in the load's
+// skipped count; a source-file setting the same value again is no
+// change, so a still-bad value isn't reported again.
+func (c *Client) setStyleOpt(o *styleOpt, skip func(string), fromFile bool) {
+	formatted := c.formatted(o)
+	if formatted {
+		o.told, o.flash = "", !fromFile
+	}
+	c.resolveStyleOpt(o, true, func(msg string) bool {
+		if formatted {
+			return false
+		}
+		skip(msg)
+		return true
+	})
+}
+
+// liveStyleOpt resolves o again for a frame if its value has a format,
+// reporting what trex can't take of the result once (a skip line in
+// show-messages and the log, and a message if it was set from the
+// prompt or a key), until the result changes. It reports whether it
+// resolved o.
+func (c *Client) liveStyleOpt(o *styleOpt) bool {
+	if !c.formatted(o) {
+		return false
+	}
+	c.resolveStyleOpt(o, false, func(msg string) bool {
+		// TODO: a result alternating between two values trex can't
+		// take adds a line at each flip, and between a good and a bad
+		// one a line (and a log line) at each change to the bad.
+		c.addConfigMessages([]confMsg{{text: msg, skip: true}})
+		if o.flash {
+			c.flash(msg)
+		}
+		return true
+	})
+	return true
+}
+
+// resolveStyleOpt sets o.cur from o's value, its formats expanded for the
+// focused pane (evalStyle). A value trex can't take leaves o.cur at
+// good, and skip is told why, unless forced (the option was just set)
+// only if that changed since it was last told; skip says whether it
+// passed it on, which counts as told only then.
+func (c *Client) resolveStyleOpt(o *styleOpt, force bool, skip func(msg string) bool) {
+	if !c.opt.IsSet(o.name) {
+		o.cur, o.good, o.told = nil, nil, ""
+		return
+	}
+	st, err := c.evalStyle(c.opt.String(o.name), c.focusedBlock())
+	if err == nil {
+		if o.cur == nil || *o.cur != st {
+			o.cur = &st
+		}
+		o.good, o.told = o.cur, ""
+		return
+	}
+	o.cur = o.good
+	msg := o.name + " not applied: " + err.Error()
+	if (force || msg != o.told) && skip(msg) {
+		o.told = msg
+	}
 }
 
 // statusDefault is status-style's default, bg=themegreen,fg=themeblack.
@@ -263,6 +316,7 @@ func (c *Client) expandStyle(v, block string) (string, error) {
 	if !strings.Contains(v, "#{") && !strings.Contains(v, "#(") {
 		return v, nil
 	}
+	c.styleExpands++
 	p := &condParser{c: c, block: block, s: v}
 	out, err := p.text(0, "")
 	if err != nil {
@@ -322,6 +376,14 @@ var basicColours = []string{"black", "red", "green", "yellow", "blue", "magenta"
 // terminal), the eight names and their bright and theme variants
 // (themegreen is green), colour0 to colour255, or #rrggbb. Other names
 // (X11's) trex can't draw: ok is false.
+//
+// TODO: tmux's theme names beyond the eight (themelightgrey,
+// themedarkgrey) are refused, so tmux's own default fg=themelightgrey is
+// refused when set explicitly, and set -ga pane-border-style bold on the
+// unset option (appending to that default) is refused with a message
+// naming a word the user never typed; likewise set -ga
+// pane-active-border-style ... lands on tmux's default format
+// (pane_modal_flag, synchronize-panes), which trex can't expand.
 func parseColour(s string) (render.Color, bool) {
 	s = strings.ToLower(s)
 	switch {

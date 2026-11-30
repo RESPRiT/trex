@@ -39,6 +39,12 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - `opts.tty` set by attach on a real terminal: only the live status-row check covers it, no unit test.
 - Truthiness at the top level of `if -F` ("01" is false, as before) against inside `#{?...}` ("01" true, measured): the top-level rule wasn't measured against tmux.
 - A status-style format whose result changes between frames because of a variable other than a user option or pane_in_mode (alternate_on, mouse_any_flag): re-evaluation is per frame, but only those two are tested.
+- A border style set from a config file to a literal value trex can't take: reported through the same skip path as status-style's, tested only at the prompt for the borders.
+- A formatted border style reading pane_in_mode: expanded for the focused pane as status-style is (tested there), not for the borders.
+- A floating layer's label under a border style with attributes (reverse, underscore, hidden): it takes the box's style whole; not checked.
+- Re-setting a border style to a different bad literal value that fails with the same message: reported again (force), as status-style's path is; not tested for the borders.
+- Two style options failing in the same frame from the prompt: both reach show-messages, but the second flash replaces the first; not tested.
+- A floating layer's inner borders under a formatted style: they take the same per-frame styles as its box, which is tested; the inner borders aren't checked cell by cell.
 
 ## Resizing and swapping panes (resize-pane, swap-pane)
 
