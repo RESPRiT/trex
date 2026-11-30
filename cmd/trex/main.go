@@ -88,7 +88,7 @@ func main() {
 	// The config files, read and parsed before connecting: a -f file that
 	// doesn't exist ends trex here.
 	var cfg *client.Config
-	if cmd == "attach" || cmd == "a" || cmd == "new" {
+	if attaches(cmd) {
 		paths := []client.ConfigPath(files)
 		if len(files) == 0 {
 			paths = defaultConfigFiles(os.Getenv("HOME"), os.Getenv("XDG_CONFIG_HOME"), *tmuxConf, exists)
@@ -106,6 +106,16 @@ func main() {
 	cancel()
 	if err != nil {
 		fatal(err)
+	}
+	// Before any call that attaches or creates, so a refused "new"
+	// creates no session, as tmux's refused new-session creates none.
+	if block := os.Getenv("REX_BLOCK"); attaches(cmd) && block != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := nested(ctx, conn, block)
+		cancel()
+		if err != nil {
+			fatal(err)
+		}
 	}
 
 	switch cmd {
@@ -144,6 +154,61 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
+}
+
+// attaches reports whether cmd attaches to a session, taking over the
+// terminal.
+func attaches(cmd string) bool {
+	return cmd == "attach" || cmd == "a" || cmd == "new"
+}
+
+// errNested is trex's refusal to attach from inside a pane of the server
+// it connects to, worded as tmux 3.8's refusal inside one of its own
+// panes ("sessions should be nested with care, unset $TMUX to force", on
+// stderr, exit status 1; measured).
+var errNested = errors.New("sessions should be nested with care, unset $REX_BLOCK to force")
+
+// caller is the part of *rex.Conn that nested uses.
+type caller interface {
+	Call(ctx context.Context, method string, payload, out any) error
+}
+
+// nested is errNested if block, trex's $REX_BLOCK, is a block of the
+// server c is connected to: trex is running in one of its panes. Rex
+// sets $REX_BLOCK (the pane's block ID) in each pane, as tmux sets $TMUX;
+// the caller skips an empty one, as tmux does an empty $TMUX. As in tmux,
+// any pane of that server is refused, whichever session holds it (the
+// pane's own session would draw trex inside itself, without end); a block
+// the server doesn't know (a pane of another server, or a variable left
+// over) is not.
+//
+// The lookup is one target.resolve with kinds ["session"] and the block's
+// full ID as the query, which the server answers by searching every
+// session for the block: status "resolved" (the session holding it) if
+// it is open there, "not_found" if not; an unknown status counts as
+// not_found, as the API says to treat it. If the lookup fails, or answers
+// "ambiguous" or not one result, trex can't tell, and refuses (fails
+// closed), saying why.
+func nested(ctx context.Context, c caller, block string) error {
+	var res struct {
+		Results []struct {
+			Status string `json:"status"`
+		} `json:"results"`
+	}
+	err := c.Call(ctx, "target.resolve", map[string]any{"kinds": []string{"session"}, "queries": []string{block}}, &res)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w (couldn't look up $REX_BLOCK on the server: %v)", errNested, err)
+	case len(res.Results) != 1:
+		return fmt.Errorf("%w (couldn't look up $REX_BLOCK on the server: %d results)", errNested, len(res.Results))
+	}
+	switch res.Results[0].Status {
+	case "resolved":
+		return errNested
+	case "ambiguous":
+		return fmt.Errorf("%w (couldn't look up $REX_BLOCK on the server: ambiguous)", errNested)
+	}
+	return nil
 }
 
 // exitedStatus is trex's exit status when the session ended under it,

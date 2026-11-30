@@ -16,9 +16,11 @@ var updateNoFloat = flag.Bool("update-nofloat", false, "rewrite testdata/floats/
 
 // Views without floating layers draw byte for byte as before floating
 // layers were drawn: the goldens were made by main at 5171338, from the
-// same scenes, through the renderer. Each scene is drawn with
-// pane-border-indicators off: main coloured the whole line between two
-// panes as the focused pane's, which off still does, where the default
+// same scenes, through the renderer, and since remade only for the status
+// line's window flags (a zoomed window's Z, a space for no flag). Each
+// scene is drawn with pane-border-indicators off: main coloured the whole
+// line between two panes as the focused pane's, which off still does,
+// where the default
 // (colour) now gives each pane half of it, as tmux does (layout's
 // ActiveBorder; TestBorderHalves has the frames). The default's frame
 // differs from off's only in the styles of border cells (checked
@@ -149,11 +151,11 @@ func TestNoFloatIntendedDifferences(t *testing.T) {
 	}{
 		{"behind a tiled zoom", 10, func(c *Client) {
 			c.view.Windows[0].TiledZoomedBlockID = "b2"
-		}, "[work] 0:one* 1:zsh  focus: hidden pane "},
+		}, "[work] 0:one*Z 1:zs> focus: hidden pane "},
 		{"not laid out", 10, func(c *Client) {
 			c.view.Windows[0].FocusedBlockID = "b9"
-		}, "[work] 0:one* 1:zsh  focus: hidden pane "},
-		{"one row", 1, func(c *Client) {}, "[work] 0:one* 1:zsh  focus: hidden pane "},
+		}, "[work] 0:one* 1:zshZ focus: hidden pane "},
+		{"one row", 1, func(c *Client) {}, "[work] 0:one* 1:zshZ focus: hidden pane "},
 	} {
 		c, _ := testClient(t, "ctrl+b")
 		addDrawer(t, c)

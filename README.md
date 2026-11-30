@@ -19,6 +19,11 @@ trex new [LABEL]  # create a session and attach
 trex ls           # list sessions
 ```
 
+`trex`, `trex attach` and `trex new` refuse to run inside a pane of the
+server they connect to, as tmux does (`sessions should be nested with
+care, unset $REX_BLOCK to force`, exit status 1); a pane of another
+server is not refused, and `trex ls` works anywhere.
+
 trex finds the server through `$REX_SERVER`, or the default socket
 (`$XDG_RUNTIME_DIR/rex/server.sock` on Linux). Pass `-S PATH` to use another.
 To use it remotely, ssh to the machine running the Rex server and run trex
@@ -100,6 +105,12 @@ apply). trex's own commands follow tmux's defaults, after the prefix
 | `:` | command prompt |
 | `?` | list the key bindings |
 | prefix twice | send the prefix key itself |
+
+The window list shows each window as tmux's default
+`window-status-format` does: its flags are `!` for a bell, then `*` for
+the current window or `-` for the last one, then `Z` when a pane is
+zoomed (`1:vim*Z`, `2:sh!-Z`), and a window with none shows a space in
+their place, so names rarely move when the current window changes.
 
 The status line follows `status` (`off` gives its row to the panes),
 `status-position` (`top` or `bottom`) and the row's colours from

@@ -156,7 +156,8 @@ func TestMouseHit(t *testing.T) {
 		{13, 9, hit{Kind: hitStatus, Window: -1, Place: keys.LocStatusDefault}}, // the space between
 		{14, 9, hit{Kind: hitStatus, Window: 1, Place: keys.LocStatus}},
 		{18, 9, hit{Kind: hitStatus, Window: 1, Place: keys.LocStatus}},
-		{19, 9, hit{Kind: hitStatus, Window: -1, Place: keys.LocStatusDefault}},
+		{19, 9, hit{Kind: hitStatus, Window: 1, Place: keys.LocStatus}}, // the Z of w1's zoom
+		{20, 9, hit{Kind: hitStatus, Window: -1, Place: keys.LocStatusDefault}},
 		{39, 9, hit{Kind: hitStatus, Window: -1, Place: keys.LocStatusDefault}}, // the list's blank end
 		// Outside the frame: nothing.
 		{40, 9, hit{Window: -1}},
@@ -183,7 +184,7 @@ func TestMouseHit(t *testing.T) {
 	if got := c.hit(39, 9); got.Place != keys.LocStatusRight {
 		t.Errorf("on the prefix indicator: %+v", got)
 	}
-	if got := c.hit(19, 9); got.Place != keys.LocStatusDefault {
+	if got := c.hit(20, 9); got.Place != keys.LocStatusDefault {
 		t.Errorf("before the prefix indicator: %+v", got)
 	}
 }
@@ -678,24 +679,24 @@ func TestClickCutStatusList(t *testing.T) {
 	}
 	rec.calls = nil
 	setWin(c, "w1")
-	if got := statusRow(t, c); got != "[work] <ne- 1:zsh*" { // w0 the last window, from the click
+	if got := statusRow(t, c); got != "[work] <e- 1:zsh*Z" { // w0 the last window, from the click; w1 zoomed
 
 		t.Fatalf("status line %q", got)
 	}
 	click(c, 7, 9, left, 0)  // '<'
-	click(c, 11, 9, left, 0) // the space between
+	click(c, 10, 9, left, 0) // the space between
 	checkCalls(t, "'<'", rec.calls)
 	c.handleInput(uv.MouseWheelEvent{X: 7, Y: 9, Button: uv.MouseWheelUp})
 	if c.win != "w0" {
 		t.Errorf("wheel on '<': %s shown", c.win)
 	}
 	setWin(c, "w1")
-	click(c, 8, 9, left, 0) // the 'o' of one, its index cut off
+	click(c, 8, 9, left, 0) // the 'e' of one, its index cut off
 	if c.win != "w0" {
 		t.Errorf("window 0, cut: %s shown", c.win)
 	}
 	setWin(c, "w1")
-	c.handleInput(uv.MouseWheelEvent{X: 17, Y: 9, Button: uv.MouseWheelUp}) // the active window's flag
+	c.handleInput(uv.MouseWheelEvent{X: 17, Y: 9, Button: uv.MouseWheelUp}) // the active window's flags
 	if c.win != "w0" {
 		t.Errorf("wheel on window 1: %s shown", c.win)
 	}
@@ -1532,9 +1533,9 @@ func TestIndicatorKeepsCutList(t *testing.T) {
 		want  string
 		moved bool
 	}{
-		{"root", func() {}, "[work] <:w 13:w 14:w 15:w* 16:w 17:w 18>", false},
-		{"prefix", func() { c.table = "prefix" }, "[work] <:w 13:w 14:w 15:w* 16:w 17> C-b ", false},
-		{"reconnecting", func() { c.table, c.rc.down = "root", true }, "[work] < 13:w 14:w 15:w*> reconnecting… ", true},
+		{"root", func() {}, "[work] < 13:w  14:w  15:w* 16:w  17:w  >", false},
+		{"prefix", func() { c.table = "prefix" }, "[work] < 13:w  14:w  15:w* 16:w  1> C-b ", false},
+		{"reconnecting", func() { c.table, c.rc.down = "root", true }, "[work] <3:w  14:w  15:w*> reconnecting… ", true},
 	} {
 		tc.set()
 		if got := statusRow(t, c); got != tc.want {

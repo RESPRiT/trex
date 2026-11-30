@@ -637,7 +637,7 @@ func TestLastAcrossReconnect(t *testing.T) {
 }
 
 // The status line marks the last window with -, where tmux does: after
-// the name, as *; with a bell, after the !.
+// the name, as *; with a bell, after the !; before the Z of w1's zoom.
 func TestLastWindowFlag(t *testing.T) {
 	c, _ := testClient(t, "ctrl+b")
 	c.w = 60
@@ -650,11 +650,11 @@ func TestLastWindowFlag(t *testing.T) {
 		}
 		return strings.TrimRight(rowText(f, f.H-1), " ")
 	}
-	if got, want := row(), "[work] 0:one* 1:zsh-"; got != want {
+	if got, want := row(), "[work] 0:one* 1:zsh-Z"; got != want {
 		t.Errorf("status %q, want %q", got, want)
 	}
 	c.bells["w1"] = true
-	if got, want := row(), "[work] 0:one* 1:zsh!-"; got != want {
+	if got, want := row(), "[work] 0:one* 1:zsh!-Z"; got != want {
 		t.Errorf("with a bell: status %q, want %q", got, want)
 	}
 	m := c.statusModel()
@@ -1077,7 +1077,7 @@ func TestLastWithBaseIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.TrimRight(rowText(f, f.H-1), " "), "[work] 1:one* 2:zsh-"; got != want {
+	if got, want := strings.TrimRight(rowText(f, f.H-1), " "), "[work] 1:one* 2:zsh-Z"; got != want {
 		t.Errorf("status %q, want %q", got, want)
 	}
 }

@@ -40,6 +40,7 @@ type Window struct {
 	Active bool
 	Bell   bool // a bell rang in it since it was last active
 	Last   bool // the last window, current before the active one
+	Zoomed bool // a pane of it is zoomed (tmux's window_zoomed_flag)
 }
 
 // Model is what the status line shows.
@@ -88,8 +89,9 @@ func (m *Model) styles() rowStyles {
 
 // Span is the columns a window's entry takes on the status line, from
 // Start up to End (not included): the part of its index, name and flags
-// (* for the active window, ! for a bell, - for the last window) drawn,
-// not the space after it.
+// (* for the active window, ! for a bell, - for the last window, Z for a
+// zoomed one; or the space standing in for them, see flags) drawn, not
+// the separator after it.
 type Span struct{ Start, End int }
 
 // Layout is where Draw put things on the row.
@@ -126,10 +128,13 @@ type Layout struct {
 //
 // A window shows as its number (Base and its position), ':', its label
 // and its flags, then a space: '*' for the active window, '!' for another
-// in which a bell rang, which is drawn in the bell style, and '-' for the
-// last window, after the '!' as tmux orders them; the active window never
-// shows '!' or '-'. A window without a flag has none, so the space
-// follows its label.
+// in which a bell rang, which is drawn in the bell style, '-' for the
+// last window and 'Z' for a zoomed one, in that order as tmux orders
+// them; the active window never shows '!' or '-'. A window without a flag
+// shows a space in their place, as tmux's default window-status-format
+// (#I:#W#{?window_flags,#{window_flags}, }) does, so an entry that loses
+// its only flag ('*' or '-') keeps its width and the names after it don't
+// move when the current window changes.
 //
 // When the window list is wider than its columns, they show the part of
 // it around the active window, with '<' and '>' where it goes on past
@@ -473,21 +478,32 @@ func entryWidth(i int, w Window, label string, limit int) int {
 	return n + widthUpTo(label, max(limit-n, 0))
 }
 
-// flags is w's flags, in tmux's order: '!' for a bell, '*' for the
-// active window, '-' for the last; the active window never shows the
-// others.
+// flags is w's flags, in tmux 3.8's order (measured: "!-Z", "*Z"): '!'
+// for a bell, '*' for the active window, '-' for the last, 'Z' for a
+// zoomed window; the active window never shows '!' or '-'. With none it
+// is a single space, as tmux's default window-status-format has it.
+//
+// TODO: tmux's '#' (activity), '~' (silence) and 'M' (marked pane) have
+// no counterpart in trex yet.
 func flags(w Window) string {
+	var s string
 	switch {
 	case w.Active:
-		return "*"
+		s = "*"
 	case w.Bell && w.Last:
-		return "!-"
+		s = "!-"
 	case w.Bell:
-		return "!"
+		s = "!"
 	case w.Last:
-		return "-"
+		s = "-"
 	}
-	return ""
+	if w.Zoomed {
+		s += "Z"
+	}
+	if s == "" {
+		return " "
+	}
+	return s
 }
 
 // strip draws text laid out along a strip of columns, of which columns lo

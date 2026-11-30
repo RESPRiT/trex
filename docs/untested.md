@@ -45,6 +45,8 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - Re-setting a border style to a different bad literal value that fails with the same message: reported again (force), as status-style's path is; not tested for the borders.
 - Two style options failing in the same frame from the prompt: both reach show-messages, but the second flash replaces the first; not tested.
 - A floating layer's inner borders under a formatted style: they take the same per-frame styles as its box, which is tested; the inner borders aren't checked cell by cell.
+- The Z flag on a window zoomed through a floating pane (zoomed_block_id alone, no tiled zoom): covered by the float-zoom golden and TestStatusZoomed, not checked live against Rex.
+- The space for a flagless window compared with tmux 3.8 only with ASCII names.
 
 ## Resizing and swapping panes (resize-pane, swap-pane)
 
@@ -192,3 +194,10 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - The ┼ crossing rule is an approximation of tmux, whose choice follows pane creation order: e.g. a cross layout built `split -h %0; split -v %0; split -v %1; split -h %2` at 20x7 with the bottom-right pane active, tmux colours the ┼ and trex doesn't; with the middle-bottom pane active, tmux leaves out the ┼ at its top-right corner, which trex colours (17 of 1,689 reviewer captures differ).
 - Border halves at window sizes below 3 cells along the line, and with pane-border-status on: tmux was measured at lengths 3 to 13 with no pane status lines.
 - Which border cells are the active pane's inside a floating layer with splits: tmux has no such layer (split-window beside a float makes another boxed float), so trex keeps the touching rule there, unmeasured against anything.
+
+## Nested sessions (cmd/trex)
+
+- `$REX_BLOCK` in a Rex pane on Linux: only a macOS pane's environment was looked at (REX_BLOCK and REX_BIN_DIR, no REX_SESSION or REX_SERVER).
+- A shell that inherits `$REX_BLOCK` outside any pane (a detached job, an ssh session started from a pane with SendEnv): refused only if that block is still open on the server trex connects to; covered on the fake server only.
+- target.resolve's answer for a real pane's `$REX_BLOCK`, and for a block that is closing (documented as not_found): only the fake server's, which follows llms.txt.
+- Attaching from inside a pane with `$REX_BLOCK` unset, to the pane's own session: trex is then drawn inside itself; not tried live.

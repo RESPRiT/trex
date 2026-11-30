@@ -24,12 +24,19 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// testEnv is the environment for running trex's main in a subprocess:
+// this one's without $REX_BLOCK, so the tests run the same inside a Rex
+// pane as outside one.
+func testEnv() []string {
+	return slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "REX_BLOCK=") })
+}
+
 // A bad -prefix fails before trex dials the server, so "new" creates
 // nothing. The socket doesn't exist: reaching it would fail differently.
 func TestBadPrefixBeforeServer(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "none.sock")
 	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), "TREX_TEST_MAIN=1", "TREX_TEST_ARGS=-S "+sock+" -prefix junk new")
+	cmd.Env = append(testEnv(), "TREX_TEST_MAIN=1", "TREX_TEST_ARGS=-S "+sock+" -prefix junk new")
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("succeeded: %s", out)
@@ -44,7 +51,7 @@ func TestMissingConfigBeforeServer(t *testing.T) {
 	dir := t.TempDir()
 	sock, conf := filepath.Join(dir, "none.sock"), filepath.Join(dir, "nope.conf")
 	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), "HOME="+dir, "XDG_CONFIG_HOME=", "TREX_TEST_MAIN=1", "TREX_TEST_ARGS=-S "+sock+" -f "+conf+" new")
+	cmd.Env = append(testEnv(), "HOME="+dir, "XDG_CONFIG_HOME=", "TREX_TEST_MAIN=1", "TREX_TEST_ARGS=-S "+sock+" -f "+conf+" new")
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("succeeded: %s", out)

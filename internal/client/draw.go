@@ -506,6 +506,9 @@ func (c *Client) statusModel() status.Model {
 			Active: w.WindowID == c.win,
 			Bell:   c.bells[w.WindowID],
 			Last:   last != nil && w.WindowID == last.WindowID,
+			// A tiled zoom, or a floating pane's covering the window
+			// (see layout.ComputeWindow): either way a pane is zoomed.
+			Zoomed: w.ZoomedBlockID != "" || w.TiledZoomedBlockID != "",
 		})
 	}
 	if c.message != "" && time.Now().Before(c.msgUntil) {

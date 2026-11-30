@@ -78,15 +78,15 @@ func TestDraw(t *testing.T) {
 			name:   "windows",
 			w:      30,
 			m:      Model{Session: "work", Windows: []Window{{Label: "vim"}, {Label: "sh", Active: true}, {Label: "logs"}}},
-			text:   "[work] 0:vim 1:sh* 2:logs     ",
-			styles: "-------------BBBBBB-----------",
+			text:   "[work] 0:vim  1:sh* 2:logs    ",
+			styles: "--------------BBBBBB----------",
 		},
 		{
 			name:   "a bell",
 			w:      30,
 			m:      Model{Session: "work", Windows: []Window{{Label: "vim"}, {Label: "b", Bell: true}, {Label: "sh", Active: true}}},
-			text:   "[work] 0:vim 1:b! 2:sh*       ",
-			styles: "-------------IIII-BBBBBB------",
+			text:   "[work] 0:vim  1:b! 2:sh*      ",
+			styles: "--------------IIII-BBBBBB-----",
 		},
 		{
 			name:   "the active window never shows a bell",
@@ -106,15 +106,15 @@ func TestDraw(t *testing.T) {
 			name:   "the last window with a bell: ! then -, in the bell style",
 			w:      30,
 			m:      Model{Session: "work", Windows: []Window{{Label: "vim"}, {Label: "b", Bell: true, Last: true}, {Label: "sh", Active: true}}},
-			text:   "[work] 0:vim 1:b!- 2:sh*      ",
-			styles: "-------------IIIII-BBBBBB-----",
+			text:   "[work] 0:vim  1:b!- 2:sh*     ",
+			styles: "--------------IIIII-BBBBBB----",
 		},
 		{
 			name:   "the last window's flag cut at the edge",
-			w:      13,
+			w:      14,
 			m:      Model{Session: "s", Windows: []Window{{Label: "a"}, {Label: "bb", Bell: true, Last: true}, {Label: "c"}}},
-			text:   "[s] 0:a 1:bb>",
-			styles: "--------IIII-",
+			text:   "[s] 0:a  1:bb>",
+			styles: "---------IIII-",
 		},
 		{
 			name:   "the last window numbered from 1",
@@ -125,24 +125,31 @@ func TestDraw(t *testing.T) {
 		},
 		{
 			name:   "a bell cut at the edge",
-			w:      15,
+			w:      16,
 			m:      Model{Session: "s", Windows: []Window{{Label: "a"}, {Label: "bb", Bell: true}}},
-			text:   "[s] 0:a 1:bb!  ",
-			styles: "--------IIIII--",
+			text:   "[s] 0:a  1:bb!  ",
+			styles: "---------IIIII--",
 		},
 		{
 			name:   "a bell flag cut at the edge",
-			w:      12,
+			w:      13,
 			m:      Model{Session: "s", Windows: []Window{{Label: "a"}, {Label: "bb", Bell: true}, {Label: "c"}}},
-			text:   "[s] 0:a 1:b>",
-			styles: "--------III-",
+			text:   "[s] 0:a  1:b>",
+			styles: "---------III-",
 		},
 		{
 			name:   "a bell flag cut by indicators",
-			w:      15,
+			w:      16,
 			m:      Model{Session: "s", Windows: []Window{{Label: "a"}, {Label: "bb", Bell: true}}, Indicators: []string{"x"}},
-			text:   "[s] 0:a 1:b> x ",
-			styles: "--------III-MMM",
+			text:   "[s] 0:a  1:b> x ",
+			styles: "---------III-MMM",
+		},
+		{
+			name:   "zoomed windows: Z after the other flags, or alone",
+			w:      33,
+			m:      Model{Session: "s", Windows: []Window{{Label: "aa", Active: true, Zoomed: true}, {Label: "bb", Zoomed: true}, {Label: "cc", Bell: true, Last: true, Zoomed: true}}},
+			text:   "[s] 0:aa*Z 1:bbZ 2:cc!-Z         ",
+			styles: "----BBBBBBB------IIIIIII---------",
 		},
 		{
 			name:   "indicator",
@@ -162,7 +169,7 @@ func TestDraw(t *testing.T) {
 			name:   "indicators win over the window list",
 			w:      24,
 			m:      Model{Session: "work", Windows: []Window{{Label: "alpha"}, {Label: "beta", Active: true}}, Indicators: []string{"hello"}},
-			text:   "[work] <a 1:beta* hello ",
+			text:   "[work] <  1:beta* hello ",
 			styles: "----------BBBBBBBMMMMMMM",
 		},
 		{
@@ -286,10 +293,10 @@ func TestDraw(t *testing.T) {
 		},
 		{
 			name:   "CR LF in a label",
-			w:      12,
+			w:      14,
 			m:      Model{Session: "s", Windows: []Window{{Label: "a\r\nb"}}},
-			text:   "[s] 0:a^M^Jb",
-			styles: "------------",
+			text:   "[s] 0:a^M^Jb  ",
+			styles: "--------------",
 		},
 		{
 			name:   "invalid UTF-8 in a label",
@@ -499,33 +506,38 @@ func TestSpans(t *testing.T) {
 		m    Model
 		want []Span
 	}{
-		{"two", 40, Model{Session: "s", Windows: two}, []Span{{4, 9}, {10, 18}}},
+		// A window without flags has a space in their place: its own, in its
+		// span, as it is in tmux's format.
+		{"two", 40, Model{Session: "s", Windows: two}, []Span{{4, 9}, {10, 19}}},
 		{"cut", 14, Model{Session: "s", Windows: two}, []Span{{4, 9}, {10, 13}}},
 		{"cut before the second", 10, Model{Session: "s", Windows: two}, []Span{{4, 9}}},
-		{"indicators", 22, Model{Session: "s", Windows: two, Indicators: []string{"x"}}, []Span{{4, 9}, {10, 18}}},
+		{"indicators", 23, Model{Session: "s", Windows: two, Indicators: []string{"x"}}, []Span{{4, 9}, {10, 19}}},
 		{"indicators cut", 15, Model{Session: "s", Windows: two, Indicators: []string{"x"}}, []Span{{4, 9}, {10, 11}}},
 		// A bell's flag is the window's too; the space after it isn't.
 		{"bell", 40, Model{Session: "s", Windows: []Window{{Label: "ab", Active: true}, {Label: "cd", Bell: true}, {Label: "ef"}}},
-			[]Span{{4, 9}, {10, 15}, {16, 20}}},
+			[]Span{{4, 9}, {10, 15}, {16, 21}}},
 		{"bell cut after its flag", 15, Model{Session: "s", Windows: []Window{{Label: "ab", Active: true}, {Label: "cd", Bell: true}}},
 			[]Span{{4, 9}, {10, 15}}},
 		// So is the last window's, after a bell's as in tmux.
 		{"last", 40, Model{Session: "s", Windows: []Window{{Label: "ab", Active: true}, {Label: "cd", Last: true}, {Label: "ef"}}},
-			[]Span{{4, 9}, {10, 15}, {16, 20}}},
+			[]Span{{4, 9}, {10, 15}, {16, 21}}},
 		{"last with a bell", 40, Model{Session: "s", Windows: []Window{{Label: "ab", Active: true}, {Label: "cd", Bell: true, Last: true}, {Label: "ef"}}},
-			[]Span{{4, 9}, {10, 16}, {17, 21}}},
+			[]Span{{4, 9}, {10, 16}, {17, 22}}},
 		{"last before the active", 40, Model{Session: "s", Windows: []Window{{Label: "cd", Last: true}, {Label: "ab", Active: true}}},
 			[]Span{{4, 9}, {10, 15}}},
 		{"active, marked last too", 40, Model{Session: "s", Windows: []Window{{Label: "ab", Active: true, Last: true, Bell: true}, {Label: "cd"}}},
-			[]Span{{4, 9}, {10, 14}}},
+			[]Span{{4, 9}, {10, 15}}},
 		{"last cut in its flags", 15, Model{Session: "s", Windows: []Window{{Label: "ab", Active: true}, {Label: "cd", Bell: true, Last: true}}},
 			[]Span{{4, 9}, {10, 14}}},
 		{"last, numbered from 1", 40, Model{Session: "s", Base: 1, Windows: []Window{{Label: "ab", Active: true}, {Label: "cd", Bell: true, Last: true}, {Label: "ef"}}},
-			[]Span{{4, 9}, {10, 16}, {17, 21}}},
+			[]Span{{4, 9}, {10, 16}, {17, 22}}},
 		{"last, numbered from 9: 10 is wider", 40, Model{Session: "s", Base: 9, Windows: []Window{{Label: "ab", Active: true}, {Label: "cd", Last: true}}},
 			[]Span{{4, 9}, {10, 16}}},
 		{"last's flags just fit", 16, Model{Session: "s", Windows: []Window{{Label: "ab", Active: true}, {Label: "cd", Bell: true, Last: true}}},
 			[]Span{{4, 9}, {10, 16}}},
+		// Z follows the other flags, in the span.
+		{"zoomed", 40, Model{Session: "s", Windows: []Window{{Label: "ab", Active: true, Zoomed: true}, {Label: "cd", Zoomed: true}, {Label: "ef", Last: true, Zoomed: true}}},
+			[]Span{{4, 10}, {11, 16}, {17, 23}}},
 		{"message", 40, Model{Session: "s", Windows: two, Message: "hi"}, nil},
 		{"no windows", 40, Model{Session: "s"}, nil},
 		{"session fills the row", 4, Model{Session: "s", Windows: two}, nil},
@@ -553,11 +565,11 @@ func plain(f *render.Frame, y int) string {
 	return b.String()
 }
 
-// tmuxWindows is n windows named w, active the active one, labelled so
-// that trex lays them out as tmux 3.8's default format does after
-// "new-window" n-1 times and "select-window -t active": tmux marks the
-// window that was current before (0, unless it is active) with '-' (Last),
-// and puts a space after a window with no flag, before the separator.
+// tmuxWindows is n windows named w, active the active one, as tmux 3.8
+// has them after "new-window" n-1 times and "select-window -t active":
+// tmux marks the window that was current before (0, unless it is active)
+// with '-' (Last). Like tmux, trex puts a space after a window with no
+// flag, before the separator.
 func tmuxWindows(n, active int) []Window {
 	names := make([]string, n)
 	for i := range names {
@@ -575,7 +587,7 @@ func tmuxLabels(active int, names []string) []Window {
 		case i == 0:
 			ws[i] = Window{Label: n, Last: true}
 		default:
-			ws[i] = Window{Label: n + " "}
+			ws[i] = Window{Label: n}
 		}
 	}
 	return ws
@@ -631,25 +643,25 @@ func TestDrawTmux(t *testing.T) {
 		{80, tmuxWindows(30, 0), "[s1] 0:w* 1:w  2:w  3:w  4:w  5:w  6:w  7:w  8:w  9:w  10:w  11:w  12:w  13:w  >"},
 		{80, tmuxWindows(30, 15), "[s1] <:w  10:w  11:w  12:w  13:w  14:w  15:w* 16:w  17:w  18:w  19:w  20:w  21:>"},
 		{80, tmuxWindows(30, 29), "[s1] <w  18:w  19:w  20:w  21:w  22:w  23:w  24:w  25:w  26:w  27:w  28:w  29:w*"},
-		{20, labeled(2, "w-", long+" ", "w"), "[s1] <LLLLLLLL  2:w*"},
-		{20, labeled(0, "w", long+" ", "w "), "[s1] 0:w* 1:LLLLLLL>"},
-		{20, labeled(1, "w-", "w", long+" "), "[s1] 0:w- 1:w* 2:LL>"},
-		{20, labeled(5, "w-", "w ", long+" ", "w ", "w ", "w", "w ", "w ", "w ", "w "), "[s1] <:w  5:w* 6:w >"},
-		{20, labeled(5, "w-", "w ", "w ", "w ", "w ", "w", "w ", "w ", long+" ", "w "), "[s1] <:w  5:w* 6:w >"},
-		{40, labeled(2, "w-", long+" ", "w"), "[s1] <" + strings.Repeat("L", 28) + "  2:w*"},
-		{40, labeled(0, "w", long+" ", "w "), "[s1] 0:w* 1:" + strings.Repeat("L", 27) + ">"},
-		{40, labeled(1, "w-", "w", long+" "), "[s1] 0:w- 1:w* 2:" + strings.Repeat("L", 22) + ">"},
-		{40, labeled(5, "w-", "w ", long+" ", "w ", "w ", "w", "w ", "w ", "w ", "w "), "[s1] <LL  3:w  4:w  5:w* 6:w  7:w  8:w >"},
-		{40, labeled(5, "w-", "w ", "w ", "w ", "w ", "w", "w ", "w ", long+" ", "w "), "[s1] <:w  3:w  4:w  5:w* 6:w  7:w  8:LL>"},
-		{80, labeled(2, "w-", long+" ", "w"), "[s1] <" + strings.Repeat("L", 68) + "  2:w*"},
-		{80, labeled(0, "w", long+" ", "w "), "[s1] 0:w* 1:" + strings.Repeat("L", 67) + ">"},
-		{80, labeled(1, "w-", "w", long+" "), "[s1] 0:w- 1:w* 2:" + strings.Repeat("L", 62) + ">"},
-		{80, labeled(5, "w-", "w ", long+" ", "w ", "w ", "w", "w ", "w ", "w ", "w "), "[s1] <" + strings.Repeat("L", 38) + "  3:w  4:w  5:w* 6:w  7:w  8:w  9:w "},
-		{80, labeled(5, "w-", "w ", "w ", "w ", "w ", "w", "w ", "w ", long+" ", "w "), "[s1] 0:w- 1:w  2:w  3:w  4:w  5:w* 6:w  7:w  8:" + strings.Repeat("L", 32) + ">"},
-		{18, labeled(1, wide+"-", "w", wide+" "), "[s1] < - 1:w* 2: >"},
-		{19, labeled(1, wide+"-", "w", wide+" "), "[s1] <語- 1:w* 2: >"},
-		{20, labeled(1, wide+"-", "w", wide+" "), "[s1] <語- 1:w* 2:日>"},
-		{21, labeled(1, wide+"-", "w", wide+" "), "[s1] < 語- 1:w* 2:日>"},
+		{20, tmuxLabels(2, []string{"w", long, "w"}), "[s1] <LLLLLLLL  2:w*"},
+		{20, tmuxLabels(0, []string{"w", long, "w"}), "[s1] 0:w* 1:LLLLLLL>"},
+		{20, tmuxLabels(1, []string{"w", "w", long}), "[s1] 0:w- 1:w* 2:LL>"},
+		{20, tmuxLabels(5, []string{"w", "w", long, "w", "w", "w", "w", "w", "w", "w"}), "[s1] <:w  5:w* 6:w >"},
+		{20, tmuxLabels(5, []string{"w", "w", "w", "w", "w", "w", "w", "w", long, "w"}), "[s1] <:w  5:w* 6:w >"},
+		{40, tmuxLabels(2, []string{"w", long, "w"}), "[s1] <" + strings.Repeat("L", 28) + "  2:w*"},
+		{40, tmuxLabels(0, []string{"w", long, "w"}), "[s1] 0:w* 1:" + strings.Repeat("L", 27) + ">"},
+		{40, tmuxLabels(1, []string{"w", "w", long}), "[s1] 0:w- 1:w* 2:" + strings.Repeat("L", 22) + ">"},
+		{40, tmuxLabels(5, []string{"w", "w", long, "w", "w", "w", "w", "w", "w", "w"}), "[s1] <LL  3:w  4:w  5:w* 6:w  7:w  8:w >"},
+		{40, tmuxLabels(5, []string{"w", "w", "w", "w", "w", "w", "w", "w", long, "w"}), "[s1] <:w  3:w  4:w  5:w* 6:w  7:w  8:LL>"},
+		{80, tmuxLabels(2, []string{"w", long, "w"}), "[s1] <" + strings.Repeat("L", 68) + "  2:w*"},
+		{80, tmuxLabels(0, []string{"w", long, "w"}), "[s1] 0:w* 1:" + strings.Repeat("L", 67) + ">"},
+		{80, tmuxLabels(1, []string{"w", "w", long}), "[s1] 0:w- 1:w* 2:" + strings.Repeat("L", 62) + ">"},
+		{80, tmuxLabels(5, []string{"w", "w", long, "w", "w", "w", "w", "w", "w", "w"}), "[s1] <" + strings.Repeat("L", 38) + "  3:w  4:w  5:w* 6:w  7:w  8:w  9:w "},
+		{80, tmuxLabels(5, []string{"w", "w", "w", "w", "w", "w", "w", "w", long, "w"}), "[s1] 0:w- 1:w  2:w  3:w  4:w  5:w* 6:w  7:w  8:" + strings.Repeat("L", 32) + ">"},
+		{18, tmuxLabels(1, []string{wide, "w", wide}), "[s1] < - 1:w* 2: >"},
+		{19, tmuxLabels(1, []string{wide, "w", wide}), "[s1] <語- 1:w* 2: >"},
+		{20, tmuxLabels(1, []string{wide, "w", wide}), "[s1] <語- 1:w* 2:日>"},
+		{21, tmuxLabels(1, []string{wide, "w", wide}), "[s1] < 語- 1:w* 2:日>"},
 	} {
 		f := render.NewFrame(tc.w, 1)
 		spans := Draw(f, 0, Model{Session: "s1", Windows: tc.ws}).Windows
@@ -689,7 +701,7 @@ func TestDrawTmuxCentring(t *testing.T) {
 	// In trex's own format: an even area of 14 and an entry 7 wide.
 	f := render.NewFrame(20, 1)
 	Draw(f, 0, Model{Session: "s10", Windows: labeled(2, "sh", "vim", "htop", "sh", "a", "b", "c", "d", "e", "f")})
-	if got, want := plain(f, 0), "[s10] <im 2:htop* 3>"; got != want {
+	if got, want := plain(f, 0), "[s10] <m  2:htop* 3>"; got != want {
 		t.Errorf("trex's format:\n got %q\nwant %q", got, want)
 	}
 }
@@ -740,9 +752,9 @@ func TestDrawLongNameKeepsActive(t *testing.T) {
 		w    int
 		text string
 	}{
-		{20, "[s1] <LLLLLLLL 2:sh*"},
-		{40, "[s1] <LLLLLLLLLLLLLLLLLLLLLLLLLLLL 2:sh*"},
-		{80, "[s1] <" + strings.Repeat("L", 68) + " 2:sh*"},
+		{20, "[s1] <LLLLLLL  2:sh*"},
+		{40, "[s1] <LLLLLLLLLLLLLLLLLLLLLLLLLLL  2:sh*"},
+		{80, "[s1] <" + strings.Repeat("L", 67) + "  2:sh*"},
 	} {
 		f := render.NewFrame(tc.w, 1)
 		m := Model{Session: "s1", Windows: ws}
@@ -838,7 +850,7 @@ func checkSpans(t *testing.T, f *render.Frame, y int, m Model, spans []Span) {
 			t.Fatalf("active window %d starts with %q: row %q", i, c, plain(f, y))
 		}
 		// Whole, when it fits between the marks.
-		aw := lineedit.Width(strconv.Itoa(m.Base+i)+":") + lineedit.Width(clip(w.Label, f.W)) + 1
+		aw := lineedit.Width(strconv.Itoa(m.Base+i)+":") + lineedit.Width(clip(w.Label, f.W)) + len(flags(w))
 		if aw <= end-start-2 && spans[i].End-spans[i].Start != aw {
 			t.Fatalf("active window %d, %d wide, shows as %v in %d columns: row %q", i, aw, spans[i], end-start, plain(f, y))
 		}
@@ -1149,9 +1161,9 @@ func TestDrawBase(t *testing.T) {
 		want string
 	}{
 		{Model{Session: "s", Windows: labeled(0, "a", "b"), Base: 1}, 20, "[s] 1:a* 2:b        "},
-		{Model{Session: "s", Windows: labeled(1, "a", "b"), Base: 5}, 20, "[s] 5:a 6:b*        "},
-		{Model{Session: "s", Windows: labeled(1, "a", "b", "c"), Base: 99}, 20, "[s] 99:a 100:b* 101>"},
-		{Model{Session: "s", Windows: labeled(5, "a", "b", "c", "d", "e", "f", "g", "h"), Base: 98}, 20, "[s] <2:e 103:f* 104>"},
+		{Model{Session: "s", Windows: labeled(1, "a", "b"), Base: 5}, 20, "[s] 5:a  6:b*       "},
+		{Model{Session: "s", Windows: labeled(1, "a", "b", "c"), Base: 99}, 20, "[s] <:a  100:b* 101>"},
+		{Model{Session: "s", Windows: labeled(5, "a", "b", "c", "d", "e", "f", "g", "h"), Base: 98}, 20, "[s] <:e  103:f* 104>"},
 	} {
 		f := render.NewFrame(tc.w, 1)
 		lay := Draw(f, 0, tc.m)
@@ -1187,7 +1199,7 @@ func TestAlert(t *testing.T) {
 		{9, m, " hidden! "},
 		{3, m, " ! "},
 		{1, m, "!"},
-		{40, pre, "[fl] 0:one* 1:two focus: hidden pane ^B "},
+		{41, pre, "[fl] 0:one* 1:two  focus: hidden pane ^B "},
 		{24, pre, "[fl] focus: hidden pane "}, // the prefix gives way, as to "[session] "
 		{20, pre, " focus: hidden pane "},
 		{12, pre, "[fl hidden! "},

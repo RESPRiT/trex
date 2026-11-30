@@ -20,7 +20,8 @@ import (
 // an oracle for the row without a message, in ASCII, where the indicator
 // doesn't meet the window list: a message now takes the whole row, an
 // indicator wins over the window list when they collide, and text is laid
-// out by display width, not runes.
+// out by display width, not runes. Its flags have since become tmux's: a
+// zoomed window's Z after the '*', and a space for a window with none.
 func legacyDrawStatus(c *Client, f *render.Frame) {
 	var (
 		styleStatus       = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 0}, Bg: render.Color{Kind: render.ColorPalette, V: 2}}
@@ -39,13 +40,19 @@ func legacyDrawStatus(c *Client, f *render.Frame) {
 				label = b.Label
 			}
 		}
-		s := strconv.Itoa(i) + ":" + label
+		flags := ""
 		st := styleStatus
 		if w.WindowID == c.win {
-			s += "*"
+			flags = "*"
 			st = styleStatusActive
 		}
-		x = f.Text(x, y, s+" ", st)
+		if w.ZoomedBlockID != "" || w.TiledZoomedBlockID != "" {
+			flags += "Z"
+		}
+		if flags == "" {
+			flags = " "
+		}
+		x = f.Text(x, y, strconv.Itoa(i)+":"+label+flags+" ", st)
 	}
 	right := ""
 	st := styleStatus
@@ -116,14 +123,12 @@ func TestStatusMatchesLegacyRandom(t *testing.T) {
 			c.view.Windows = append(c.view.Windows, rex.Window{WindowID: id, Label: word(1 + rng.IntN(10))})
 		}
 		setWin(c, "w"+strconv.Itoa(rng.IntN(9)))
-		// The list's true width: its entries, the active one's '*', and a
-		// space between each two (not after the last).
+		// The list's true width: its entries, each with the active one's
+		// '*' or the space standing in for a flag, and a space between each
+		// two (not after the last).
 		fit := len("[" + c.view.Label + "] ")
 		for i, w := range c.view.Windows {
-			fit += len(strconv.Itoa(i) + ":" + w.Label)
-			if w.WindowID == c.win {
-				fit++
-			}
+			fit += len(strconv.Itoa(i)+":"+w.Label) + 1
 			if i > 0 {
 				fit++
 			}
@@ -359,5 +364,27 @@ func TestPaneErrorNoEscape(t *testing.T) {
 				t.Errorf("cell %d holds %q", i, cell.Text)
 			}
 		}
+	}
+}
+
+// A window is zoomed on the status line (tmux's Z) for a tiled zoom or a
+// floating pane's, current or not.
+func TestStatusZoomed(t *testing.T) {
+	c, _ := testClient(t, "ctrl+b")
+	zoomed := func() []bool {
+		var z []bool
+		for _, w := range c.statusModel().Windows {
+			z = append(z, w.Zoomed)
+		}
+		return z
+	}
+	// testView's w1 has a tiled zoom; w0 none.
+	if got := zoomed(); len(got) != 2 || got[0] || !got[1] {
+		t.Fatalf("zoomed %v", got)
+	}
+	c.view.Windows[0].ZoomedBlockID = "b0" // a floating pane's zoom, say
+	c.view.Windows[1].TiledZoomedBlockID = ""
+	if got := zoomed(); !got[0] || got[1] {
+		t.Errorf("after the change: zoomed %v", got)
 	}
 }
