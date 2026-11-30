@@ -414,9 +414,9 @@ feature request.
 
 **Proposed Change:** Support Rex's remote transport (e.g. over Tailscale) with a `-S host` form, matching `rex -S HOST`.
 
-**Reasoning:** Removes ssh from the loop, but ssh + local trex already works.
+**Reasoning:** Removes ssh from the loop, but ssh + local trex already works. Reconsidered: when ssh drops, a trex on the far end can't restore the terminal, which is left typing mouse and key reports into the shell.
 
-**Decision:** Skip
+**Decision:** OK for ssh, as `-S ssh://HOST` (a forwarded socket, as `rex -S ssh://HOST` does). Not yet: Tailscale, and Rex's host labels; `#{host}` and `file://` links still mean this machine, and nothing on screen says that ssh can't reconnect.
 
 ### #40 Multiple clients per window size policy
 

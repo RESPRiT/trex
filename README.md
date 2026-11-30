@@ -26,8 +26,18 @@ server is not refused, and `trex ls` works anywhere.
 
 trex finds the server through `$REX_SERVER`, or the default socket
 (`$XDG_RUNTIME_DIR/rex/server.sock` on Linux). Pass `-S PATH` to use another.
-To use it remotely, ssh to the machine running the Rex server and run trex
-there, just as you would with tmux. trex needs a UTF-8 terminal: in a
+To use it remotely, either ssh to the machine running the Rex server and
+run trex there, just as you would with tmux, or run trex here with
+`-S ssh://[USER@]HOST[:PORT][/SOCKET]`, which forwards the server's socket
+over ssh (`trex -S ssh://devbox attach work`). Then trex isn't on the far
+end of the connection: when it drops, trex shows `reconnecting…` and
+comes back when ssh can connect again, instead of leaving your terminal
+in trex's modes. The other machine needs a running Rex server, but not
+trex; the config files read are this machine's. A dead connection is
+noticed after about 45 seconds. ssh may ask for a password or a host key
+at the start, but not after: where it has to ask, trex says so, and
+can't reconnect by itself. Without `/SOCKET`, trex looks for the
+server's default socket. trex needs a UTF-8 terminal: in a
 Latin-1 one, the bytes 0x80 to 0x9F inside valid UTF-8 text, in panes as
 anywhere, act as C1 control characters.
 
