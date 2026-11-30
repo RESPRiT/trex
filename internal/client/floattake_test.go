@@ -565,13 +565,11 @@ func TestPressAfterLostReleaseRelayouts(t *testing.T) {
 	})
 }
 
-// A take that a hover sent (under window-size latest, hover over a pane
-// whose program asks for every motion is use) and that lands mid-drag
-// doesn't move the box: the gesture keeps the window at the size drawn
-// at the press, as for the drag's own take. (No hover comes during a
-// drag: motion reports its button; motion reporting none ends the
-// gesture, its release lost.)
-func TestHoverTakeMidDrag(t *testing.T) {
+// A take that the wheel sent (under window-size latest, a notch over a
+// pane whose program gets it), landing in the middle of a drag, doesn't
+// move the box: the gesture keeps the window at the size drawn at the
+// press, as for the drag's own take.
+func TestWheelTakeMidDrag(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, f, l := loopClient(t, func(f *fakeRex) {
 			f.paneCalls = true
@@ -607,11 +605,13 @@ func TestHoverTakeMidDrag(t *testing.T) {
 		l.holdOwn = true
 		l.mu.Unlock()
 		l.sent()
-		// Hover over b2, below the float: its take is held.
-		onLoop(t, c, func() { c.handleInput(uv.MouseMotionEvent{X: b2.X + b2.W - 2, Y: b2.Y + b2.H - 1}) })
+		// The wheel over b2, below the float: its take is held.
+		onLoop(t, c, func() {
+			c.handleInput(uv.MouseWheelEvent{X: b2.X + b2.W - 2, Y: b2.Y + b2.H - 1, Button: uv.MouseWheelDown})
+		})
 		settle(time.Millisecond)
 		if calls := l.sent(); !tookAll(t, calls, "b0", "b2") {
-			t.Fatalf("the hover took nothing: %v", calls)
+			t.Fatalf("the wheel took nothing: %v", calls)
 		}
 		x, y := o.X+3, o.Y // the top edge: a move
 		ev := func(e uv.Event) {
@@ -622,7 +622,7 @@ func TestHoverTakeMidDrag(t *testing.T) {
 		for i := 1; i <= 3; i++ {
 			ev(uv.MouseMotionEvent{X: x + i, Y: y + 1, Button: left})
 			if i == 1 {
-				l.releaseOwn() // the hover's take lands
+				l.releaseOwn() // the wheel's take lands
 			}
 			settle(time.Second)
 			var g layout.Rect

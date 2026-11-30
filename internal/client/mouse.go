@@ -1060,10 +1060,9 @@ func (c *Client) runMouseBinding(b *command.Binding, me *mouseEvent) {
 // was sent. Nothing goes while the connection is down, and a pane in a
 // mode gets nothing, as tmux's send-keys -M gives copy mode nothing. A press or the
 // wheel forwarded is use, so it takes the panes shown first, as a key
-// forwarded does; so is motion without a button, when there is
-// something to take (hoverUse); drags and releases never are. Motion
-// without a button goes through sendHover, never asserts trex's window,
-// and draws nothing.
+// forwarded does; motion without a button, drags and releases never are.
+// Motion without a button goes through sendHover, never asserts trex's
+// window, and draws nothing.
 func (c *Client) forwardMouse(me *mouseEvent) {
 	block := me.Target
 	if block == "" || !c.online() || c.paneModes[block] != nil || c.windowOf(block) == nil {
@@ -1113,7 +1112,6 @@ func (c *Client) forwardMouse(me *mouseEvent) {
 		if !ok {
 			return
 		}
-		c.hoverUse()
 		c.sendHover(block, mousePayload(c.session, block, x, y, me))
 		return
 	default: // the wheel
@@ -1535,22 +1533,4 @@ func (c *Client) hoverAsyncErr(err error) bool {
 		return true
 	}
 	return false
-}
-
-// hoverUse is what a hover reaching a program counts for: use, as tmux
-// 3.8 counts any motion as the client's activity (measured: under
-// window-size latest, a hover from the smaller client resizes the window
-// to it). Only when a shown pane is another client's and trex's take
-// of it isn't pending, so a hover costs nothing when there is nothing
-// to take: no relayout, no call, no frame.
-func (c *Client) hoverUse() {
-	if c.lay == nil || claimMode(claimUse, c.opt.String("window-size")) != "take" {
-		return
-	}
-	for _, lp := range c.lay.Panes {
-		if c.othersSize[lp.BlockID] && !c.taking(lp.BlockID) {
-			c.use()
-			return
-		}
-	}
 }

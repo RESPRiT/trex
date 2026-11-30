@@ -225,7 +225,6 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - Motion with no button while trex believes a button is held (a lost release): dropped until the next press; not tested (TODO in handleMouse).
 - A waiting hover whose pane moves or resizes before it goes: it keeps the cell from when the pointer moved (TODO at hoverAnswered); not tested.
 - A refused hover whose async error was dropped (AsyncErrs full): its answer counts a refusal still to come (hoverOut.swallow), so the next block.event refusal is logged rather than shown; not tested.
-- Hover under window-size latest in a window another client sizes larger or smaller (Outside layout): the take goes through use as for the wheel; only the plain take is tested.
 - A session switch with a hover waiting: dropped in switchTo, not tested.
 - An echo that comes more than echoWindow (1 s) after its key, over a slow link, is paced like background output; the window's length wasn't measured against real round trips.
 - A key forwarded while focus is moving: the echo window is for the block focused when the key is sent; the focus call racing the key isn't tested.
