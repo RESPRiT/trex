@@ -169,6 +169,14 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - armHoldTimer's "already armed" guard: no test starts a second hold while the timer is armed for one that runs out sooner and checks that the timer isn't moved.
 - A real outer terminal drawing East Asian Ambiguous characters wide (a CJK locale): the renderer places the cell after one explicitly, checked against libghostty drawing ❤ narrow, not on such a terminal.
 
+## Trace mode (trace.go)
+
+- Timings against a real terminal and server: the tests run on the fake clock, so every duration in their traces is 0; only the events, their order and their counts are checked.
+- A trace file that fills the disk mid-session: the failure path is tested with a writer that always fails, not one that starts failing.
+- The out line's q and the in line's q measured on real goroutines: under synctest the reader's stamp and the loop's clock agree.
+- A stream restart or end (out k=restart, k=end), a lone Escape settled at the parser's deadline (an ev numbered as its own input), and a mouse event's ev line: no test traces one.
+- The frame line's oob and style fields with a formatted status-style or border style, or with a title or bell queued: no trace test sets one.
+
 ## trex's own window (ownwin.go)
 
 - Another client switching the session's window just before a key is typed in trex, before its view reaches trex: the key goes to the other client's window (TODO at assertWin); a race of one view, not staged on the fake or live.

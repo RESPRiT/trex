@@ -45,6 +45,9 @@ type borderStyles struct{ normal, active render.Style }
 // reading the pane's state (pane_in_mode) colours each pane's border
 // its own way; trex expands both for the focused pane only.
 func (c *Client) frameBorders() borderStyles {
+	if tr := c.tr; tr != nil {
+		defer func(t0 time.Time) { tr.styleNs += time.Since(t0) }(time.Now())
+	}
 	c.liveStyleOpt(&c.borderOpt)
 	c.liveStyleOpt(&c.activeOpt)
 	return borderStyles{c.borderOpt.or(styleBorder), c.activeOpt.or(styleBorderActive)}
@@ -64,6 +67,15 @@ func (c *Client) draw() error {
 	}
 	c.raiseCoveredFocus() // after frame, which judged the focused pane (focusWarn)
 	c.queueTitle()
+	if tr := c.tr; tr != nil {
+		t0 := time.Now()
+		err := c.flushOOB(t0)
+		tr.oobNs += time.Since(t0)
+		if err != nil {
+			return err
+		}
+		return c.r.Draw(f)
+	}
 	if err := c.flushOOB(time.Now()); err != nil {
 		return err
 	}

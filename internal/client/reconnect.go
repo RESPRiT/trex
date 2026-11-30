@@ -207,6 +207,7 @@ func permanent(err error) bool {
 
 // handleAttempt takes an attempt's outcome on the loop.
 func (c *Client) handleAttempt(a attempt) {
+	c.traceCause("reconnect")
 	c.rc.attempting = false
 	if a.link != nil {
 		// Its welcome retired the token the attempt sent: reconnect from

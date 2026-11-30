@@ -4,6 +4,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/RESPRiT/trex/internal/layout"
 	"github.com/RESPRiT/trex/internal/render"
@@ -124,6 +125,9 @@ func (c *Client) statusOptionChanged(name string, skip func(string), fromFile bo
 // liveStatusStyle is the status line's style for a frame: status-style
 // as liveStyleOpt has it, with status-bg and status-fg over it.
 func (c *Client) liveStatusStyle() *render.Style {
+	if tr := c.tr; tr != nil {
+		defer func(t0 time.Time) { tr.styleNs += time.Since(t0) }(time.Now())
+	}
 	if c.liveStyleOpt(&c.statusOpt) {
 		if st := c.statusColours(nil); st == nil || c.statusStyle == nil || *st != *c.statusStyle {
 			c.statusStyle = st

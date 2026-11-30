@@ -147,7 +147,13 @@ type PaneDrawer struct {
 	// reread makes every Draw read every row and remember none, as the
 	// drawer did before it kept rows: tests compare the two.
 	reread bool
+	// reads counts the rows Draws have read from render states (RowsRead).
+	reads uint64
 }
+
+// RowsRead is how many rows Draws have read from render states so far,
+// not counting rows copied from what the drawer remembers.
+func (d *PaneDrawer) RowsRead() uint64 { return d.reads }
 
 // NewPaneDrawer allocates a drawer.
 func NewPaneDrawer() (*PaneDrawer, error) {
@@ -263,6 +269,7 @@ func (d *PaneDrawer) Draw(f *Frame, rs *libghostty.RenderState, x0, y0, w, h int
 			y++
 			continue
 		}
+		d.reads++
 		if err := d.readRow(f, st, sl, id, x0, y0+y, w, links); err != nil {
 			return Cursor{}, err
 		}

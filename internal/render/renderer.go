@@ -7,6 +7,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/clipperhouse/displaywidth"
@@ -28,6 +29,11 @@ type Renderer struct {
 	// Mouse makes Enter turn on mouse reporting and Leave turn it off;
 	// SetMouse changes it at runtime.
 	Mouse bool
+	// Timed makes Draw time its write to the terminal, for LastDraw (the
+	// client's trace mode).
+	Timed bool
+	// last is what the last Draw did (LastDraw).
+	last DrawStats
 	// mouseEver says the mouse was turned on in this run (Enter or
 	// SetMouse): Leave then turns it off whatever Mouse says now, in case
 	// a sequence that turned it off didn't arrive whole.
@@ -228,10 +234,12 @@ func (r *Renderer) Draw(f *Frame) error {
 	if !full && cap(r.dirty) < f.W {
 		r.dirty = make([]bool, f.W)
 	}
+	rows := 0
 	for y := 0; y < f.H; y++ {
 		if !full && !r.dirtyRow(f, y) {
 			continue
 		}
+		rows++
 		for x := 0; x < f.W; x++ {
 			i := y*f.W + x
 			c := f.Cells[i]
@@ -332,12 +340,31 @@ func (r *Renderer) Draw(f *Frame) error {
 	}
 	r.shown, r.shownKnown = show, true
 	r.wrote = out.Len() > 0
+	r.last = DrawStats{Bytes: out.Len(), Rows: rows, Full: full}
 	if !r.wrote {
 		return nil
+	}
+	if r.Timed {
+		t0 := time.Now()
+		_, err := r.out.Write(out.Bytes())
+		r.last.Write = time.Since(t0)
+		return err
 	}
 	_, err := r.out.Write(out.Bytes())
 	return err
 }
+
+// DrawStats is what a Draw did: the bytes it wrote, the rows it wrote
+// cells in (every row for a full redraw), whether it was a full redraw,
+// and, if the Renderer is Timed, how long its write took.
+type DrawStats struct {
+	Bytes, Rows int
+	Full        bool
+	Write       time.Duration
+}
+
+// LastDraw reports what the last Draw did.
+func (r *Renderer) LastDraw() DrawStats { return r.last }
 
 // TODO: Draw compares every cell of the frame with the last (dirtyRow),
 // so an echo still costs time in proportion to the window's size, about

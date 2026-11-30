@@ -1271,6 +1271,19 @@ the window you left. tmux's activity marker (`#`) isn't shown: the
 Rex server tells clients of bells but not of output in panes they don't
 show.
 
+### Tracing
+
+`TREX_TRACE=PATH` appends a timing trace to PATH (created mode 0600):
+one line per input read, request sent and answered, stream message,
+frame deferred and frame drawn, with nanosecond timestamps, for
+measuring where the time between a key and its echo goes. It records
+counts, durations and kinds only, never what you type, paste or see.
+But it does record when each input was read and how many bytes it
+was, so it reveals typing rhythm and lengths (of a password typed into
+a pane, say): treat the file as sensitive. If PATH can't be opened,
+trex runs untraced, saying so only in the log (`TREX_LOG`). The format
+is described at the top of `internal/client/trace.go`.
+
 ## How it works
 
 | Piece | tmux equivalent | What it does |
