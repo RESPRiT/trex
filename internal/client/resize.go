@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/RESPRiT/trex/internal/layout"
 )
@@ -251,6 +252,7 @@ func (x *Ctx) sendSplitRatio(key string, b layout.Border, ratio float64, holds [
 		c.resizing[key] = st
 	}
 	st.gen, st.busy, st.sent, st.want, st.next, st.holds = c.gen, true, ratio, ratio, nil, holds
+	c.holdAt = time.Now()
 	dir := "horizontal"
 	if !b.Vertical() {
 		dir = "vertical"
@@ -263,6 +265,7 @@ func (x *Ctx) sendSplitRatio(key string, b layout.Border, ratio float64, holds [
 	x.goViewThen("session.resize_pane", payload, func(result json.RawMessage, err error) {
 		held, next := st.holds, st.next
 		st.busy, st.holds, st.next = false, nil, nil
+		c.holdAt = time.Now()
 		if err == nil && (c.sessionState != sess || c.resizing[key] != st) {
 			err = errViewReplaced // another session's, or written off
 		}

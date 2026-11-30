@@ -163,6 +163,7 @@ func (c *Client) handleInput(ev uv.Event) {
 
 // handleInputNow is handleInput, untraced.
 func (c *Client) handleInputNow(ev uv.Event) {
+	defer c.endHolds(c.mouse.freeze.on) // a release may end a gesture and a drag that held them
 	if r, ok := ev.(rawInput); ok {
 		c.feedInput(r)
 		return
@@ -182,7 +183,15 @@ func (c *Client) handleInputNow(ev uv.Event) {
 		return
 	}
 	if _, blur := ev.(uv.BlurEvent); blur && c.mouseReporting {
-		c.abandonGesture(ev) // focus out ends a gesture (mouseState)
+		c.endStaleGesture(ev) // focus out ends a gesture (mouseState)
+	}
+	if isKey && !modifierOnly(uv.Key(k)) && c.gestureHolds() {
+		// A key during a gesture that holds the window's size or the
+		// panes' sizes is taken as its release lost: the gesture ends
+		// before the key is handled, so that what the key does (a take,
+		// say) sees the window as it is. Keys during other gestures (a
+		// copy-mode selection) leave them going, as in tmux.
+		c.endStaleGesture(ev)
 	}
 	c.clearMessage(ev)
 	// A key that doesn't repeat ends a repeat (repeat.go), and is then

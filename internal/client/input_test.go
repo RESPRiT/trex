@@ -505,7 +505,9 @@ func TestClientMatchesParser(t *testing.T) {
 				for _, cl := range []*Client{c, ref} {
 					cl.opts.Mouse, cl.mouseReporting, cl.input.p.Mouse = true, true, true
 					for _, b := range []string{"b0", "b1", "b2"} {
-						cl.panes[b] = &paneState{p: modePane(t, b, modeAny)}
+						ps := &paneState{p: modePane(t, b, modeAny)}
+						cl.panes[b] = ps
+						cl.paneMotion(b, ps) // as its output was applied: it asks for every motion
 					}
 				}
 			}
@@ -615,7 +617,10 @@ func TestClientMatchesParser(t *testing.T) {
 			if fmt.Sprint(withoutHover(rec.calls)) != fmt.Sprint(withoutHover(refRec.calls)) {
 				t.Fatalf("iter %d, steps %+v:\nclient %v\nparser %v", iter, steps, withoutHover(rec.calls), withoutHover(refRec.calls))
 			}
-			if err := checkHovers(rec.calls, refRec.calls); err != nil {
+			// A client that has quit (the end of its input) never sends a
+			// hover left waiting: only one still running must end on the
+			// reference's last.
+			if err := checkHovers(rec.calls, refRec.calls, c.quit == nil); err != nil {
 				t.Fatalf("iter %d, steps %+v: %v\nclient %v\nparser %v", iter, steps, err, rec.calls, refRec.calls)
 			}
 			mouseCalls += len(blockEvents(rec.calls))
@@ -647,8 +652,9 @@ func callBlock(c call) string {
 // left out (so in the same order, none moved past another call, none
 // made up, no drag sent as one), and each pane's last hover in ref,
 // when nothing else was sent to that pane after it, must be got's last
-// for that pane too: a program ends up with the pointer's last place.
-func checkHovers(got, ref []call) error {
+// for that pane too (unless !lastToo): a program ends up with the
+// pointer's last place.
+func checkHovers(got, ref []call, lastToo bool) error {
 	i := 0
 	for _, g := range got {
 		for i < len(ref) && ref[i] != g {
@@ -670,6 +676,9 @@ func checkHovers(got, ref []call) error {
 			}
 		}
 		return m
+	}
+	if !lastToo {
+		return nil
 	}
 	gl := last(got)
 	for b, c := range last(ref) {

@@ -369,6 +369,7 @@ func threeFloats(c *Client, order ...int) {
 	}
 	c.view.Revision++
 	c.applyView()
+	pump(c) // the resizes' answers (sendSize)
 }
 
 // Floating panes are numbered, and prefix o walks them, in the order

@@ -128,6 +128,11 @@ type sessionState struct {
 	// keeps as this client's for the block, applying it whenever the
 	// client becomes the owner.
 	sizes map[string]size
+	// sizing is, per block, the terminal.resize call out (sendSize); and
+	// sizesWaiting says a size settleView wanted to send waits for
+	// sizesHeld to end (resumeSizes).
+	sizing       map[string]*paneSize
+	sizesWaiting bool
 	// othersSize holds the blocks the view last showed another client
 	// owning, whose size is in effect rather than trex's: if one is left
 	// with no owner, the server applies nobody's, so trex sends its own.
@@ -190,6 +195,9 @@ type sessionState struct {
 	// layerMoves is the session.resize_layer calls out, by layer
 	// (floatdrag.go).
 	layerMoves map[string]*layerMove
+	// holdAt is when a call that holds the panes' sizes (sizesHeld) was
+	// last sent or answered.
+	holdAt time.Time
 	// lists are the command lists waiting for the view, or behind one
 	// that is, in order (waitView), and listTimer the head's deadline
 	// (armListWait).
@@ -212,6 +220,7 @@ func newSessionState(session string, view *rex.View) *sessionState {
 		panes:      map[string]*paneState{},
 		opening:    map[string]bool{},
 		sizes:      map[string]size{},
+		sizing:     map[string]*paneSize{},
 		othersSize: map[string]bool{},
 		pending:    map[string]pendingTake{},
 		held:       map[string]size{},
@@ -232,6 +241,9 @@ type screen interface {
 
 // Client is an attached client.
 type Client struct {
+	// sizeHoldTimer, if set, runs holdCheck: the bound on what holds
+	// the panes' sizes and the window's size (sizesHeld, gestureFreeze).
+	sizeHoldTimer *timer
 	*sessionState
 
 	opts Options
@@ -1673,6 +1685,9 @@ func (c *Client) layoutFor(win *rex.Window) *layout.Result {
 // that times out, ends the hold (takeEnded): the size is found again
 // from the mirrors as they are.
 func (c *Client) otherSize(win *rex.Window) (cols, rows int, ok bool) {
+	if w, h, ok := c.frozen(win); ok {
+		return w, h, true // a gesture's (gestureFreeze)
+	}
 	held, holding := c.held[win.WindowID]
 	holding = holding && c.takingIn(win)
 	w, h, ok := layout.Extent(win, func(id string) (int, int, bool) {
@@ -1762,6 +1777,7 @@ func (c *Client) settleView() {
 	c.settleProcs()
 	c.focusShown()
 	c.settleResizes()
+	c.settleLayerMoves()
 	c.relayout()
 	c.mouseLayoutChanged()
 	if !c.online() {
@@ -1790,19 +1806,36 @@ func (c *Client) settleView() {
 	// stays the other client's until the view says the panes are
 	// trex's (otherSize). So a take sizes them for trex, and claims a
 	// pane too small to show at the other client's size too.
-	own := c.lay
-	if own.Outside() {
-		own = layout.ComputeWindow(c.activeWindow(), c.paneArea())
-	}
+	own := c.ownLayout()
 	for _, lp := range own.Panes {
 		if _, ok := c.panes[lp.BlockID]; !ok && !c.opening[lp.BlockID] {
 			c.open(lp.BlockID)
 		}
 	}
 	c.claim(why, owners, own)
-	// TODO: a pane trex owns in a window another client sizes (a float
-	// trex made there) is sized for trex's layout but drawn in the other
-	// client's.
+	c.sizePanes(owners, own)
+}
+
+// ownLayout is the active window laid out at trex's own size: c.lay,
+// or while another client sizes the window (c.lay has an outside area),
+// the window laid out in the pane area. c.lay must not be nil.
+func (c *Client) ownLayout() *layout.Result {
+	if c.lay.Outside() {
+		return layout.ComputeWindow(c.activeWindow(), c.paneArea())
+	}
+	return c.lay
+}
+
+// sizePanes sends each pane of own (ownLayout) its size if it changed
+// (see applyView), unless sizesHeld: then the sizes wait, and
+// resumeSizes sends them once the hold ends.
+//
+// TODO: a pane trex owns in a window another client sizes (a float
+// trex made there) is sized for trex's layout but drawn in the other
+// client's.
+func (c *Client) sizePanes(owners map[string]string, own *layout.Result) {
+	held := c.sizesHeld()
+	c.sizesWaiting = false
 	for _, lp := range own.Panes {
 		id, want := lp.BlockID, size{lp.Rect.W, lp.Rect.H}
 		if o := owners[id]; o != "" && o != c.clientID && !c.taking(id) {
@@ -1811,13 +1844,181 @@ func (c *Client) settleView() {
 		if c.sizes[id] == want {
 			continue
 		}
+		if held {
+			c.sizesWaiting = true
+			c.armHoldCheck()
+			continue
+		}
 		c.sizes[id] = want
-		c.link.Go("com.superlogical.terminal.resize", map[string]any{
-			"session_id": c.session,
-			"block_id":   id,
-			"args":       map[string]any{"columns": want.w, "rows": want.h},
-		})
+		c.sendSize(id)
 	}
+}
+
+// Sizing a pane: a burst of resizes of one terminal garbles what a shell
+// shows in it. Each resize makes the shell (zsh, say) redraw its prompt
+// for the size it reads then, and the server's terminal, which reflows
+// its lines at each resize, applies that output at whatever size it has
+// reached by the time it arrives: the cursor moves the shell computed
+// for one width land in a grid of another, and fragments of every
+// redraw are left over one another (seen live on rex 0.1.0-preview.25,
+// dragging a floating pane's corner around with zsh in it; the server's
+// own screen, `rex capture`, is garbled the same, so trex's mirror only
+// shows it faithfully, and a fresh snapshot would bring back the same).
+// So trex doesn't resize a pane's terminal while the user drags a box or
+// a border (sizesHeld): the pane is drawn cut or padded meanwhile, and
+// gets its final size once, when the drag is over and the server has
+// answered the calls it made.
+//
+// And terminal.resize is not one of the server's ordered methods: two
+// calls for one block out at once may land in either order, leaving the
+// terminal at the older size while trex believes it sent the newer
+// (sizes). So a block has at most one call out (paneSize), and the
+// newest size asked for meanwhile is sent when it is answered.
+
+// paneSize is the terminal.resize call out for a block (Client.sizing),
+// on connection gen, with the size it sent; again says trex asked for a
+// size while it was out, to send once it is answered even if that size
+// is the one sent (another client may have taken and left the pane
+// meanwhile, and the server applies nobody's size to a pane left with
+// no owner).
+type paneSize struct {
+	gen   uint64
+	sent  size
+	again bool
+}
+
+// sendSize sends block its size, sizes[block], unless a call for it is
+// out: then the call's answer sends the newest size.
+//
+// TODO: a call the server never answers, on a live connection, keeps
+// block's later sizes waiting until the connection is replaced; a bound
+// (as callsHold has) would send the newest anyway.
+func (c *Client) sendSize(block string) {
+	if ps := c.sizing[block]; ps != nil && ps.gen == c.gen {
+		ps.again = true
+		return
+	}
+	ps := &paneSize{gen: c.gen, sent: c.sizes[block]}
+	c.sizing[block] = ps
+	sess := c.sessionState
+	c.link.GoThen("com.superlogical.terminal.resize", map[string]any{
+		"session_id": c.session,
+		"block_id":   block,
+		"args":       map[string]any{"columns": ps.sent.w, "rows": ps.sent.h},
+	}, func(json.RawMessage, error) {
+		// A refusal reaches handleAsyncErr; a lost call, reattach
+		// (lostResize).
+		c.post(func() {
+			if c.sessionState != sess || c.sizing[block] != ps {
+				return
+			}
+			delete(c.sizing, block)
+			want, ok := c.sizes[block]
+			if !ok || want == ps.sent && !ps.again {
+				return
+			}
+			if ps.gen != c.gen || !c.online() {
+				// The connection went before the answer came: the size
+				// waiting was never sent. Forget it, so the next
+				// settleView (a resumed reattach's) sends it.
+				delete(c.sizes, block)
+				c.sizesWaiting = true
+				return
+			}
+			c.sendSize(block)
+		})
+	})
+}
+
+// sizesHeld reports whether panes' sizes wait (see sendSize's note):
+// while a drag of a floating pane's box or of a border is in progress,
+// and until the calls such drags sent are answered and their views
+// shown (layerMove, splitResize), so that only the final size is sent.
+//
+// TODO: other bursts aren't held: the outer terminal being resized by
+// dragging its window, or a resize-pane key held down, still resize the
+// panes' terminals at each step (repro: zsh in a pane, drag the outer
+// terminal's corner back and forth while typing).
+func (c *Client) sizesHeld() bool {
+	if d := c.mouse.drag; d != nil {
+		switch d.owner.(type) {
+		case *floatDrag, *borderDrag:
+			return true
+		}
+	}
+	return c.callsHold()
+}
+
+// callsHold reports whether calls a drag made hold the panes' sizes
+// (sizesHeld): a resize_layer or resize_pane out, or answered with a
+// revision the view hasn't reached, until claimTimeout after the last
+// was sent or answered (an answer, or the view it names, may never
+// come).
+func (c *Client) callsHold() bool {
+	if c.sessionState == nil || time.Since(c.holdAt) >= claimTimeout {
+		return false
+	}
+	rev := uint64(0)
+	if c.view != nil {
+		rev = c.view.Revision
+	}
+	for _, m := range c.layerMoves {
+		if m.gen == c.gen && (m.busy || rev < m.rev) {
+			return true
+		}
+	}
+	for _, st := range c.resizing {
+		if st.gen == c.gen && (st.busy || rev < st.rev) {
+			return true
+		}
+	}
+	return false
+}
+
+// A drag holds the sizes, and a gesture the window's size, with no time
+// limit: a button held still is a gesture going on, and a lost release
+// shows itself (endStaleGesture). Only the calls' hold has a bound:
+// holdCheck runs when it is up and sends what waited.
+
+// armHoldCheck runs holdCheck when the calls' hold (callsHold) runs
+// out, if it holds and holdCheck isn't due already.
+func (c *Client) armHoldCheck() {
+	if c.sizeHoldTimer == nil && c.callsHold() {
+		c.sizeHoldTimer = c.after(claimTimeout-time.Since(c.holdAt), c.holdCheck)
+	}
+}
+
+// holdCheck sends the sizes that waited, if nothing holds them now, and
+// otherwise runs again when the calls' hold, if it holds, is up (a call
+// sent or answered since moved it on).
+func (c *Client) holdCheck() {
+	c.sizeHoldTimer = nil
+	c.resumeSizes()
+	if c.sessionState != nil && c.sizesWaiting {
+		c.armHoldCheck()
+	}
+}
+
+// endHolds, after an input event, lays the window out again if the
+// event ended the gesture that froze its size (gestureFreeze), and sends
+// the sizes a drag it ended held.
+func (c *Client) endHolds(wasFrozen bool) {
+	if wasFrozen && !c.mouse.freeze.on {
+		c.takeEnded()
+	}
+	c.resumeSizes()
+}
+
+// resumeSizes sends the sizes that waited for sizesHeld, once it has
+// ended. The input handler and the loop's posted functions (answers)
+// call it, which covers every way a hold ends: a release, a gesture
+// abandoned, a drag dropped, an answer; a view that ends it sizes the
+// panes itself (settleView).
+func (c *Client) resumeSizes() {
+	if c.sessionState == nil || !c.sizesWaiting || c.sizesHeld() || c.view == nil || c.lay == nil || !c.online() {
+		return
+	}
+	c.sizePanes(blockOwners(c.view), c.ownLayout())
 }
 
 // blockOwners maps each block in v's windows to its owner, "" for none.
@@ -2016,6 +2217,14 @@ func (c *Client) expireUse() {
 //     (SrcKey, from any table). A click on a pane another client owns
 //     takes it exactly as a typed key does. Mouse motion and releases
 //     never are;
+//   - a click on a floating pane, even one already focused and in
+//     front, which sends nothing (select-pane);
+//   - a drag of a border or of a floating pane: its box moved or
+//     resized, its split moved, an Alt-drag that moves it, a Ctrl-drag
+//     that makes one (floatdrag.go, borderdrag.go): use takes the panes
+//     shown when the drag starts, though its calls are a motion's. The
+//     window keeps the size drawn at the press until the release
+//     (gestureFreeze);
 //
 // A known limit: a key forwarded to the pane goes first to the user's Rex
 // configuration, whose Lua bindings may act on it, such as by switching

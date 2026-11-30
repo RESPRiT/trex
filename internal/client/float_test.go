@@ -249,6 +249,7 @@ func TestFloatMirrorsClaimsSizes(t *testing.T) {
 
 	// The outer terminal grows: the floats are sized again, by their
 	// fractions.
+	pump(c) // the first resizes' answers (sendSize)
 	rec.calls = nil
 	c.w, c.h = 80, 27
 	c.applyView()
@@ -577,6 +578,7 @@ func TestDuplicateBlockInView(t *testing.T) {
 	if n != 1 {
 		t.Errorf("R has %d panes", n)
 	}
+	pump(c) // the first resizes' answers (sendSize)
 	c.w = 60
 	c.applyView()
 	resized := 0

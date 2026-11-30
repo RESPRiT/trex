@@ -133,6 +133,13 @@ func cmdSelectPane(x *Ctx, a *command.Args) error {
 		// A click (a mouse binding's select-pane) on a floating pane
 		// raises it; a focus by keys raises it only if it lands covered
 		// (raiseCoveredFocus).
+		if x.Mouse != nil && x.Src.isUse() {
+			if x.c.isFloating(block) {
+				// A click on a floating pane takes the window, even one
+				// already focused and in front, which sends nothing.
+				x.c.use()
+			}
+		}
 		x.selectBlock(block, x.Mouse == nil)
 		if x.Mouse != nil {
 			x.raiseIfFloating(block)

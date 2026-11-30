@@ -41,6 +41,10 @@ type borderDrag struct {
 	win    string
 	zoom   [2]string // the window's ZoomedBlockID and TiledZoomedBlockID
 	tbuf   []layout.Target
+	// area is the window's area as laid out at the press (floatArea),
+	// which lines are measured in: the drag ends if it changes (the
+	// gesture's freeze keeps it across a take).
+	area layout.Rect
 }
 
 // resizePaneMouse is resize-pane -M: run by a binding for a press or a
@@ -82,7 +86,7 @@ func (c *Client) startBorderDrag(me *mouseEvent) {
 		return
 	}
 	bd := &borderDrag{layer: layer, lines: lines, px: me.DownX, py: me.DownY, sess: c.sessionState, win: win.WindowID,
-		zoom: [2]string{win.ZoomedBlockID, win.TiledZoomedBlockID}}
+		zoom: [2]string{win.ZoomedBlockID, win.TiledZoomedBlockID}, area: c.floatArea()}
 	d := &mouseDrag{button: me.Button, owner: bd}
 	d.update = func(me *mouseEvent) { c.moveBorders(bd, me) }
 	d.release = func(me *mouseEvent) {
@@ -93,6 +97,7 @@ func (c *Client) startBorderDrag(me *mouseEvent) {
 	if !c.startDrag(d) {
 		return
 	}
+	c.use() // use, as a floating pane's box's drag is (startFloatDrag)
 	if me.Kind == keys.MouseDrag {
 		c.moveBorders(bd, me)
 	}
@@ -105,9 +110,6 @@ func (c *Client) moveBorders(bd *borderDrag, me *mouseEvent) {
 		c.mouse.dropDrag(bd)
 		return
 	}
-	// TODO: a border drag never takes panes another client owns (no
-	// session.own_block, as a SrcModeKey Ctx isn't use), so their sizes
-	// follow only after the next key or click.
 	x := c.newCtx(SrcModeKey)
 	bd.tbuf = c.borderLay(bd).DragRatios(bd.lines, me.X-bd.px, me.Y-bd.py, bd.tbuf[:0])
 	for _, t := range bd.tbuf {
@@ -120,7 +122,7 @@ func (c *Client) moveBorders(bd *borderDrag, me *mouseEvent) {
 // still in the window.
 func (c *Client) borderDragLive(bd *borderDrag) bool {
 	win := c.activeWindow()
-	if c.sessionState != bd.sess || win == nil || win.WindowID != bd.win || c.layWin != bd.win || c.lay == nil ||
+	if c.sessionState != bd.sess || win == nil || win.WindowID != bd.win || c.layWin != bd.win || c.lay == nil || c.floatArea() != bd.area ||
 		c.overlay != nil || win.ZoomedBlockID != bd.zoom[0] || win.TiledZoomedBlockID != bd.zoom[1] {
 		return false
 	}

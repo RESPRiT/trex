@@ -138,6 +138,7 @@ func (l *fakeLink) Go(method string, payload any) {
 	}
 	l.mu.Lock()
 	if l.stale("Go " + method) {
+		l.lost = append(l.lost, method) // as rex.Conn
 		l.mu.Unlock()
 		return
 	}
@@ -166,11 +167,16 @@ func (l *fakeLink) GoThen(method string, payload any, then func(json.RawMessage,
 	}
 	l.mu.Lock()
 	if l.stale("GoThen " + method) {
+		// As rex.Conn: a call on an ended link is lost, and told so.
+		l.lost = append(l.lost, method)
 		l.mu.Unlock()
+		then(nil, rex.ErrConnLost)
 		return
 	}
 	l.calls = append(l.calls, call{method, string(b)})
-	l.thens = append(l.thens, method)
+	if method != "com.superlogical.terminal.resize" { // sendSize's, not a view call
+		l.thens = append(l.thens, method)
+	}
 	tc := thenCall{method: method, b: b, then: then}
 	switch {
 	case l.holdReplies:

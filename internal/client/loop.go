@@ -59,6 +59,7 @@ func (c *Client) runPosted() {
 		c.traceCause("posted")
 		fn()
 	}
+	c.resumeSizes() // an answer may end what held them
 }
 
 // timer is a callback scheduled on the loop with after.

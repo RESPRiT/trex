@@ -433,7 +433,7 @@ func (c *Client) setMouse(on bool) {
 	c.mouseDrain = nil
 	c.input.p.Mouse = true // until mouseDrainTime after an off is sent
 	if !on {
-		c.abandonGesture(uv.BlurEvent{})
+		c.endStaleGesture(uv.BlurEvent{})
 		c.mouse.hover.waiting = nil
 	}
 }

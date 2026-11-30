@@ -256,6 +256,9 @@ type mouseState struct {
 	pressX, pressY [uv.MouseButton11 + 1]int
 	// drag is the drag handler a binding started, nil for none.
 	drag *mouseDrag
+	// freeze is the size another client gave the window when the
+	// gesture began (see gestureFreeze).
+	freeze gestureFreeze
 
 	freshened bool // the gesture's first drag applied the queued output
 
@@ -294,6 +297,47 @@ func isWheel(b uv.MouseButton) bool {
 func (g *mouseState) clear() {
 	g.endDrag(nil)
 	g.held, g.down, g.owner, g.rect, g.sent, g.swallowed, g.dragging, g.freshened = 0, hit{Window: -1}, "", layout.Rect{}, 0, 0, false, false
+	g.freeze = gestureFreeze{}
+}
+
+// gestureFreeze is the size another client gave a window (otherSize)
+// when a gesture began on it: while the gesture lasts, trex lays the
+// window out at that size, though a take (the press is use, and so is a
+// drag) makes the panes trex's meanwhile. So the layout a drag measures
+// in, the one drawn at the press, stays for the whole drag, and the box
+// or line follows the pointer; at the release the window takes trex's
+// size, its floating panes keeping their fractions of it. (Re-anchoring
+// a drag in the new layout was the other way: the box would jump when
+// the take lands, and a press that takes would find no box at its cell
+// by the first motion.) It ends with the gesture: at its release, or
+// when trex learns the release was lost (endStaleGesture), and then
+// the window is laid out again. It has no time limit: a button held
+// still is a gesture going on.
+type gestureFreeze struct {
+	on   bool
+	win  string
+	w, h int
+}
+
+// startFreeze freezes the window's size for the gesture beginning now,
+// if another client sizes the active window.
+func (c *Client) startFreeze() {
+	win := c.activeWindow()
+	if win == nil || c.lay == nil || !c.lay.Outside() || c.layWin != win.WindowID {
+		return
+	}
+	if w, h, ok := c.otherSize(win); ok {
+		c.mouse.freeze = gestureFreeze{on: true, win: win.WindowID, w: w, h: h}
+	}
+}
+
+// frozen is the size the gesture froze win at, if any (gestureFreeze).
+func (c *Client) frozen(win *rex.Window) (w, h int, ok bool) {
+	f := c.mouse.freeze
+	if !f.on || f.win != win.WindowID {
+		return 0, 0, false
+	}
+	return f.w, f.h, true
 }
 
 // mouseDrag is a drag handler, as tmux's mouse_drag_update and
@@ -631,11 +675,18 @@ func (c *Client) handleMouse(ev uv.MouseEvent) {
 			return
 		}
 		if g.held&bit != 0 {
-			c.abandonGesture(ev) // this button's release was lost
+			// This button's release was lost. The layout the gesture
+			// froze ends with it, and the press is placed in the layout
+			// shown now.
+			if c.endStaleGesture(ev) {
+				h = c.hit(m.X, m.Y)
+				me.Hit = h
+			}
 		}
 		first := g.held == 0
 		if first {
 			g.clear()
+			c.startFreeze()
 			g.down = h
 			if h.Kind == hitPane {
 				g.owner = h.Block
@@ -668,10 +719,14 @@ func (c *Client) handleMouse(ev uv.MouseEvent) {
 			return
 		}
 		if g.held != 0 {
-			// Motion reporting no button while trex counts some held.
-			// TODO: after a lost release, hover is dropped this way
-			// until the next press ends the stale gesture.
-			return
+			// Motion reporting no button while trex counts some held:
+			// the buttons were let go and the release was lost. The
+			// gesture ends (its owed releases sent), and the motion is
+			// hover, placed in the layout shown now.
+			if c.endStaleGesture(ev) {
+				h = c.hit(m.X, m.Y)
+				me.Hit = h
+			}
 		}
 		if g.seen && g.x == m.X && g.y == m.Y {
 			return // on the cell of the last event: nothing moved for a program
@@ -885,6 +940,49 @@ func (c *Client) abandonGesture(ev uv.Event) {
 		}
 	}
 	g.clear()
+}
+
+// endStaleGesture ends the gesture in progress, if any, as
+// abandonGesture does, for evidence its release was lost (a press of a
+// button it holds, motion reporting no button, a key) or another end
+// (focus out, the mouse turned off), and lays the window out again if
+// the gesture froze its size (gestureFreeze). It reports whether it did
+// that, so a caller places its event in the layout now shown.
+func (c *Client) endStaleGesture(ev uv.Event) bool {
+	g := &c.mouse
+	if g.held == 0 && !g.freeze.on {
+		return false
+	}
+	frozen := g.freeze.on
+	c.abandonGesture(ev)
+	if frozen {
+		c.takeEnded()
+	}
+	return frozen
+}
+
+// gestureHolds reports whether the gesture in progress holds the
+// window's size (gestureFreeze) or the panes' sizes (a box or border
+// drag: sizesHeld), which a lost release would leave held.
+func (c *Client) gestureHolds() bool {
+	if c.mouse.freeze.on {
+		return true
+	}
+	if d := c.mouse.drag; d != nil {
+		switch d.owner.(type) {
+		case *floatDrag, *borderDrag:
+			return true
+		}
+	}
+	return false
+}
+
+// modifierOnly reports whether k is a modifier key alone (a terminal
+// with the kitty keyboard protocol reports their presses), which says
+// nothing about a mouse button: Alt pressed during a drag is no sign its
+// release was lost.
+func modifierOnly(k uv.Key) bool {
+	return k.Code >= uv.KeyLeftShift && k.Code <= uv.KeyIsoLevel5Shift
 }
 
 // dispatchMouse runs the binding for an event that isn't the rest of a

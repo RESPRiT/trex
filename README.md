@@ -784,7 +784,10 @@ or a second button pressed elsewhere still reaches that program, at the
 pane's edge (tmux drops those, and the program never hears the button
 go up). If the terminal loses focus mid-gesture, or a button's release
 never arrived, the program is sent the releases it is owed, and so it
-is when trex ends with a button held. With shift,
+is when trex ends with a button held. trex knows a release was lost
+when motion comes with no button held, when that button is pressed
+again, or, during a drag of a border or a floating pane, when a key is
+pressed. With shift,
 the left button reaches a program without the shift, because Rex keeps
 shift+left for a selection of its own. Hover (motion with no button
 held) works as in tmux 3.8: while a program in any pane of the window
@@ -833,7 +836,9 @@ trailing scroll doesn't eat the prefix; and a mouse binding's command
 list acts on the view as it was at the click, so one such as
 `select-window -t = ; split-window` splits in the window that was
 shown, not the one clicked. A dragged border moves when Rex's new view
-comes back, so on a slow link it trails the pointer; the lines a border
+comes back, so on a slow link it trails the pointer; the panes'
+programs get their new sizes once, when you let go (tmux resizes them
+as the border moves), the panes cut or padded until then; the lines a border
 drag moves are those under and beside the press, kept for the whole
 drag, where tmux picks them again at each motion; with three or more
 panes in a row, an inner border dragged towards its neighbour stops
@@ -841,8 +846,9 @@ there, where tmux pushes the neighbour's border along too (Rex keeps
 panes in a tree of two-way splits); when an outer border moves, the
 panes inside the split beside it grow or shrink together, and come
 back as they were when it is dragged back, where tmux takes cells from
-the nearest pane only; and the drag stops if the window, its zoom or
-the session changes under it, or a prompt or the help opens. Floating
+the nearest pane only; and the drag stops if the window, its zoom,
+its size or the session changes under it, or a prompt or the help
+opens. Floating
 panes are dragged too (see below). tmux's right-click menus and
 middle-click paste don't exist in trex, and double and triple clicks (selecting a word or a
 line) aren't there yet.
@@ -1008,7 +1014,9 @@ tmux 3.8, which binds the same keys: the program gets the press and the
 release, not the drag. Unlike tmux, the pane stays inside the window,
 and a box dragged past its least size (3x3, its box and one cell, as in
 tmux) stays pinned there, where tmux pushes it along with the pointer.
-The pane moves when Rex's new view comes back, as a tiled border does.
+The pane moves when Rex's new view comes back, as a tiled border does,
+and its program gets its new size once, when you let go, as for a
+border drag.
 
 Two changes from before floating layers show in windows without them: a
 pane's placeholder (`connecting…`, `error: …`) is cut to its pane's
@@ -1191,8 +1199,10 @@ Panes follow the client used last, like tmux's `window-size latest`:
 trex takes the panes it shows, so they take its size, when it attaches
 and when you use it: typing or pasting into a pane, clicking or
 turning the wheel over one (when that focuses it or reaches its
-program), moving the pointer over a program that asks for every
-motion (above), or running a trex
+program; any click on a floating pane), moving the pointer over a
+program that asks for every motion (above), dragging a border, a
+floating pane (by its box, its split or with Alt) or Ctrl-dragging
+out a new one, or running a trex
 command that changes what is shown (from a key binding or the command
 prompt): a window switch, such as `prefix n`, takes the window it
 switches to at once, and a command the server carries out takes what
@@ -1217,6 +1227,10 @@ its right edge and along its bottom (joined to the borders between its
 panes) and middle dots (`·`) outside it, the status line still full
 width. As in tmux, a click on that border focuses the pane beside it
 and a drag from where a line between panes meets it moves that line.
+A click or drag that takes the window keeps it at the other client's
+size until you let go, however long you hold the button still, so a
+drag works in the window as drawn; then the window takes trex's size,
+floating panes keeping their proportions.
 Unlike tmux: a click or the wheel on the dots does nothing, where a
 click there in tmux makes that client the latest (so the window takes
 its size); the dots take `pane-border-style` (trex's grey while it is

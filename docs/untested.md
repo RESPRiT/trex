@@ -9,6 +9,15 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - A floating layer's split dragged in a layer too small to divide it: Compute draws no line there, so nothing is dragged; tried live only on a split that fits.
 - Views without split IDs on a real server: current servers always send split_id (API revision 24); only the fake and unit tests cover the fallback by blocks.
 - tmux's re-picking of the dragged lines at every motion: not emulated; the set is fixed at the press (FindBorders), so only the first motion matches tmux exactly.
+- Pane sizes held during a drag (sizesHeld) while a take or a new pane also comes in: they wait for the drag's end with the rest; only the fuzz mixes them.
+- A burst of resizes from the outer terminal being resized (or a held `resize-pane` key): each step still resizes the panes' terminals, so zsh can garble its prompt as a float drag did; not held, not tested live.
+- A terminal.resize refused while a newer size waits: the newer one is sent on the refusal too; covered only by the fuzz (sizefuzz_test.go), which refuses at random.
+- A terminal.resize refused with no newer size waiting: trex keeps believing the refused size (sizes), as on main, until the pane's size next changes; the fuzz tolerates it.
+- A key typed right after a drag's release reaches the program before its final size: the calls go resize_layer (or resize_pane), client.key, then terminal.resize once the view comes.
+- A drag in progress when trex's own terminal is resized: the drag ends there (its area changed), the rest of the gesture inert; seen only in the fuzz.
+- A lost release during a gesture that holds nothing (a copy-mode selection, a drag already dropped) with a terminal that doesn't report every motion: a key doesn't end it (keys work during a selection); the next press or focus out does, as before.
+- A key that is a modifier alone (kitty keyboard protocol) during a drag: it doesn't end the gesture; only the code path is covered, by no test.
+- An unanswered terminal.resize on a live connection: that pane's later sizes wait behind it (one call out a block) until the connection is replaced; the fake always answers.
 
 ## Joining panes
 

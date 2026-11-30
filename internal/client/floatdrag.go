@@ -2,6 +2,7 @@ package client
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/RESPRiT/trex/internal/command"
 	"github.com/RESPRiT/trex/internal/keys"
@@ -23,9 +24,13 @@ import (
 // per layer, the newest box sent when it is answered). The release asks
 // for the final box once more. The pane is focused and raised at the
 // press: a press on its box does it as a click does, a move does it
-// itself. Unlike tmux, a floating pane never leaves the window (Rex keeps
-// its layers inside it), and a box dragged past its least size, 3x3 as
-// in tmux, stays pinned there, where tmux pushes it along with the
+// itself. Each of these drags is use (see use): at its start trex takes
+// the panes shown, the window's other panes with the floating one; the
+// window keeps the size drawn at the press until the release
+// (gestureFreeze), and the drag ends if that size changes anyway.
+// Unlike tmux, a floating pane never leaves the window (Rex keeps its
+// layers inside it), and a box dragged past its least size, 3x3 as in
+// tmux, stays pinned there, where tmux pushes it along with the
 // pointer.
 
 func init() {
@@ -55,6 +60,10 @@ type floatDrag struct {
 	// isn't known yet.
 	want  layout.Rect
 	isNew bool
+	// area is the window's area as laid out at the press (floatArea),
+	// which box and the press's cell are measured in: the drag ends if
+	// it changes (the gesture's freeze keeps it across a take).
+	area layout.Rect
 }
 
 // startFloatDrag makes me's gesture a floating pane's drag, if its press
@@ -86,7 +95,7 @@ func (c *Client) startFloatDrag(me *mouseEvent, move bool) {
 	area := c.windowArea(win)
 	o := f.Outer
 	fd := &floatDrag{layer: f.LayerID, px: me.DownX, py: me.DownY, sess: c.sessionState, win: win.WindowID,
-		box: layout.Rect{X: o.X - area.X, Y: o.Y - area.Y, W: o.W, H: o.H}}
+		box: layout.Rect{X: o.X - area.X, Y: o.Y - area.Y, W: o.W, H: o.H}, area: c.floatArea()}
 	if !move {
 		if me.DownX == o.X {
 			fd.edges |= edgeLeft
@@ -104,6 +113,10 @@ func (c *Client) startFloatDrag(me *mouseEvent, move bool) {
 	if !c.startFloatHandler(fd, me) {
 		return
 	}
+	// The drag is use, as a key or a click is: it takes the panes shown
+	// (the window's other panes too), though the binding that started it
+	// runs at the first motion (SrcModeKey) and its calls aren't use.
+	c.use()
 	// A press on the box ran MouseDown1Border's select-pane -t =, which
 	// focused and raised the pane; an Alt press runs nothing, so a move
 	// focuses and raises it here, as tmux makes it the active pane.
@@ -185,12 +198,12 @@ func (c *Client) dragFloat(fd *floatDrag, me *mouseEvent) {
 }
 
 // floatDragLive reports whether fd can go on: the same session and window
-// as at the press, no overlay, no zoom of a floating pane, and its layer
-// still there and not minimized (a new-pane -M's, once the view shows
-// it).
+// as at the press, laid out in the same area, no overlay, no zoom of a
+// floating pane, and its layer still there and not minimized (a new-pane
+// -M's, once the view shows it).
 func (c *Client) floatDragLive(fd *floatDrag) bool {
 	win := c.activeWindow()
-	if c.sessionState != fd.sess || win == nil || win.WindowID != fd.win || c.overlay != nil ||
+	if c.sessionState != fd.sess || win == nil || win.WindowID != fd.win || c.overlay != nil || c.floatArea() != fd.area ||
 		win.ZoomedBlockID != "" && win.ZoomedBlockID != win.TiledZoomedBlockID {
 		return false
 	}
@@ -247,10 +260,11 @@ func newPaneMouse(x *Ctx, a *command.Args) error {
 	if me == nil || me.Kind != keys.MouseDrag || win == nil || c.mouse.drag != nil {
 		return nil
 	}
-	fd := &floatDrag{isNew: true, px: me.DownX, py: me.DownY, sess: c.sessionState, win: win.WindowID}
+	fd := &floatDrag{isNew: true, px: me.DownX, py: me.DownY, sess: c.sessionState, win: win.WindowID, area: c.floatArea()}
 	if !c.startFloatHandler(fd, me) {
 		return nil
 	}
+	c.use() // as for a drag of a floating pane (startFloatDrag)
 	r := c.floatBox(fd, me.X, me.Y)
 	fd.want = r
 	block := map[string]any{"flavor": "com.superlogical.terminal.shell"}
@@ -283,11 +297,25 @@ func newPaneMouse(x *Ctx, a *command.Args) error {
 // sent when it is answered. Like resize_pane (resize.go), resize_layer
 // isn't one of the server's ordered methods: calls sent together land in
 // any order, and the bounds are absolute, so a layer has at most one
-// call out and the newest bounds wait.
+// call out and the newest bounds wait. rev is the highest revision an
+// answer named: the move is kept until the view shows it, so that the
+// panes' sizes wait for it (sizesHeld).
 type layerMove struct {
 	gen  uint64
 	busy bool
 	next []float64
+	rev  uint64
+}
+
+// settleLayerMoves forgets the layers' moves that are answered and
+// shown: no call out, and the view at or past the revision the answers
+// named (or on a later connection).
+func (c *Client) settleLayerMoves() {
+	for id, m := range c.layerMoves {
+		if !m.busy && (m.gen != c.gen || c.view == nil || c.view.Revision >= m.rev) {
+			delete(c.layerMoves, id)
+		}
+	}
 }
 
 // moveLayer asks for layer's bounds, or keeps them for when its call out
@@ -306,19 +334,27 @@ func (c *Client) moveLayer(layer string, bounds []float64) {
 		return
 	}
 	m.busy = true
+	c.holdAt = time.Now()
 	sess := c.sessionState
 	c.newCtx(SrcModeKey).goViewThen("session.resize_layer", map[string]any{
 		"session_id": c.session, "layer_id": layer, "bounds": bounds,
-	}, func(json.RawMessage, error) {
+	}, func(result json.RawMessage, err error) {
 		if c.sessionState != sess || c.layerMoves[layer] != m {
 			return
 		}
 		m.busy = false
+		c.holdAt = time.Now()
+		var r struct {
+			Revision uint64 `json:"revision"`
+		}
+		if err == nil && json.Unmarshal(result, &r) == nil {
+			m.rev = max(m.rev, r.Revision) // a refusal shows nothing to wait for
+		}
 		if n := m.next; n != nil {
 			m.next = nil
 			c.moveLayer(layer, n)
 		} else {
-			delete(c.layerMoves, layer)
+			c.settleLayerMoves()
 		}
 	})
 }
