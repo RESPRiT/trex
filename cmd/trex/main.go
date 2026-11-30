@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/RESPRiT/trex/internal/options"
 	"github.com/RESPRiT/trex/internal/render"
 	"github.com/RESPRiT/trex/internal/rex"
+	"github.com/RESPRiT/trex/internal/tunnel"
 )
 
 var version = "0.0.1-dev"
@@ -40,7 +42,7 @@ flags:
 }
 
 func main() {
-	socket := flag.String("S", rex.DefaultSocket(), "Rex server unix socket")
+	socket := flag.String("S", rex.DefaultSocket(), "Rex server: a unix socket, or ssh://[USER@]HOST[:PORT][/SOCKET]")
 	prefix := flag.String("prefix", "C-b", "prefix key for trex commands, as set -g prefix (None for none)")
 	truecolor := flag.Bool("truecolor", detectTruecolor(), "use 24-bit color")
 	mouse := flag.Bool("mouse", true, "use the mouse, like tmux's mouse option (-mouse=false leaves it to the terminal)")
@@ -101,10 +103,22 @@ func main() {
 	opts := client.Options{Prefix: prefixFlag, Truecolor: *truecolor, Mouse: *mouse, Titles: *title,
 		MouseGiven: mouseGiven, TitleGiven: titleGiven, Config: cfg}
 
+	server := *socket
+	if tunnel.IsAddress(server) {
+		target, err := tunnel.Parse(server)
+		if err != nil {
+			fatal(err)
+		}
+		server = openTunnel(target)
+		defer closeTunnel()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	conn, err := rex.Dial(ctx, *socket, version)
+	conn, err := rex.Dial(ctx, server, version)
 	cancel()
 	if err != nil {
+		if server != *socket { // the tunnel's socket says nothing to the user
+			err = fmt.Errorf("the Rex server at %s: %w", *socket, err)
+		}
 		fatal(err)
 	}
 	// Before any call that attaches or creates, so a refused "new"
@@ -151,9 +165,54 @@ func main() {
 		}
 		attach(conn, res.SessionID, opts)
 	default:
+		closeTunnel()
 		usage()
 		os.Exit(2)
 	}
+}
+
+// closeTunnel ends the ssh tunnel, if there is one. Everything that exits
+// calls it first; if trex is killed, the tunnel ends by itself.
+var closeTunnel = func() {}
+
+// openTunnel forwards target's server and returns the local socket. A stop
+// signal while it does ends trex, leaving nothing behind.
+func openTunnel(target tunnel.Target) string {
+	sigs := make(chan os.Signal, 1)
+	for _, sig := range []os.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT} {
+		if !signal.Ignored(sig) {
+			signal.Notify(sigs, sig)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var got os.Signal
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case got = <-sigs:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	t, err := tunnel.Open(ctx, target, os.Stderr)
+	signal.Stop(sigs)
+	cancel()
+	<-done
+	if t != nil {
+		closeTunnel = t.Close
+	}
+	if sig, ok := got.(syscall.Signal); ok {
+		closeTunnel()
+		os.Exit(128 + int(sig))
+	}
+	if err != nil {
+		fatal(err)
+	}
+	if t.Asked {
+		fmt.Fprintf(os.Stderr, "trex: ssh can't connect to %s without asking you, so trex can't reconnect if the connection drops\n", safeText(target.Host))
+	}
+	return t.Socket
 }
 
 // attaches reports whether cmd attaches to a session, taking over the
@@ -235,8 +294,12 @@ func signalStatus(sig os.Signal) int {
 // conn isn't closed again here: a second Close would wait on the first.
 // On an error, trex exits, which closes it.
 func attach(conn *rex.Conn, id string, opts client.Options) {
-	opts.SignalStatus = signalStatus
+	opts.SignalStatus = func(sig os.Signal) int { // a forced exit's last step
+		closeTunnel()
+		return signalStatus(sig)
+	}
 	err := client.Attach(conn, id, os.Stdin, os.Stdout, opts)
+	closeTunnel()
 	line, toStderr, status := attachResult(err)
 	w := os.Stdout
 	if toStderr {
@@ -443,6 +506,7 @@ func detectTruecolor() bool {
 }
 
 func fatal(err error) {
+	closeTunnel()
 	fmt.Fprintln(os.Stderr, "trex:", safeText(err.Error()))
 	os.Exit(1)
 }
