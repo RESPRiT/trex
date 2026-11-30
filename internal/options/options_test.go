@@ -387,6 +387,13 @@ func TestColours(t *testing.T) {
 	if _, err := v.Set("pane-colours[0]", "", true, Flags{}); err == nil || err.Error() != "bad colour: " {
 		t.Errorf("pane-colours[0] '': %v", err)
 	}
+	// The "bad colour" options refuse a format (tmux 3.8, measured).
+	for _, name := range []string{"status-bg", "status-fg", "pane-colours[0]"} {
+		f := "#{?#{==:a,a},colour114,colour117}"
+		if _, err := v.Set(name, f, true, Flags{}); err == nil || err.Error() != "bad colour: "+f {
+			t.Errorf("%s %s: %v", name, f, err)
+		}
+	}
 }
 
 // Values trex sets at startup don't count for -o.

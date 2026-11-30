@@ -129,9 +129,9 @@ func TestChecksEmptyArgs(t *testing.T) {
 func TestIfShellFormatChecks(t *testing.T) {
 	c, _ := testClient(t, "")
 	for line, want := range map[string]string{
-		`bind x if -F '#{pane_in_mode' new-window`:   "if-shell: unterminated format: #{pane_in_mode",
-		`bind x if -F '#{m:#{pane_in_mode},1}' next`: "if-shell: unsupported format: #{m:#{pane_in_mode},1}",
-		`bind x if -F '#{||:1,#{alternate_on' next`:  "if-shell: unterminated format: #{||:1,#{alternate_on",
+		`bind x if -F '#{pane_in_mode' new-window`:     "if-shell: unterminated format: #{pane_in_mode",
+		`bind x if -F '#{m/x:#{pane_in_mode},1}' next`: "if-shell: unsupported format: #{m/x:...}",
+		`bind x if -F '#{||:1,#{alternate_on' next`:    "if-shell: unterminated format: #{||:1,#{alternate_on",
 	} {
 		if err := runCmd(c, SrcPrompt, line); err == nil || err.Error() != want {
 			t.Errorf("%s: %v, want %q", line, err, want)

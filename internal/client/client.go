@@ -56,6 +56,9 @@ type Options struct {
 	// Config is the config files cmd/trex read (LoadConfig), run before
 	// the first frame, over the default tables and before the flags.
 	Config *Config
+	// tty is the outer terminal's path (ttyPath), set by attach before
+	// the config runs: formats' client_tty.
+	tty string
 }
 
 // paneState is a block's mirror and its data stream. Every stream is
@@ -271,8 +274,18 @@ type Client struct {
 	mouseReporting bool
 	mouseDrain     *timer
 	// statusStyle is the status line's style from status-style, status-bg
-	// and status-fg (statusopts.go), nil for the default.
+	// and status-fg (statusopts.go), nil for the default. statusGood is
+	// status-style's last value trex could take, kept for a value it
+	// can't (nil for none since it was set), and statusSkip says what was
+	// last reported about a value it can't, so a frame reports a change
+	// once.
 	statusStyle *render.Style
+	statusGood  *render.Style
+	statusSkip  string
+	// statusFlash says the formatted status-style was last set from the
+	// prompt or a key, not a config file: a frame's report of it is
+	// flashed too.
+	statusFlash bool
 	// title is the outer terminal's title as trex set it (passthrough.go).
 	title titleState
 	// focusWarn is what the last frame found the user can see of the
@@ -428,6 +441,7 @@ func attach(l link, clientID, session string, in, out *os.File, opts Options) (e
 			log.Printf("attach: %v", err)
 		}
 	}()
+	opts.tty = ttyPath(in)
 	c, err := newClient(opts)
 	if err != nil {
 		return err

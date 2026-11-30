@@ -17,20 +17,39 @@ import (
 )
 
 // condFormat expands s, a tmux format, for if-shell -F's condition about
-// block, the pane it runs against ("" for none). Only what tmux's default
-// mouse bindings use is understood: literal text, #{name} for the
-// variables pane_in_mode, pane_floating_flag, alternate_on and
-// mouse_any_flag, and the
-// boolean operators #{||:a,b,...}, #{&&:a,b,...} and #{!:a}, nested up
-// to maxCondDepth. Anything else (another variable, modifier or operator,
-// #{?...}, #P, ##) is an error naming it, so a binding that depends on it
-// is visibly unsupported. An unterminated #{...} expands to nothing, and
-// ends the expansion: what came before it stands, as in tmux. It
-// reads s once, left to right, so its cost is linear in s.
+// block, the pane it runs against ("" for none). It understands what
+// tmux's default mouse bindings use and what a style option's colours
+// commonly choose with (expandStyle):
+//
+//   - literal text, with ## for #, #, for a comma and #} for a brace; a #
+//     before any other character but tmux's short aliases (#D #F #H #h #I
+//     #P #S #T #W), #( and #[ is itself, as in tmux (measured);
+//   - #{name} for the variables pane_in_mode, pane_floating_flag,
+//     alternate_on, mouse_any_flag, host, host_short and client_tty (the
+//     outer terminal's path, Options.tty), and #{@name} for a user
+//     option ("" while unset);
+//   - #{||:a,b,...}, #{&&:a,b,...}, #{!:a}, #{!!:a}, #{==:a,b} and
+//     #{!=:a,b}, whose last argument runs to the }, its commas included;
+//   - #{m:pattern,string} (fnmatch), with the flags i (case-insensitive)
+//     and r (pattern is a regular expression);
+//   - #{?cond,a,b} and its chain #{?c1,a,c2,b,...,else}, a condition
+//     being a variable's name or a format, as tmux has it (#{?1,...} is
+//     the variable 1).
+//
+// Items nest up to maxCondDepth. Every part must be understood, a branch
+// not taken too. Anything else (another variable, modifier or operator,
+// #P, #(...)) is an error naming it, so what depends on it is visibly
+// unsupported. An unterminated #{...} expands to nothing, and ends the
+// expansion: what came before it stands, as in tmux. It reads s once,
+// left to right, so its cost is linear in s, but for #{m:...}: a match
+// costs up to its pattern's length times its string's, and the matches
+// of one expansion share a budget of maxMatchWork (beyond it the format
+// is refused as unsupported).
 //
 // General formats are out of scope (the project owner skipped them, with
 // the status-line options of features.md #28): this is a condition
-// evaluator, not to be used for the status line or prompt prefills.
+// evaluator, not to be used for the status line's text or prompt
+// prefills.
 func (c *Client) condFormat(s, block string) (string, error) {
 	p := &condParser{c: c, block: block, s: s}
 	return p.text(0, "")
@@ -116,6 +135,8 @@ type condParser struct {
 	s            string
 	i            int
 	unterminated bool // the input ended inside a #{...}
+	shape        bool // judging the shape only: a user option and client_tty are ""
+	work         int  // the steps #{m:...} took so far (maxMatchWork)
 }
 
 // text expands literal text and #{...} items from p.i, up to the end of
@@ -134,6 +155,16 @@ func (p *condParser) text(depth int, stops string) (string, error) {
 			continue
 		}
 		if p.i+1 >= len(p.s) || p.s[p.i+1] != '{' {
+			if p.i+1 < len(p.s) && strings.IndexByte("#,}", p.s[p.i+1]) >= 0 {
+				b.WriteByte(p.s[p.i+1]) // an escape
+				p.i += 2
+				continue
+			}
+			if p.i+1 < len(p.s) && strings.IndexByte(hashSpecial, p.s[p.i+1]) < 0 {
+				b.WriteByte('#') // itself, as in tmux
+				p.i++
+				continue
+			}
 			r, _ := utf8.DecodeRuneInString(p.s[p.i+1:])
 			next := string(r)
 			if p.i+1 >= len(p.s) {
@@ -158,6 +189,10 @@ func (p *condParser) text(depth int, stops string) (string, error) {
 	}
 	return b.String(), nil
 }
+
+// hashSpecial are the characters after a # that make it more than
+// itself: tmux's short aliases, #( (a shell command) and #[ (a style).
+const hashSpecial = "DFHhIPSTW(["
 
 // item expands one #{...} whose inside starts at p.i, reading past its }.
 func (p *condParser) item(depth int) (string, error) {
@@ -190,28 +225,59 @@ func (p *condParser) item(depth int) (string, error) {
 		// String comparison, as tmux's #{==:a,b} and #{!=:a,b}.
 		eq := rest[0] == '='
 		p.i += 3
-		a, err := p.text(depth, ",}")
-		if err != nil || p.i >= len(p.s) {
+		a, b, ok, err := p.pair(depth, rest[:3])
+		if !ok {
 			return "", err // or unterminated: as #{...}
 		}
-		if p.s[p.i] != ',' {
-			return "", fmt.Errorf("#{%s...} takes two arguments", rest[:3])
-		}
-		p.i++
-		b, err := p.text(depth, "}")
-		if err != nil || p.i >= len(p.s) {
+		return boolString((a == b) == eq), nil
+	case strings.HasPrefix(rest, "m:"), strings.HasPrefix(rest, "m/"):
+		op, fold, re, err := matchOp(rest)
+		if err != nil {
 			return "", err
 		}
-		p.i++
-		return boolString((a == b) == eq), nil
-	case strings.HasPrefix(rest, "!:"):
-		p.i += 2
+		p.i += len(op)
+		pat, str, ok, err := p.pair(depth, op)
+		if !ok {
+			return "", err
+		}
+		// The expansion's matches share maxMatchWork, charged before each
+		// runs, and one past it is refused: fnmatch costs up to
+		// len(pat)*len(str) steps; a regular expression is charged by its
+		// compiled program (regexMatch).
+		var m bool
+		if re {
+			m, err = regexMatch(pat, str, fold, &p.work)
+		} else {
+			if len(pat) > maxMatchWork || len(str) > maxMatchWork {
+				p.work = maxMatchWork + 1 // and no product to overflow
+			} else {
+				p.work += max(len(pat), 1) * max(len(str), 1)
+			}
+			if p.work > maxMatchWork {
+				err = errMatchWork
+			} else {
+				m, err = fnmatch(pat, str, fold)
+			}
+		}
+		if err != nil {
+			return "", unsupportedf("#{%s...}: %v", op, err)
+		}
+		return boolString(m), nil
+	case strings.HasPrefix(rest, "!:"), strings.HasPrefix(rest, "!!:"):
+		not := rest[1] == ':'
+		p.i += 3
+		if not {
+			p.i--
+		}
 		v, err := p.text(depth, "}")
 		if err != nil || p.i >= len(p.s) {
 			return "", err
 		}
 		p.i++
-		return boolString(!truth(v)), nil
+		return boolString(truth(v) != not), nil
+	case strings.HasPrefix(rest, "?"):
+		p.i++
+		return p.choose(depth)
 	}
 	j := closingBrace(rest)
 	if j < 0 {
@@ -219,20 +285,158 @@ func (p *condParser) item(depth int) (string, error) {
 		return "", nil
 	}
 	name := rest[:j] // the whole item, a nested one included
-	switch name {
-	case "pane_in_mode", "pane_floating_flag", "alternate_on", "mouse_any_flag", "host", "host_short":
-	default:
-		if len(name) > maxShownFormat {
-			cut := maxShownFormat
-			for cut > 0 && !utf8.RuneStart(name[cut]) {
-				cut--
-			}
-			name = name[:cut] + "..."
-		}
-		return "", unsupportedf("unsupported format: #{%s}", strings.ToValidUTF8(name, "\uFFFD"))
+	v, err := p.lookup(name)
+	if err != nil {
+		return "", err
 	}
 	p.i += j + 1
-	return p.c.condVar(name, p.block), nil
+	return v, nil
+}
+
+// pair reads the two arguments of op (as written, for errors) from p.i,
+// through its }: a up to the first comma, b the rest, commas included,
+// as tmux reads #{==:a,b,c} (measured: a against "b,c"). ok is false for
+// an error, or for input that ends first (p.unterminated).
+func (p *condParser) pair(depth int, op string) (a, b string, ok bool, err error) {
+	a, err = p.text(depth, ",}")
+	if err != nil || p.i >= len(p.s) {
+		return "", "", false, err
+	}
+	if p.s[p.i] != ',' {
+		return "", "", false, unsupportedf("#{%s...} takes two arguments", op)
+	}
+	p.i++
+	b, err = p.text(depth, "}")
+	if err != nil || p.i >= len(p.s) {
+		return "", "", false, err
+	}
+	p.i++
+	return a, b, true, nil
+}
+
+// matchOp reads the operator at the start of rest, m: or m/flags:,
+// returning it with its flags: i folds case, r takes the pattern as a
+// regular expression. Another flag is an error.
+func matchOp(rest string) (op string, fold, re bool, err error) {
+	k := strings.IndexByte(rest, ':')
+	if k < 0 || strings.ContainsAny(rest[:k], "{}#,") {
+		return "", false, false, unsupportedf("unsupported format: #{%s}", shorten(rest))
+	}
+	op = rest[:k+1]
+	if len(op) > 2 {
+		for _, f := range op[2:k] {
+			switch f {
+			case 'i':
+				fold = true
+			case 'r':
+				re = true
+			default:
+				return "", false, false, unsupportedf("unsupported format: #{%s...}", op)
+			}
+		}
+	}
+	return op, fold, re, nil
+}
+
+// choose expands #{?...}, its inside from p.i (past the ?), through its
+// }: a condition and a value, then more of both, then perhaps the value
+// for none true, as tmux has it (measured). A condition written without
+// a # is a variable's name, else a format whose expansion is judged
+// (truth). Every part is expanded, and every condition judged, chosen or
+// not.
+func (p *condParser) choose(depth int) (string, error) {
+	type part struct {
+		v    string
+		bare bool // written without a #
+	}
+	var parts []part
+	for {
+		start := p.i
+		v, err := p.text(depth, ",}")
+		if err != nil || p.i >= len(p.s) {
+			return "", err // or unterminated: as #{...}
+		}
+		parts = append(parts, part{v, !strings.Contains(p.s[start:p.i], "#")})
+		if p.s[p.i] == '}' {
+			p.i++
+			break
+		}
+		p.i++ // the comma
+	}
+	if len(parts) < 2 {
+		return "", unsupportedf("#{?...} takes a condition and a value")
+	}
+	chosen := -1
+	for k := 0; k+1 < len(parts); k += 2 {
+		cond := parts[k].v
+		if parts[k].bare && cond != "" {
+			v, err := p.lookup(cond)
+			if err != nil {
+				return "", err
+			}
+			cond = v
+		}
+		if truth(cond) && chosen < 0 {
+			chosen = k + 1
+		}
+	}
+	switch {
+	case chosen >= 0:
+		return parts[chosen].v, nil
+	case len(parts)%2 == 1:
+		return parts[len(parts)-1].v, nil
+	}
+	return "", nil
+}
+
+// errMatchWork is the error for a match past maxMatchWork.
+var errMatchWork = fmt.Errorf("pattern and string too long to match (more than %d steps)", maxMatchWork)
+
+// maxMatchWork is the most steps (pattern length times string length,
+// in bytes) the #{m:...} matches of one expansion may take. Measured on
+// an M-series Mac, the worst shapes at this budget (* then a long
+// literal or long brackets that mismatch at the end, and /r) take 5 to
+// 18 ms; ten times it took 20 to 90 ms, too long for a status line
+// expanded for each frame.
+const maxMatchWork = 1_000_000
+
+// lookup is variable name's value: an error for one trex doesn't know.
+// Without a client (a config's %if) a user option and client_tty are
+// unknown too, unless only the shape is checked (shape).
+func (p *condParser) lookup(name string) (string, error) {
+	switch {
+	case name == "pane_in_mode", name == "pane_floating_flag", name == "alternate_on",
+		name == "mouse_any_flag", name == "host", name == "host_short":
+		// TODO: host and host_short call os.Hostname each time, so for
+		// each frame from a status-style; #H and #h, their short
+		// aliases, are refused though these work.
+		return p.c.condVar(name, p.block), nil
+	case p.shape && (name == "client_tty" || userOption(name)):
+		return "", nil
+	case p.c != nil && name == "client_tty":
+		return p.c.opts.tty, nil
+	case p.c != nil && userOption(name):
+		return p.c.opt.String(name), nil
+	}
+	return "", unsupportedf("unsupported format: #{%s}", shorten(name))
+}
+
+// userOption reports whether name, inside #{...}, names a user option.
+func userOption(name string) bool {
+	return strings.HasPrefix(name, "@") && len(name) > 1 && !strings.ContainsAny(name, "#{}")
+}
+
+// shorten is s cut to maxShownFormat bytes, whole characters, with ...
+// if cut, and made valid UTF-8, for an error to show.
+func shorten(s string) string {
+	if len(s) > maxShownFormat {
+		cut := maxShownFormat
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut] + "..."
+	}
+	return strings.ToValidUTF8(s, "\uFFFD")
 }
 
 // maxShownFormat is the most bytes of an unsupported format an error
@@ -262,7 +466,7 @@ func closingBrace(s string) int {
 // an error for what condFormat refuses, and, stricter than tmux (which
 // expands it to nothing), for an unterminated #{.
 func checkCondFormat(s string) error {
-	p := &condParser{s: s}
+	p := &condParser{s: s, shape: true}
 	if _, err := p.text(0, ""); err != nil {
 		return err
 	}

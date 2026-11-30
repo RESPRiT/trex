@@ -91,8 +91,9 @@ func (x *Ctx) takes() bool {
 }
 
 // statusOptionChanged applies a status option's new value, reporting what
-// trex doesn't take with skip (a config file's skip line, else the log).
-func (c *Client) statusOptionChanged(name string, skip func(string)) {
+// trex doesn't take with skip (a config file's skip line, else the log),
+// fromFile when a config file set it.
+func (c *Client) statusOptionChanged(name string, skip func(string), fromFile bool) {
 	switch name {
 	case "status":
 		if v := c.opt.String("status"); v != "on" && v != "off" {
@@ -109,12 +110,56 @@ func (c *Client) statusOptionChanged(name string, skip func(string)) {
 		// is toggled (its top isn't clamped to the new rows until the
 		// next scroll).
 	case "status-style", "status-bg", "status-fg":
-		c.statusStyle = c.resolveStatusStyle(func(opt, msg string) {
-			if opt == name { // only what this change set
-				skip(msg)
+		// A status-style with a format is judged when drawn
+		// (liveStatusStyle), not now: what it reads may be set by a
+		// later line (set -g @c colour114). The next frame reports it
+		// again if it can't be taken: set from the prompt or a key, as a
+		// message too, as a value without a format is now.
+		//
+		// TODO: from a config file that report is a show-messages line
+		// without the file:N: prefix, and not in the load's skipped count;
+		// a source-file setting the same value again is no change, so a
+		// still-bad value isn't reported again.
+		formatted := strings.Contains(c.opt.String("status-style"), "#{")
+		if name == "status-style" && formatted {
+			c.statusSkip, c.statusFlash = "", !fromFile
+		}
+		c.statusStyle = c.resolveStatusStyle(name == "status-style", func(opt, msg string) bool {
+			if opt != name || opt == "status-style" && formatted {
+				return false // only what this change set
 			}
+			skip(msg)
+			return true
 		})
 	}
+}
+
+// liveStatusStyle is the status line's style for a frame. A status-style
+// with a format is expanded again for each, as tmux draws it, so that
+// what it depends on (a user option, the focused pane's mode) takes
+// effect without setting it again; what trex can't take of the result
+// is reported once (a skip line in show-messages and the log), until
+// the result changes.
+func (c *Client) liveStatusStyle() *render.Style {
+	if v := c.opt.String("status-style"); c.opt.IsSet("status-style") && strings.Contains(v, "#{") {
+		st := c.resolveStatusStyle(false, func(opt, msg string) bool {
+			if opt != "status-style" {
+				return false
+			}
+			// TODO: a result alternating between two values trex can't
+			// take adds a line at each flip, and between a good and a bad
+			// one a line (and a log line) at each change to the bad.
+			c.addConfigMessages([]confMsg{{text: msg, skip: true}})
+			if c.statusFlash {
+				c.flash(msg)
+			}
+			return true
+		})
+		if st == nil || c.statusStyle == nil || *st != *c.statusStyle {
+			c.statusStyle = st
+		}
+	}
+	return c.statusStyle
 }
 
 // resolveStatusStyle is the row's style from status-style, status-bg and
@@ -124,18 +169,40 @@ func (c *Client) statusOptionChanged(name string, skip func(string)) {
 // last; status-style alone is the whole style, a colour it doesn't name
 // being the terminal's default.
 //
-// skip is told, by option, what trex doesn't take.
-func (c *Client) resolveStatusStyle(skip func(opt, msg string)) *render.Style {
+// status-style's formats are expanded first (expandStyle), as tmux does
+// for a value with #{ in it, for the focused pane. A value trex can't
+// take whole (a format it can't expand, a colour it can't draw, a
+// keyword it doesn't have) isn't applied at all: status-style keeps the
+// last value it took (statusGood), or its default, and skip is told
+// once, unless forced (the option was just set), until what it can't
+// take changes. A status-bg or status-fg trex can't draw is its own
+// value not applied.
+//
+// skip is told, by option, what trex doesn't take, and says whether it
+// passed it on: status-style's message counts as told (statusSkip) only
+// then.
+func (c *Client) resolveStatusStyle(force bool, skip func(opt, msg string) bool) *render.Style {
 	bg, fg := c.opt.String("status-bg"), c.opt.String("status-fg")
-	if !c.opt.IsSet("status-style") && bg == "default" && fg == "default" {
-		return nil
+	if !c.opt.IsSet("status-style") {
+		c.statusGood, c.statusSkip = nil, ""
+		if bg == "default" && fg == "default" {
+			return nil
+		}
 	}
-	st := render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 0}, Bg: render.Color{Kind: render.ColorPalette, V: 2}}
+	st := statusDefault
 	if c.opt.IsSet("status-style") {
-		var ignored []string
-		st, ignored = parseStyle(c.opt.String("status-style"))
-		for _, s := range ignored {
-			skip("status-style", "status-style: trex ignores "+s)
+		raw := c.opt.String("status-style")
+		parsed, err := c.evalStyle(raw, c.focusedBlock())
+		if err == nil {
+			st, c.statusGood, c.statusSkip = parsed, &parsed, ""
+		} else {
+			if c.statusGood != nil {
+				st = *c.statusGood
+			}
+			msg := "status-style not applied: " + err.Error()
+			if (force || msg != c.statusSkip) && skip("status-style", msg) {
+				c.statusSkip = msg
+			}
 		}
 	}
 	for _, o := range []struct {
@@ -154,33 +221,64 @@ func (c *Client) resolveStatusStyle(skip func(opt, msg string)) *render.Style {
 	return &st
 }
 
+// statusDefault is status-style's default, bg=themegreen,fg=themeblack.
+var statusDefault = render.Style{Fg: render.Color{Kind: render.ColorPalette, V: 0}, Bg: render.Color{Kind: render.ColorPalette, V: 2}}
+
+// focusedBlock is the focused pane of trex's window, "" for none.
+func (c *Client) focusedBlock() string {
+	if c.sessionState == nil {
+		return ""
+	}
+	if w := c.activeWindow(); w != nil {
+		return w.FocusedBlockID
+	}
+	return ""
+}
+
+// evalStyle is a style option's value v as trex draws it, its formats
+// expanded for block (expandStyle): an error, naming what, for a value
+// trex can't take whole.
+func (c *Client) evalStyle(v, block string) (render.Style, error) {
+	ex, err := c.expandStyle(v, block)
+	if err != nil {
+		return render.Style{}, err
+	}
+	st, ignored := parseStyle(ex)
+	if len(ignored) > 0 {
+		if ex != v {
+			return render.Style{}, unsupportedf("trex can't take %s (expanded: %s)", strings.Join(ignored, ", "), ex)
+		}
+		return render.Style{}, unsupportedf("trex can't take %s", strings.Join(ignored, ", "))
+	}
+	return st, nil
+}
+
+// expandStyle expands the formats in a style option's value v for block,
+// as tmux does for a value with #{ in it, and only then (measured: bg=#D70000
+// stays a colour, while with a format beside it #D is the pane's id):
+// condFormat's formats, an unterminated one being an error. A #(...) is
+// an error too, said as such: trex runs no shell (and tmux refuses a
+// style with one and no format, measured).
+func (c *Client) expandStyle(v, block string) (string, error) {
+	if !strings.Contains(v, "#{") && !strings.Contains(v, "#(") {
+		return v, nil
+	}
+	p := &condParser{c: c, block: block, s: v}
+	out, err := p.text(0, "")
+	if err != nil {
+		return "", err
+	}
+	if p.unterminated {
+		return "", unsupportedf("unterminated format")
+	}
+	return out, nil
+}
+
 // parseStyle reads a tmux style: fg=, bg= and attributes, separated by
 // commas or spaces, with "default" for the terminal's colours. What it
-// doesn't take (formats, align, range, list, fill, colour names other
+// doesn't take (a format, align, range, list, fill, colour names other
 // than tmux's eight) is returned in ignored.
 func parseStyle(s string) (st render.Style, ignored []string) {
-	// A format (#{...}, nested) is one thing ignored, its commas included.
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		if s[i] != '#' || i+1 >= len(s) || s[i+1] != '{' {
-			b.WriteByte(s[i])
-			continue
-		}
-		depth, j := 0, i
-		for ; j < len(s); j++ {
-			if s[j] == '{' {
-				depth++
-			} else if s[j] == '}' {
-				if depth--; depth == 0 {
-					break
-				}
-			}
-		}
-		ignored = append(ignored, s[i:min(j+1, len(s))])
-		b.WriteByte(',')
-		i = j
-	}
-	s = b.String()
 	for _, tok := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' }) {
 		k, v, isKV := strings.Cut(tok, "=")
 		switch {

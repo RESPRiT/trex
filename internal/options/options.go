@@ -34,7 +34,7 @@ const (
 	Number             // a decimal number between Min and Max
 	Choice             // one of Choices; no value toggles the first two
 	Key                // a key name, or None
-	Colour             // a colour (IsColour, or a format); no effect
+	Colour             // a colour (IsColour, or a format for most); no effect
 	Style              // a style: trex takes any value (no effect)
 )
 
@@ -513,8 +513,10 @@ func check(d *Def, value string) (string, error) {
 		}
 		return name, nil
 	case Colour:
-		// A format is judged when used, as tmux does (measured).
-		if value == "" && d.EmptyOK || IsColour(value) || strings.Contains(value, "#{") {
+		// A format is judged when used, as tmux does (measured), but for
+		// the options tmux words "bad colour" (status-bg, status-fg,
+		// pane-colours), which refuse one (tmux 3.8, measured).
+		if value == "" && d.EmptyOK || IsColour(value) || strings.Contains(value, "#{") && d.ColourMsg != "bad colour" {
 			return value, nil
 		}
 		return "", fmt.Errorf("%s: %s", d.ColourMsg, value)

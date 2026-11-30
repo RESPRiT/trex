@@ -106,10 +106,27 @@ The status line follows `status` (`off` gives its row to the panes),
 `status-style`, `status-bg` and `status-fg`, as in tmux: `status-bg` and
 `status-fg`, unless `default`, win over `status-style`'s colours; the
 active window is the row's style in bold, a window with a bell it
-reversed. Unlike tmux, `status` 2 to 5 shows one line; in a style trex
-takes `fg=`, `bg=`, `default` and attributes, and passes over formats
-(`#{…}`), `align`, `range` and the like, and colour names other than
-tmux's eight (each a skipped line in a config file); the rest of the
+reversed. A `status-style` with a format (`#{…}`) is expanded each
+time the row is drawn, as in tmux, so a user option it reads (`set -g
+@name value`) takes effect without setting the style again; trex
+expands the formats `if-shell -F` knows plus `#{?cond,a,b}`,
+`#{m:pattern,string}` (with `/i` and `/r`), `#{!!:…}`, `#{@name}` and
+`#{client_tty}` (your terminal's path). Unlike tmux, `status` 2 to 5
+shows one line; in a style trex takes `fg=`, `bg=`, `default` and
+attributes. A style that, once expanded, holds anything else (a format
+trex doesn't have, `#(…)`, `align`, `range` and the like, a colour name
+other than tmux's eight) isn't applied at all: the row keeps the last
+`status-style` trex took, or the default green, and a skipped line says
+so: for a style without a format, when it is set (a message at the
+prompt); for one with a format, when the row is next drawn and whenever
+the result changes, in `show-messages` (without the file and line, and
+not counted in the load's skips) and, if the style was set at the prompt
+or by a key, as a message too. A config file's formatted style made
+invalid by a user option set at the prompt says so only in
+`show-messages`. tmux refuses such a
+value when it is set if it has no format, and with one draws the row
+with no style (the terminal's own colours), where trex keeps the last
+look; the rest of the
 status options (`status-left`, `status-right`, `window-status-*`,
 `status-justify`) have no effect. With `status off`, as in tmux, a
 message or the prompt takes the row the status line would have, over
@@ -502,7 +519,8 @@ when they run (the environment it started with, overlaid; never passed
 to panes, which trex can't do; never by a line only checked, bound or
 `source-file -n`), and `%if`, `%elif`, `%else`, `%endif`, on their
 own lines or on one, judged as the file is read with the formats
-`if-shell -F` knows plus `#{==:a,b}`, `#{!=:a,b}`, `#{host}` and
+`if-shell -F` knows (but `#{@name}` and `#{client_tty}`, which aren't
+known yet then) plus `#{==:a,b}`, `#{!=:a,b}`, `#{host}` and
 `#{host_short}`; a `%if` with any other format (`#{version}`: trex is not
 tmux) runs none of its branches, its `%else` included, and the status
 line says so (`1 condition not understood`). The prompt expands `~` and
@@ -542,7 +560,7 @@ to `new-window` or `split-window` (`trex runs no command given to it`),
 refuses, a `%if` it can't judge, and every command not in the list
 above. trex doesn't judge what it doesn't run: a bad flag on a command
 not run from a file (`new-window -Q`, `run-shell -Q x`) is skipped too,
-and a style trex doesn't use (`set -g status-style bogus`) is taken
+and a style trex doesn't use (`set -g mode-style bogus`) is taken
 unchecked. Unlike tmux, trex accepts a byte order mark (tmux refuses
 one), CR LF line ends everywhere (tmux takes them on ordinary lines but
 not after a `%if`, `%else` or `%endif`), a CR LF inside quotes as LF, and
@@ -739,8 +757,9 @@ are tmux's bindings, written with `if-shell -F` as tmux writes them,
 but with quoted commands where tmux's use `{ }` blocks (`list-keys`
 shows them so). trex's `if-shell` takes only `-F`, with conditions built
 from `#{pane_in_mode}`, `#{alternate_on}`, `#{mouse_any_flag}`,
-`#{||:…}`, `#{&&:…}` and `#{!:…}`; any other format makes it fail with
-an error naming it, rather than quietly taking the other branch.
+`#{||:…}`, `#{&&:…}`, `#{!:…}` and the other formats a `status-style`
+may use (above); any other format makes it fail with an error naming
+it, rather than quietly taking the other branch.
 
 Differences from tmux: letting go of the button outside the pane (on
 another pane or the status line) still copies and leaves, where tmux

@@ -365,10 +365,11 @@ func (c *Client) optionChanged(x *Ctx, name string) {
 		// What trex doesn't take: a skip line from a config file, else a
 		// message, as a refused value's.
 		skip := func(msg string) { logSkip(msg); c.flash(msg) }
-		if x != nil && x.Src == SrcFile {
+		fromFile := x != nil && x.Src == SrcFile
+		if fromFile {
 			skip = x.reportSkip
 		}
-		c.statusOptionChanged(name, skip)
+		c.statusOptionChanged(name, skip, fromFile)
 	}
 }
 

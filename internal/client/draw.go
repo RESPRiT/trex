@@ -25,6 +25,11 @@ var (
 	// TODO: fill-character (and pane-border-style, for the borders) is
 	// accepted by set-option but not applied: a format with is_inside
 	// and is_outside, and #[acs], which trex's formats don't expand.
+	// TODO: pane-border-style and pane-active-border-style are accepted
+	// but not applied. When they are, expand their formats and refuse a
+	// value whole as status-style does (evalStyle, resolveStatusStyle):
+	// tmux's default pane-active-border-style chooses its colour with
+	// #{?pane_modal_flag,...}, variables trex doesn't know yet.
 	styleFill = styleBorder
 )
 
@@ -76,6 +81,8 @@ func (c *Client) frame() (*render.Frame, error) {
 	// panes, for as long as they show: the pane row under it is hidden,
 	// its cursor too, and a click there is on the status line. The
 	// pending prefix doesn't show.
+	// TODO: with an overlay open, statusModel runs twice (below too),
+	// expanding a formatted status-style twice.
 	sm := c.statusModel()
 	row := c.statusRow()
 	over := row < 0 && (sm.Message != "" || len(sm.Alert) > 0 || c.rc.down)
@@ -441,7 +448,7 @@ func (c *Client) pane(block string) *pane.Pane {
 }
 
 func (c *Client) statusModel() status.Model {
-	m := status.Model{Session: c.view.Label, Base: c.windowNumbers().shown(0), Style: c.statusStyle}
+	m := status.Model{Session: c.view.Label, Base: c.windowNumbers().shown(0), Style: c.liveStatusStyle()}
 	last := c.lastWindow()
 	for i := range c.view.Windows {
 		w := &c.view.Windows[i]

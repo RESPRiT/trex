@@ -31,7 +31,14 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 
 - `status-position` or `status` changed during a mouse drag: the gesture's owner keeps its last rect (mouseLayoutChanged), not checked with the row moving under it.
 - A one-row terminal with `status-position top` or `status off`: help, the prompt and a message share the only row; not a default terminal size.
-- A format inside a key, `bg=#{?x,red,blue}`: the format is skipped and `bg=` is skipped with it; rare in real configs.
+- `#{client_tty}` on Linux (/proc/self/fd/0) and from a terminal whose device isn't under /dev or /dev/pts: only the macOS /dev scan was run live.
+- `#{m:...}` with an unclosed `[` is refused: tmux on macOS gives 0, tmux on glibc was not measured.
+- `#{m/r:...}` uses Go's regexp, not POSIX ERE: patterns where the two differ (back-references, collating elements) are not compared with tmux.
+- fnmatch's `[^]a]` and the punct and xdigit classes: not compared with tmux.
+- An escape on the top of an fnmatch range (`[a-\z]`): not compared with tmux.
+- `opts.tty` set by attach on a real terminal: only the live status-row check covers it, no unit test.
+- Truthiness at the top level of `if -F` ("01" is false, as before) against inside `#{?...}` ("01" true, measured): the top-level rule wasn't measured against tmux.
+- A status-style format whose result changes between frames because of a variable other than a user option or pane_in_mode (alternate_on, mouse_any_flag): re-evaluation is per frame, but only those two are tested.
 
 ## Resizing and swapping panes (resize-pane, swap-pane)
 

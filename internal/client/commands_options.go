@@ -57,6 +57,8 @@ func cmdSetOption(x *Ctx, a *command.Args) error {
 		}
 	case r.Changed && r.Def.Class == options.Supported:
 		x.c.optionChanged(x, r.Def.Name)
+	case r.Changed && r.Def.Class == options.User:
+		x.c.dirty = true // a style's format may read it (liveStatusStyle)
 	}
 	return nil
 }

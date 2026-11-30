@@ -120,19 +120,26 @@ func TestCondFormat(t *testing.T) {
 		{"#{!:1", "b1", "", ""},
 		{"1#{pane_in_mode", "b1", "1", ""}, // what comes before is kept, as tmux
 		{"a#{||:1,#{pane_in_mode}", "b1", "a", ""},
-		{"#漢", "b0", "", "unsupported format: #漢"},
+		{"#漢", "b0", "#漢", ""}, // a # before what tmux gives no meaning is itself (measured)
 		// Anything else is unsupported, and says what.
 		{"#{pane_index}", "b0", "", "unsupported format: #{pane_index}"},
 		{"#{pane_active}", "b0", "", "unsupported format: #{pane_active}"},
-		{"#{?pane_in_mode,yes,no}", "b0", "", "unsupported format: #{?pane_in_mode,yes,no}"},
+		{"#{?pane_in_mode,yes,no}", "b0", "yes", ""},
+		{"#{?pane_in_mode,yes,no}", "b1", "no", ""},
+		{"#{?1,yes,no}", "b0", "", "unsupported format: #{1}"},                               // a condition without # is a variable's name
+		{"#{?pane_in_mode,#{pane_index},no}", "b1", "", "unsupported format: #{pane_index}"}, // a branch not taken too
+		{"#{?pane_in_mode}", "b0", "", "#{?...} takes a condition and a value"},
 		{"#{==:1,1}", "b0", "1", ""},
 		{"#{!=:1,1}", "b0", "0", ""},
 		{"#{==:a,#{pane_in_mode}}", "b0", "0", ""},
-		{"#{m:1,1}", "b0", "", "unsupported format: #{m:1,1}"},
-		{"#{!!:1}", "b0", "", "unsupported format: #{!!:1}"},
-		{"#{m/r:copy,#{pane_mode}}", "b0", "", "unsupported format: #{m/r:copy,#{pane_mode}}"},
+		{"#{m:1,1}", "b0", "1", ""},
+		{"#{m/x:1,1}", "b0", "", "unsupported format: #{m/x:...}"},
+		{"#{!!:1}", "b0", "1", ""},
+		{"#{m/r:copy,#{pane_mode}}", "b0", "", "unsupported format: #{pane_mode}"},
 		{"#P", "b0", "", "unsupported format: #P"},
-		{"x##", "b0", "", "unsupported format: ##"},
+		{"x##", "b0", "x#", ""},
+		{"#S", "b0", "", "unsupported format: #S"},
+		{"#(true)", "b0", "", "unsupported format: #("},
 		{"#", "b0", "", "unsupported format: #"},
 		{"#{||:1,#{pane_active}}", "b0", "", "unsupported format: #{pane_active}"},
 	} {
@@ -308,7 +315,7 @@ func TestFocusDedupeInvalidated(t *testing.T) {
 // An error never cuts a character in two.
 func TestCondErrorUTF8(t *testing.T) {
 	c, _ := mouseClient(t)
-	for _, s := range []string{"#{" + strings.Repeat("a", 39) + "漢漢}", "#é", "x#\xff"} {
+	for _, s := range []string{"#{" + strings.Repeat("a", 39) + "漢漢}", "#{" + strings.Repeat("a", 199) + "é}", "x#{\xff}"} {
 		_, err := c.condFormat(s, "b0")
 		if err == nil || !utf8.ValidString(err.Error()) {
 			t.Errorf("%q: %q", s, err)

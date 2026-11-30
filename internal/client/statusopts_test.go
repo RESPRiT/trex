@@ -24,7 +24,8 @@ func TestParseStyle(t *testing.T) {
 		{"bg=themegreen,fg=themeblack", render.Style{Fg: pal(0), Bg: pal(2)}, nil},
 		{"bg=red,bold,reverse,nobold", render.Style{Bg: pal(1), Attrs: render.AttrInverse}, nil},
 		{"fg=red,default", render.Style{}, nil},
-		{"bg=red,#{?client_prefix,blue,green},align=left,range=left", render.Style{Bg: pal(1)}, []string{"#{?client_prefix,blue,green}", "align=left", "range=left"}},
+		{"bg=red,align=left,range=left", render.Style{Bg: pal(1)}, []string{"align=left", "range=left"}},
+		{"bg=red,#{session_name}", render.Style{Bg: pal(1)}, []string{"#{session_name}"}}, // left unexpanded
 		{"bg=orange", render.Style{}, []string{"bg=orange"}},
 	} {
 		got, ign := parseStyle(tc.in)
@@ -171,7 +172,7 @@ func TestStatusStylePromptMessage(t *testing.T) {
 	c, _ := testClient(t, "")
 	for line, want := range map[string]string{
 		"set -g status-bg SlateBlue":      "status-bg: trex ignores SlateBlue",
-		`set -g status-style "fg=nosuch"`: "status-style: trex ignores fg=nosuch",
+		`set -g status-style "fg=nosuch"`: "status-style not applied: trex can't take fg=nosuch",
 		"set -g status 2":                 "status 2: trex shows one status line",
 	} {
 		c.message = ""
@@ -183,7 +184,7 @@ func TestStatusStylePromptMessage(t *testing.T) {
 }
 
 // From a config file at startup: the options apply, and what trex
-// doesn't take is a skip line; show-options shows them.
+// doesn't take is a skip line, one for a style; show-options shows them.
 func TestStatusOptionsConfig(t *testing.T) {
 	home := configHome(t, map[string]string{".tmux.conf": strings.Join([]string{
 		"set -g status 3",
@@ -195,15 +196,19 @@ func TestStatusOptionsConfig(t *testing.T) {
 	c, _ := configClient(t, Options{}, defaultPaths(home)...)
 	want := []string{
 		"~/.tmux.conf:1: status 3: trex shows one status line",
-		"~/.tmux.conf:3: status-style: trex ignores #{?client_prefix,red,blue}",
-		"~/.tmux.conf:3: status-style: trex ignores align=left",
 		"~/.tmux.conf:4: status-fg: trex ignores orange",
 		"~/.tmux.conf:5: status-left: no effect in trex",
 	}
 	if got := msgTexts(c, true); !slices.Equal(got, want) {
 		t.Errorf("skips\n%s", strings.Join(got, "\n"))
 	}
-	if !c.statusOn() || !c.statusTop() || c.statusStyle == nil || *c.statusStyle != (render.Style{Bg: pal(4)}) {
+	// status-style, with a format, is judged when drawn: not applied at
+	// all, its default look, and one skip line.
+	c.statusModel()
+	if got := msgTexts(c, true); len(got) != len(want)+1 || got[len(got)-1] != "status-style not applied: unsupported format: #{client_prefix}" {
+		t.Errorf("after a frame, skips\n%s", strings.Join(got, "\n"))
+	}
+	if !c.statusOn() || !c.statusTop() || c.statusStyle == nil || *c.statusStyle != statusDefault {
 		t.Errorf("on %v top %v style %+v", c.statusOn(), c.statusTop(), c.statusStyle)
 	}
 	mustRun(t, c, "show -g status", "show -g status-position")
