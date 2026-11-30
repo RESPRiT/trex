@@ -72,6 +72,9 @@ type paneState struct {
 	err    error
 	// upSince is when the stream was installed, for paneFailed.
 	upSince time.Time
+	// motion says the program asks for every motion (1003), as the
+	// mirror stood when its output was last applied (paneMotion).
+	motion bool
 }
 
 // opened goes on an unbuffered channel. A stream's reader sends it before
@@ -274,6 +277,13 @@ type Client struct {
 	// the parser's Mouse off a while after it stops (mouseDrainTime).
 	mouseReporting bool
 	mouseDrain     *timer
+	// mouseMotion says the outer terminal reports motion without a
+	// button too (1003), or will once the outbox's motion sequence goes
+	// (syncMotion). motionStale says the answer may have changed: a
+	// pane's motion, the panes or window shown, a pane mode, the mouse
+	// option or the connection did (motionChanged).
+	mouseMotion bool
+	motionStale bool
 	// statusStyle is the status line's style from status-style, status-bg
 	// and status-fg (statusopts.go), nil for the default; statusOpt is
 	// status-style's state, borderOpt pane-border-style's and activeOpt
@@ -981,6 +991,9 @@ func (c *Client) handleAsyncErr(err error) {
 		c.takeEnded()
 		return
 	}
+	if c.hoverAsyncErr(err) {
+		return // a hover's refusal is logged, never shown
+	}
 	if c.link.Err() != nil {
 		log.Printf("async, with the connection lost: %v", err)
 		return
@@ -1499,6 +1512,7 @@ type blockList struct {
 // the one place c.lay and c.layWin are derived: installView, and
 // applyView, which also runs after the size changes.
 func (c *Client) relayout() {
+	c.motionChanged() // the window or the panes shown may have changed
 	c.lay, c.layWin = nil, ""
 	if c.view == nil {
 		return
@@ -2136,6 +2150,7 @@ func (c *Client) handleOpened(o opened) {
 		return
 	}
 	c.panes[o.block] = &paneState{p: o.p, stream: o.stream, gen: o.gen, upSince: time.Now()}
+	c.motionChanged()
 }
 
 // handleChunk feeds a chunk to its pane. A stream that ends for good
@@ -2158,6 +2173,8 @@ func (c *Client) handleChunk(ch chunk) {
 		log.Printf("stream %s: %v", ch.block, rs)
 		ps.p.Close()
 		c.dirty = true
+		ps.motion = false
+		c.motionChanged()
 		if ps.p, ps.err = pane.New(ch.block, rs.Nonce); ps.err != nil {
 			log.Printf("open %s: %v", ch.block, ps.err)
 			ps.stream.Close()
@@ -2171,6 +2188,7 @@ func (c *Client) handleChunk(ch chunk) {
 		ps.p.Close()
 		ps.stream.Close()
 		c.dirty = true
+		c.motionChanged()
 		if ps.gen != c.gen {
 			delete(c.panes, ch.block)
 			c.applyView()
@@ -2198,6 +2216,7 @@ func (c *Client) handleChunk(ch chunk) {
 		}
 	}
 	delete(c.mouse.stale, ch.block) // its mirror has news (mouseFresh)
+	c.paneMotion(ch.block, ps)
 	if ps.p.Captured {
 		c.armHoldTimer()
 	}

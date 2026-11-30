@@ -117,6 +117,7 @@ func (c *Client) setPaneMode(block string, m PaneMode) {
 	}
 	c.paneModes[block] = m
 	c.dirty = true
+	c.motionChanged()
 	if old != nil {
 		old.Close()
 	}
@@ -131,6 +132,7 @@ func (c *Client) exitPaneMode(block string) {
 	}
 	delete(c.paneModes, block)
 	c.dirty = true
+	c.motionChanged()
 	m.Close()
 }
 

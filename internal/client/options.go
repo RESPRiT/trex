@@ -423,12 +423,18 @@ func (c *Client) setMouse(on bool) {
 	}
 	c.mouseReporting = on
 	c.oob.put(outMouse, render.MouseReporting(on), time.Time{})
+	// Either sequence leaves 1003 off: syncMotion turns it on again
+	// after an on, at the same frame, if a program wants it.
+	c.oob.drop(outMotion)
+	c.mouseMotion = false
+	c.motionChanged()
 	c.dirty = true
 	c.mouseDrain.Stop()
 	c.mouseDrain = nil
 	c.input.p.Mouse = true // until mouseDrainTime after an off is sent
 	if !on {
 		c.abandonGesture(uv.BlurEvent{})
+		c.mouse.hover.waiting = nil
 	}
 }
 

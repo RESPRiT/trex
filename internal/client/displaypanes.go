@@ -215,6 +215,10 @@ func (o *DisplayPanes) Event(c *Client, ev uv.Event) bool {
 		return true
 	case uv.MouseReleaseEvent, uv.MouseWheelEvent:
 		return true
+	case uv.MouseMotionEvent:
+		// Hover reaches no program while the numbers show, as in tmux
+		// 3.8 (measured). A drag goes on to its gesture.
+		return e.Mouse().Button == uv.MouseNone
 	case uv.PasteEvent:
 		o.pasting = true
 		return true
@@ -227,8 +231,6 @@ func (o *DisplayPanes) Event(c *Client, ev uv.Event) bool {
 		}
 		return true
 	}
-	// TODO: bare mouse motion falls through, so it reaches a program
-	// under the overlay that asked for any-motion reports.
 	return false
 }
 

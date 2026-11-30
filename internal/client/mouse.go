@@ -1,7 +1,10 @@
 package client
 
 import (
+	"encoding/json"
+	"errors"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,6 +14,8 @@ import (
 	"github.com/RESPRiT/trex/internal/command"
 	"github.com/RESPRiT/trex/internal/keys"
 	"github.com/RESPRiT/trex/internal/layout"
+	"github.com/RESPRiT/trex/internal/render"
+	"github.com/RESPRiT/trex/internal/rex"
 	"github.com/RESPRiT/trex/internal/status"
 )
 
@@ -44,10 +49,11 @@ import (
 // (see applyQueuedOutput and mouseFresh for what trex does about it).
 //
 // The outer terminal reports presses, releases, the wheel and motion
-// with a button held (render.Renderer.Mouse), never motion without one:
-// tmux turns that on (1003) while a pane's program asks for it, which
-// would go here, written from the panes' mirrors after their output; so
-// a program that asks for every motion gets no hover events through trex.
+// with a button held (render.Renderer.Mouse), and motion without one
+// (1003) while a program in the window shown asks for every motion, as
+// tmux 3.8 does (syncMotion). Such motion, hover, goes to the pane under
+// the pointer if its program asks for it (forwardMouse), one call in
+// flight at a time (sendHover).
 
 // hitKind is what is under the pointer.
 type hitKind int
@@ -265,6 +271,8 @@ type mouseState struct {
 	// would block.
 	exiting   bool
 	exitCalls []any
+
+	hover hoverOut // hover sent to the programs (sendHover)
 
 	oracle     *mouseOracle    // wouldReport's encoder, made when first needed
 	stale      map[string]bool // panes not yet heard from since a resumed reconnect (mouseFresh)
@@ -660,7 +668,13 @@ func (c *Client) handleMouse(ev uv.MouseEvent) {
 			return
 		}
 		if g.held != 0 {
-			return // motion reporting no button while trex counts some held
+			// Motion reporting no button while trex counts some held.
+			// TODO: after a lost release, hover is dropped this way
+			// until the next press ends the stale gesture.
+			return
+		}
+		if g.seen && g.x == m.X && g.y == m.Y {
+			return // on the cell of the last event: nothing moved for a program
 		}
 		me.Kind, me.Button = keys.MouseMove, uv.MouseNone
 		if h.Kind == hitPane {
@@ -927,7 +941,10 @@ func (c *Client) runMouseBinding(b *command.Binding, me *mouseEvent) {
 // was sent. Nothing goes while the connection is down, and a pane in a
 // mode gets nothing, as tmux's send-keys -M gives copy mode nothing. A press or the
 // wheel forwarded is use, so it takes the panes shown first, as a key
-// forwarded does; motion and releases never are.
+// forwarded does; so is motion without a button, when there is
+// something to take (hoverUse); drags and releases never are. Motion
+// without a button goes through sendHover, never asserts trex's window,
+// and draws nothing.
 func (c *Client) forwardMouse(me *mouseEvent) {
 	block := me.Target
 	if block == "" || !c.online() || c.paneModes[block] != nil || c.windowOf(block) == nil {
@@ -973,6 +990,13 @@ func (c *Client) forwardMouse(me *mouseEvent) {
 		if !c.mouseFresh(block) || !c.wouldReport(block, me) {
 			return
 		}
+		x, y, ok := c.eventCell(me)
+		if !ok {
+			return
+		}
+		c.hoverUse()
+		c.sendHover(block, mousePayload(c.session, block, x, y, me))
+		return
 	default: // the wheel
 		if !c.mouseFresh(block) || !c.wouldReport(block, me) {
 			return
@@ -1017,6 +1041,9 @@ func (c *Client) sendMouseAt(me *mouseEvent, x, y int) {
 	if !c.online() {
 		return
 	}
+	// The target's hover not yet sent is older than this event: sent
+	// after it, it would put the pointer back where it was (sendHover).
+	c.dropHover(me.Target)
 	p := mousePayload(c.session, me.Target, x, y, me)
 	switch {
 	case p == nil:
@@ -1183,4 +1210,225 @@ func (c *Client) statusHitRow() int {
 		return c.mouse.statusY
 	}
 	return c.statusRow()
+}
+
+// ---- Motion without a button (hover) ----
+
+// paneMotion records whether block's program asks for every motion,
+// after its output was applied: asked of its mirror (wouldReport, so the
+// mode set last, not the mode bits), once a chunk, so that a frame only
+// reads the answer (wantsMotion).
+func (c *Client) paneMotion(block string, ps *paneState) {
+	m := c.wouldReport(block, &mouseEvent{Kind: keys.MouseMove})
+	if m != ps.motion {
+		ps.motion = m
+		c.motionChanged()
+	}
+}
+
+// motionChanged says what wantsMotion answers may have changed, for the
+// next syncMotion to ask again.
+func (c *Client) motionChanged() { c.motionStale = true }
+
+// wantsMotion reports whether the outer terminal should report motion
+// without a button (1003): while the mouse is on and the connection up,
+// when a program in a pane of the window shown asks for every motion
+// (paneState.motion). That is tmux 3.8's rule, measured: any pane of the
+// client's window counts, the active one or not, tiled or floating, and
+// one hidden by another's zoom too; a pane in a mode (copy mode) doesn't,
+// nor a pane of another window. trex knows only the panes it has a
+// mirror of.
+func (c *Client) wantsMotion() bool {
+	if !c.mouseReporting || !c.online() {
+		return false
+	}
+	win := c.activeWindow()
+	if win == nil {
+		return false
+	}
+	for _, l := range win.Layers {
+		for _, b := range l.Blocks {
+			if ps := c.panes[b.BlockID]; ps != nil && ps.motion && ps.p != nil && c.paneModes[b.BlockID] == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// syncMotion queues the sequence that turns the outer terminal's 1003 on
+// or off, if wantsMotion changed. draw calls it before flushOOB, so it
+// goes out between frames, after any mouse reporting sequence (outMouse:
+// see flushOOB), and costs no frame of its own: what changes it (a
+// program's output, a mode, the window shown, the mouse option, the
+// connection) marks the frame already. It asks wantsMotion only after
+// motionChanged: otherwise it reads a bool.
+func (c *Client) syncMotion() {
+	if !c.motionStale {
+		return
+	}
+	c.motionStale = false
+	want := c.wantsMotion()
+	if want == c.mouseMotion {
+		return
+	}
+	c.mouseMotion = want
+	c.oob.put(outMotion, render.MouseMotion(want), time.Time{})
+}
+
+// motionFlushed is told how flushOOB's Send of seq, a MouseMotion
+// sequence, went: a failed one is queued again after titleRetry, unless
+// another has been queued since.
+func (c *Client) motionFlushed(seq []byte, err error, now time.Time) {
+	if err != nil && c.oob.seq[outMotion] == nil {
+		c.oob.put(outMotion, seq, now.Add(titleRetry))
+	}
+}
+
+// hoverOut is the hover sent to programs: at most one block.event of
+// hover is out at a time, and while it is, each pane keeps its newest
+// hover waiting, replacing its older one; when the answer comes, the
+// pane that has waited longest goes next. So however fast the pointer
+// moves, the server gets one hover per round trip, and each pane still
+// gets the pointer's last place in it. (Bursts read together are merged
+// before that: coalesceMotion.)
+//
+// A refused hover is logged, never shown (hoverAsyncErr): its refusal
+// also comes as an async error, which is told apart from another
+// block.event's by the hover's own answer.
+type hoverOut struct {
+	inFlight bool
+	gen      uint64      // the connection the one out was sent on
+	waiting  []hoverWait // one a pane, the longest waiting first
+	// deferred holds block.event refusals that came while a hover was
+	// out, until its answer says whether the last is the hover's;
+	// swallow counts hover refusals whose async error hasn't come yet.
+	deferred []error
+	swallow  int
+}
+
+// hoverWait is a pane's newest hover, not yet sent.
+type hoverWait struct {
+	block string
+	p     map[string]any
+}
+
+// sendHover sends p, a hover for block, or keeps it as block's waiting
+// one while another is out (hoverOut). Nothing goes without a
+// connection, nor once the loop has ended: a hover is owed to nobody.
+//
+// TODO: mousePayload builds a map for each hover, also for one a newer
+// hover replaces while it waits.
+func (c *Client) sendHover(block string, p map[string]any) {
+	h := &c.mouse.hover
+	if p == nil || !c.online() || c.mouse.exiting {
+		return
+	}
+	if h.inFlight && h.gen == c.gen {
+		for i := range h.waiting {
+			if h.waiting[i].block == block {
+				h.waiting[i].p = p
+				return
+			}
+		}
+		h.waiting = append(h.waiting, hoverWait{block, p})
+		return
+	}
+	gen := c.gen
+	h.inFlight, h.gen = true, gen
+	c.link.GoThen("block.event", p, func(_ json.RawMessage, err error) {
+		c.post(func() { c.hoverAnswered(gen, err) })
+	})
+}
+
+// dropHover forgets block's waiting hover, if any: an event sent to
+// block after it (a press, the wheel) makes it stale, and sent after
+// that event it would put the pointer back where it was.
+func (c *Client) dropHover(block string) {
+	h := &c.mouse.hover
+	h.waiting = slices.DeleteFunc(h.waiting, func(w hoverWait) bool { return w.block == block })
+}
+
+// hoverAnswered takes the answer to the hover sent on connection gen:
+// a refusal is the hover's own (hoverAsyncErr), and the pane that has
+// waited longest goes next, if it can still have it: shown, in no mode,
+// and still asking for every motion. It draws nothing.
+//
+// TODO: a waiting hover keeps the cell it had when the pointer moved,
+// even if the layout changed before it goes.
+func (c *Client) hoverAnswered(gen uint64, err error) {
+	h := &c.mouse.hover
+	if !h.inFlight || h.gen != gen {
+		return
+	}
+	h.inFlight = false
+	var apiErr *rex.APIError
+	refused := errors.As(err, &apiErr)
+	deferred := h.deferred
+	h.deferred = nil
+	if refused {
+		if n := len(deferred); n > 0 {
+			log.Printf("hover refused: %v", deferred[n-1])
+			deferred = deferred[:n-1]
+		} else {
+			h.swallow++ // its async error is still to come
+		}
+	}
+	for _, e := range deferred {
+		c.handleAsyncErr(e) // another block.event's
+	}
+	for len(h.waiting) > 0 && !h.inFlight {
+		w := h.waiting[0]
+		h.waiting = h.waiting[1:]
+		if c.hoverWanted(w.block) {
+			c.sendHover(w.block, w.p)
+		}
+	}
+}
+
+// hoverWanted reports whether block can have a hover now: shown in the
+// layout, in no mode, its program asking for every motion.
+func (c *Client) hoverWanted(block string) bool {
+	_, shown := c.paneRect(block)
+	ps := c.panes[block]
+	return shown && ps != nil && ps.p != nil && ps.motion && c.paneModes[block] == nil
+}
+
+// hoverAsyncErr takes a block.event refusal while hover is about: it
+// reports whether the error is a hover's (logged, or kept until the
+// hover's answer says), so that handleAsyncErr shows only the others.
+func (c *Client) hoverAsyncErr(err error) bool {
+	var ce *rex.CallError
+	if !errors.As(err, &ce) || ce.Method != "block.event" {
+		return false
+	}
+	h := &c.mouse.hover
+	switch {
+	case h.swallow > 0:
+		h.swallow--
+		log.Printf("hover refused: %v", err)
+		return true
+	case h.inFlight && h.gen == c.gen:
+		h.deferred = append(h.deferred, err)
+		return true
+	}
+	return false
+}
+
+// hoverUse is what a hover reaching a program counts for: use, as tmux
+// 3.8 counts any motion as the client's activity (measured: under
+// window-size latest, a hover from the smaller client resizes the window
+// to it). Only when a shown pane is another client's and trex's take
+// of it isn't pending, so a hover costs nothing when there is nothing
+// to take: no relayout, no call, no frame.
+func (c *Client) hoverUse() {
+	if c.lay == nil || claimMode(claimUse, c.opt.String("window-size")) != "take" {
+		return
+	}
+	for _, lp := range c.lay.Panes {
+		if c.othersSize[lp.BlockID] && !c.taking(lp.BlockID) {
+			c.use()
+			return
+		}
+	}
 }

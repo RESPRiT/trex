@@ -63,8 +63,9 @@ func (c *Client) frameBorders() borderStyles {
 	return borderStyles{c.borderOpt.or(styleBorder), c.activeOpt.or(styleBorderActive), ind == "colour" || ind == "both"}
 }
 
-// draw builds a frame, queues the title if it changed (queueTitle), sends
-// the out-of-band sequences due (flushOOB), and draws the frame.
+// draw builds a frame, queues the title if it changed (queueTitle) and
+// the outer terminal's 1003 if it should change (syncMotion), sends the
+// out-of-band sequences due (flushOOB), and draws the frame.
 func (c *Client) draw() error {
 	f, err := c.frame()
 	if err != nil {
@@ -77,6 +78,7 @@ func (c *Client) draw() error {
 	}
 	c.raiseCoveredFocus() // after frame, which judged the focused pane (focusWarn)
 	c.queueTitle()
+	c.syncMotion()
 	if tr := c.tr; tr != nil {
 		t0 := time.Now()
 		err := c.flushOOB(t0)

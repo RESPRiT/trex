@@ -602,12 +602,21 @@ func TestClientMatchesParser(t *testing.T) {
 			}
 			for _, ev := range want {
 				ref.handleInput(ev)
+				pump(ref) // each hover answered at once: the reference sends them all
 			}
+			pump(c) // the client's waiting hovers settle
 			if fmt.Sprint(got.evs) != fmt.Sprint(wantLog.evs) {
 				t.Fatalf("iter %d, steps %+v:\nclient events %v\nparser events %v", iter, steps, got.evs, wantLog.evs)
 			}
-			if fmt.Sprint(rec.calls) != fmt.Sprint(refRec.calls) {
-				t.Fatalf("iter %d, steps %+v:\nclient %v\nparser %v", iter, steps, rec.calls, refRec.calls)
+			// Which hovers go depends on when the one out is answered
+			// (sendHover), which the loop's timing decides: the rest must
+			// be the same, and the hovers the client sent must be the
+			// reference's, less some (checkHovers).
+			if fmt.Sprint(withoutHover(rec.calls)) != fmt.Sprint(withoutHover(refRec.calls)) {
+				t.Fatalf("iter %d, steps %+v:\nclient %v\nparser %v", iter, steps, withoutHover(rec.calls), withoutHover(refRec.calls))
+			}
+			if err := checkHovers(rec.calls, refRec.calls); err != nil {
+				t.Fatalf("iter %d, steps %+v: %v\nclient %v\nparser %v", iter, steps, err, rec.calls, refRec.calls)
 			}
 			mouseCalls += len(blockEvents(rec.calls))
 		})
@@ -616,4 +625,70 @@ func TestClientMatchesParser(t *testing.T) {
 	if retries == 0 || injects == 0 || eofs == 0 || empties == 0 || mouseCalls == 0 {
 		t.Errorf("retries %d, injected events %d, ends of input %d, empty chunks %d, mouse events forwarded %d", retries, injects, eofs, empties, mouseCalls)
 	}
+}
+
+// isHover reports whether c is the block.event of motion with no button
+// held.
+func isHover(c call) bool {
+	return c.Method == "block.event" && strings.Contains(c.Payload, `"action":"motion"`) && !strings.Contains(c.Payload, `"buttons"`)
+}
+
+// callBlock is a call's block_id, "" for none.
+func callBlock(c call) string {
+	var r struct {
+		BlockID string `json:"block_id"`
+	}
+	_ = json.Unmarshal([]byte(c.Payload), &r)
+	return r.BlockID
+}
+
+// checkHovers checks the client's calls got against the reference's,
+// which answered every hover at once: got must be ref with some hovers
+// left out (so in the same order, none moved past another call, none
+// made up, no drag sent as one), and each pane's last hover in ref,
+// when nothing else was sent to that pane after it, must be got's last
+// for that pane too: a program ends up with the pointer's last place.
+func checkHovers(got, ref []call) error {
+	i := 0
+	for _, g := range got {
+		for i < len(ref) && ref[i] != g {
+			if !isHover(ref[i]) {
+				return fmt.Errorf("call %v sent out of order (reference has %v first)", g, ref[i])
+			}
+			i++
+		}
+		if i == len(ref) {
+			return fmt.Errorf("call %v isn't in the reference's, in order", g)
+		}
+		i++
+	}
+	last := func(calls []call) map[string]call {
+		m := map[string]call{}
+		for _, c := range calls {
+			if b := callBlock(c); b != "" && c.Method == "block.event" {
+				m[b] = c
+			}
+		}
+		return m
+	}
+	gl := last(got)
+	for b, c := range last(ref) {
+		if isHover(c) && gl[b] != c {
+			return fmt.Errorf("%s's last hover is %v, the reference's %v", b, gl[b], c)
+		}
+	}
+	return nil
+}
+
+// withoutHover is calls without the block.events of motion with no
+// button held.
+func withoutHover(calls []call) []call {
+	var out []call
+	for _, c := range calls {
+		if isHover(c) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }

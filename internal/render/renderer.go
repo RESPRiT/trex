@@ -86,14 +86,30 @@ func (r *Renderer) Enter() error {
 
 // mouseOn turns on mouse reporting as tmux does with its mouse option on:
 // presses, releases and the wheel (1000), and motion while a button is
-// held (1002), in SGR's encoding (1006). Never motion without a button
-// (1003): tmux turns that on while a pane's program asks for it, which
-// trex doesn't do yet, so such a program gets no hover events. mouseOff
-// undoes it, 1003 included.
+// held (1002), in SGR's encoding (1006). Motion without a button (1003)
+// is added and taken away at runtime (MouseMotion), while a program asks
+// for it, as tmux does. mouseOff undoes it all, 1003 included.
 const (
 	mouseOn  = "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
 	mouseOff = "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l"
+	// motionOn adds motion without a button to mouseOn's reports;
+	// motionOff takes it away and sets mouseOn's again, since a terminal
+	// keeps one tracking mode, which ?1003l turns off whatever it was
+	// (xterm does: tmux too sends the whole set again).
+	motionOn  = "\x1b[?1003h"
+	motionOff = "\x1b[?1003l" + mouseOn
 )
+
+// MouseMotion is the sequence that adds (on) or takes away motion
+// without a button held (1003) to the mouse reporting mouseOn turned on:
+// sent with Send between frames, only while the mouse is on. Leave's
+// mouseOff turns 1003 off too, and Enter never turns it on.
+func MouseMotion(on bool) []byte {
+	if on {
+		return []byte(motionOn)
+	}
+	return []byte(motionOff)
+}
 
 // MouseReporting is the sequence that turns the outer terminal's mouse
 // reporting on or off at runtime, as Enter and Leave do: sent with Send

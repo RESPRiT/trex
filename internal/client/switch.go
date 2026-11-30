@@ -384,6 +384,7 @@ func (c *Client) switchTo(session string, v *rex.View) {
 	log.Printf("switch: from %s (%s) to %s (%s)", old.view.Label, old.session, v.Label, session)
 	c.abandonGesture(nil) // the releases it owes go to the old session's panes
 	c.mouse.stale = nil
+	c.mouse.hover.waiting = nil // the old session's pane's
 	if lp := c.luaPrompt; lp == nil || lp.ov != c.overlay {
 		c.clearOverlay(c.overlay) // a Rex Lua prompt is the connection's: it stays
 	}

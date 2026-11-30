@@ -786,8 +786,20 @@ go up). If the terminal loses focus mid-gesture, or a button's release
 never arrived, the program is sent the releases it is owed, and so it
 is when trex ends with a button held. With shift,
 the left button reaches a program without the shift, because Rex keeps
-shift+left for a selection of its own. Programs get no hover events
-(motion with no button held): trex doesn't ask the terminal for them.
+shift+left for a selection of its own. Hover (motion with no button
+held) works as in tmux 3.8: while a program in any pane of the window
+shown asks for every motion (mode 1003), trex asks your terminal for it
+too, and turns it off again when none does and when it leaves. Hover
+goes to the program under the pointer, focused or not, if that program
+asks for it, and to nobody over a border, the status line or a pane in
+copy mode, or while a prompt or the pane numbers show. It focuses
+nothing and never makes trex's window the session's; as tmux counts
+motion as use, a hover that reaches a program takes the panes shown
+under `window-size latest` when another client has them (see below).
+Differences from tmux: a pane hidden by another's zoom counts only if
+trex still has its screen; a hover over a border, the status line or a
+pane that doesn't want it takes nothing; and a hover on the cell of the
+last mouse event isn't sent again.
 The wheel up over a pane whose program has mouse reporting off enters
 copy mode there (without focusing it) and further notches scroll five
 lines each, focusing it; scrolling back down to the bottom leaves copy
@@ -1179,7 +1191,8 @@ Panes follow the client used last, like tmux's `window-size latest`:
 trex takes the panes it shows, so they take its size, when it attaches
 and when you use it: typing or pasting into a pane, clicking or
 turning the wheel over one (when that focuses it or reaches its
-program), or running a trex
+program), moving the pointer over a program that asks for every
+motion (above), or running a trex
 command that changes what is shown (from a key binding or the command
 prompt): a window switch, such as `prefix n`, takes the window it
 switches to at once, and a command the server carries out takes what

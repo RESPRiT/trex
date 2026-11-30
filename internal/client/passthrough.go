@@ -21,6 +21,7 @@ type outKind uint8
 
 const (
 	outMouse     outKind = iota // mouse reporting on or off (setMouse)
+	outMotion                   // motion without a button on or off (syncMotion), after outMouse
 	outClipboard                // OSC 52 from a program's copy (#30)
 	outTitle                    // the outer terminal's title (#31)
 	outBell                     // a bell (#32)
@@ -31,6 +32,8 @@ func (k outKind) String() string {
 	switch k {
 	case outMouse:
 		return "mouse"
+	case outMotion:
+		return "motion"
 	case outClipboard:
 		return "clipboard"
 	case outTitle:
@@ -95,7 +98,7 @@ func (c *Client) closeOutbox() {
 }
 
 // flushOOB sends the queued sequences that are due at now, at most one
-// per kind, in kind order (mouse, clipboard, title, bell), with c.r.Send. draw
+// per kind, in kind order (mouse, motion, clipboard, title, bell), with c.r.Send. draw
 // calls it between building a frame and drawing it, so a sequence never
 // lands inside a frame. A kind not yet due stays queued, and one timer is
 // armed for the earliest of them, which sets dirty so that a frame sends
@@ -117,6 +120,11 @@ func (c *Client) flushOOB(now time.Time) error {
 		if seq == nil || now.Before(o.notBefore[k]) {
 			continue
 		}
+		if k == outMotion && o.seq[outMouse] != nil {
+			// Mouse reporting not yet sent (or to be tried again) would
+			// set a tracking mode over 1003's: motion goes after it.
+			continue
+		}
 		o.drop(k)
 		o.sent[k] = now
 		err := c.r.Send(seq)
@@ -125,6 +133,8 @@ func (c *Client) flushOOB(now time.Time) error {
 			c.titleFlushed(seq, err, now)
 		case outMouse:
 			c.mouseFlushed(seq, err, now)
+		case outMotion:
+			c.motionFlushed(seq, err, now)
 		}
 		if err != nil {
 			c.invalidate()
@@ -137,6 +147,9 @@ func (c *Client) flushOOB(now time.Time) error {
 	// What is still queued (or queued again) is not yet due.
 	var next time.Time
 	for k := range numOutKinds {
+		if k == outMotion && o.seq[outMouse] != nil {
+			continue // it waits for outMouse, whose own time counts
+		}
 		if nb := o.notBefore[k]; o.seq[k] != nil && (next.IsZero() || nb.Before(next)) {
 			next = nb
 		}

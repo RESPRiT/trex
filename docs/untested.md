@@ -201,3 +201,16 @@ Edge cases deliberately left untested, grouped by package or feature, each with 
 - A shell that inherits `$REX_BLOCK` outside any pane (a detached job, an ssh session started from a pane with SendEnv): refused only if that block is still open on the server trex connects to; covered on the fake server only.
 - target.resolve's answer for a real pane's `$REX_BLOCK`, and for a block that is closing (documented as not_found): only the fake server's, which follows llms.txt.
 - Attaching from inside a pane with `$REX_BLOCK` unset, to the pane's own session: trex is then drawn inside itself; not tried live.
+
+## Hover (motion without a button)
+
+- Hover against a live Rex server: only the fake ran; that the server takes `{"action":"motion","x","y"}` with no `button` and no `buttons` and encodes it for a 1003 program is assumed from how drags are sent.
+- A real terminal's handling of `?1003l` followed by `?1000h?1002h?1006h` (MouseMotion(false)): only the bytes are tested, not that a terminal goes back to button-motion reports.
+- A pane hidden by another pane's zoom, or a minimized floating pane, asking for 1003: tmux counts zoom-hidden panes (measured); trex counts only panes it has a ready mirror of, which wasn't checked for those.
+- A program turning 1003 on or off inside a long synchronized update: the frame that would send the change waits for the hold to end (handleChunk), not tested.
+- A hover waiting (sendHover) while its pane closes before the answer: dropped by hoverWanted (not shown), tested only for a window switch, a zoom, copy mode and the program turning 1003 off.
+- Motion with no button while trex believes a button is held (a lost release): dropped until the next press; not tested (TODO in handleMouse).
+- A waiting hover whose pane moves or resizes before it goes: it keeps the cell from when the pointer moved (TODO at hoverAnswered); not tested.
+- A refused hover whose async error was dropped (AsyncErrs full): its answer counts a refusal still to come (hoverOut.swallow), so the next block.event refusal is logged rather than shown; not tested.
+- Hover under window-size latest in a window another client sizes larger or smaller (Outside layout): the take goes through use as for the wheel; only the plain take is tested.
+- A session switch with a hover waiting: dropped in switchTo, not tested.
