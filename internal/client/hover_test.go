@@ -176,8 +176,8 @@ func TestLeaveTurnsMotionOff(t *testing.T) {
 // Hover goes to the program under the pointer, active pane or not, if it
 // asks for every motion: not to one that asks for buttons only, not over
 // a border or the status line, not to a pane in copy mode, not while a
-// prompt or the pane numbers show, and not twice for one cell. It draws nothing, and
-// leaves a pending prefix pending.
+// prompt or the pane numbers show, and not twice for one cell. It draws nothing,
+// owes no echo, and leaves a pending prefix pending.
 func TestHoverForwarded(t *testing.T) {
 	c, rec := mouseClient(t)
 	setMode(t, c, "b2", modeAny)
@@ -190,6 +190,9 @@ func TestHoverForwarded(t *testing.T) {
 	checkCalls(t, "over b2", rec.calls, mouseCall(t, "b2", "mouse", map[string]any{"action": "motion", "x": 4, "y": 3}))
 	if c.dirty {
 		t.Errorf("a hover marked the frame")
+	}
+	if c.echo.owed != 0 {
+		t.Errorf("a hover owes an echo: %+v", c.echo) // only presses do (echoState)
 	}
 	rec.calls = nil
 	hover(c, 25, 3)

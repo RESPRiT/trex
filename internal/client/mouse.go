@@ -1051,6 +1051,9 @@ func (c *Client) sendMouseAt(me *mouseEvent, x, y int) {
 		g.exitCalls = append(g.exitCalls, p) // for leave to send, bounded
 	default:
 		c.link.Go("block.event", p)
+		if me.Kind == keys.MouseDown && !me.wheel() {
+			c.forwarded(me.Target)
+		}
 	}
 }
 

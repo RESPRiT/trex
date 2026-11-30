@@ -231,6 +231,7 @@ func (c *Client) sendPaste(block, text string) {
 	for _, part := range pasteParts(text, budget) {
 		c.link.Go("block.event", pastePayload(c.session, block, part))
 	}
+	c.forwarded(block)
 }
 
 func pastePayload(session, block, text string) map[string]any {
@@ -448,4 +449,7 @@ func (c *Client) sendKey(k uv.Key) {
 	// to a function calling rex.session focus_window, typed in trex.
 	c.assertWin()
 	c.link.Go("client.key", map[string]any{"session_id": c.session, "key": ev})
+	// TODO: with no focused block this opens a window for block "",
+	// which no output matches: harmless, but it drops the echoes owed.
+	c.forwarded(c.focused())
 }

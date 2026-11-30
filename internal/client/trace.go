@@ -37,10 +37,11 @@ package client
 //	                                            q from the stream read to the loop taking it
 //	dirty   why=<cause>                         the loop first saw a frame needed; cause is what the loop last
 //	                                            handled: start|input|out|out-f|sev|reply|timer|posted|opened|winch|asyncerr|reconnect|links
-//	wait    why=gap d=<ns>                      a frame deferred by frame pacing (frameGap) for d
+//	wait    why=gap d=<ns>                      a frame deferred by frame pacing (frameGap) for d; an echo
+//	                                            can cut the wait short: its frame says echo=1
 //	wait    why=hold f=0|1                      a pane's output held by its program (mode 2026): no frame for it
 //	frame   lat=<ns> drain=<ns> dn=<n> cut=0|1 build=<ns> style=<ns> styles=<n> oob=<ns> write=<ns>
-//	        bytes=<n> rows=<n> full=0|1 read=<n> gc=<n> alloc=<bytes>
+//	        bytes=<n> rows=<n> full=0|1 read=<n> gc=<n> alloc=<bytes> [echo=1]
 //	                                            a frame, timed at its start: lat from dirty to the start; drain the time
 //	                                            spent handling ready input once it was due, over dn items, cut=1 if drainMax
 //	                                            ended that; build the time building it (draw minus oob and write);
@@ -49,7 +50,8 @@ package client
 //	                                            write the frame's write to the terminal, bytes its size; rows the rows
 //	                                            the renderer compared as changed; full=1 for a full redraw; read the pane
 //	                                            rows read from libghostty; gc the GC cycles and alloc the bytes allocated
-//	                                            since the last frame
+//	                                            since the last frame; echo=1 if the pacing would have
+//	                                            deferred it but an input's echo (echoState) drew it at once
 //	end                                         the trace ended (detach or exit)
 
 import (
@@ -106,6 +108,7 @@ type tracer struct {
 	drained int       // items handled while a frame was due
 	drain   time.Duration
 	cut     bool
+	echo    bool          // the frame is drawn at once for an echo (echoState)
 	styleNs time.Duration // style expansion in this frame
 	oobNs   time.Duration
 	rows    uint64 // PaneDrawer rows read, as of the last frame
@@ -419,9 +422,13 @@ func (c *Client) traceFrame(start, end, dirtyAt time.Time) {
 	l.d("drain", tr.drain).i("dn", int64(tr.drained)).b("cut", tr.cut).
 		d("build", end.Sub(start)-tr.oobNs-st.Write).d("style", tr.styleNs).i("styles", int64(c.styleExpands-tr.expands)).
 		d("oob", tr.oobNs).d("write", st.Write).i("bytes", int64(st.Bytes)).i("rows", int64(st.Rows)).b("full", st.Full).
-		u("read", rows-tr.rows).u("gc", gc-tr.gcLast[0]).u("alloc", alloc-tr.gcLast[1]).end()
+		u("read", rows-tr.rows).u("gc", gc-tr.gcLast[0]).u("alloc", alloc-tr.gcLast[1])
+	if tr.echo {
+		l.b("echo", true)
+	}
+	l.end()
 	tr.rows, tr.expands, tr.gcLast = rows, c.styleExpands, [2]uint64{gc, alloc}
-	tr.styleNs, tr.oobNs, tr.drain, tr.drained, tr.cut = 0, 0, 0, 0, false
+	tr.styleNs, tr.oobNs, tr.drain, tr.drained, tr.cut, tr.echo = 0, 0, 0, 0, false, false
 }
 
 // traceLink is a link that traces its requests (req, sent, resp). setLink

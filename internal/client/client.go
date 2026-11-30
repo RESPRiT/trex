@@ -75,6 +75,9 @@ type paneState struct {
 	// motion says the program asks for every motion (1003), as the
 	// mirror stood when its output was last applied (paneMotion).
 	motion bool
+	// lastOut and prevOut are when the pane's output last changed
+	// something shown and left it not held, and the time before (echoed).
+	lastOut, prevOut time.Time
 }
 
 // opened goes on an unbuffered channel. A stream's reader sends it before
@@ -319,6 +322,8 @@ type Client struct {
 	// exitFocus is the session.focus_window finish owes at a clean exit,
 	// for leave to send first (leaveFocus), or nil.
 	exitFocus map[string]any
+	// echo is the input whose echo the loop draws at once (see loop).
+	echo echoState
 
 	postMu sync.Mutex
 	posted []func()
@@ -743,7 +748,98 @@ var (
 	// before it draws a frame that is due: what arrives together is drawn
 	// together, but a stream that never pauses still gets its frames.
 	drainMax = 2 * time.Millisecond
+	// echoWindow is how long after a key, paste or mouse press is
+	// forwarded to a block its output may be the echo, drawn without
+	// pacing (see echoState). Zero gives the pacing without echoes.
+	echoWindow = time.Second
+	// echoOwedMax caps the echoes owed (echoState.owed): a run of keys
+	// that print nothing, a password say, banks at most this many
+	// frames drawn without pacing.
+	echoOwedMax = 4
 )
+
+// echoState is the input whose echo the loop draws at once, without
+// pacing (see loop). block got owed forwarded keys, pastes or mouse
+// presses (at most echoOwedMax) that no echo frame has answered yet, the
+// last of them less than echoWindow before until. Output from block is
+// an echo if, in that window, it changes something shown and leaves the
+// pane not held (mode 2026), and the pane isn't printing continuously:
+// its last two such outputs before it came less than frameGap apart and
+// the later less than frameGap ago (echoed). One output within the gap,
+// a spinner's tick or the last key's echo, doesn't make it continuous.
+// dirty says an echo waits for its frame. Keys
+// typed faster than the round trip are each owed their echo. The frame
+// that shows it, if it counts for the pacing (drawFrame), pays one
+// owed echo, and sets lastFrame like any frame, so what comes after it
+// is paced from it.
+//
+// So each forwarded input draws at most one frame without pacing, at
+// most echoOwedMax are banked, and none is drawn while the block prints
+// continuously (its own flood, or a run of synchronized updates, is
+// paced as before: its output there is no echo), nor for a chunk that
+// starts a synchronized update (the update's end is the echo). Another pane's output never makes an echo wait; an
+// echo's frame shows whatever else is pending.
+//
+// Wheel events don't open the window: a trackpad sends dozens a second,
+// and a pager scrolled by them would draw a frame for each notch where
+// the pacing coalesces them; a key's echo is what typing feels.
+//
+// TODO: an echo the server splits across stream messages that don't
+// arrive together draws its first piece at once and the rest frameGap
+// later (the first piece's frame paid the owed echo, so the second is
+// paced). With another pane printing, main's pacing usually drew both
+// together: on the fake server at a 0.5 ms split, the half-drawn line
+// showed for 49 of 49 keys against 3 of 49 before echoes, in review's
+// workload (a key every 100 ms, a pane printing every 10 ms). A paste
+// echoed in many chunks shows the same: in a 64 KB paste the mark
+// waited 5.75 ms every time, against a p50 of 3.8 ms and a max of 7.4 ms
+// before echoes. tmux draws on arrival, so it shows the half line too.
+// A refinement: wait up to drainMax for more from block after an echo
+// that leaves a line partly redrawn.
+//
+// TODO: in a tight bunch of echoes (each less than frameGap after the
+// last), the third and later are paced: the pane is then continuous.
+//
+// TODO: output of the target that comes between a key and its echo (a
+// spinner's tick, say) is taken for the echo and pays for it, so the
+// echo after it is paced if no other key is owed.
+//
+// TODO: an echo chunk that changes nothing visible (a cursor already
+// shown) draws an empty frame, which doesn't count, so the echo stays
+// owed and the window open.
+type echoState struct {
+	block string
+	until time.Time
+	owed  int
+	dirty bool
+}
+
+// forwarded notes that input went to block: its echo is drawn at once.
+//
+// TODO: input to another block discards the echoes owed to the first,
+// whose echoes are then paced (typing in one pane, clicking another).
+//
+// TODO: echoes banked in a window that ran out come back with the next
+// key; resetting owed here once until has passed would tighten the
+// bound to the keys of one window.
+func (c *Client) forwarded(block string) {
+	if block != c.echo.block {
+		c.echo = echoState{block: block}
+	}
+	c.echo.owed = min(c.echo.owed+1, echoOwedMax)
+	c.echo.until = time.Now().Add(echoWindow)
+}
+
+// echoed notes that ps, block's pane, changed something shown at now
+// and isn't held: an echo unless the pane prints continuously
+// (echoState).
+func (c *Client) echoed(block string, ps *paneState, now time.Time) {
+	continuous := ps.lastOut.Sub(ps.prevOut) < frameGap && now.Sub(ps.lastOut) < frameGap
+	ps.prevOut, ps.lastOut = ps.lastOut, now
+	if !continuous && block == c.echo.block && c.echo.owed > 0 && now.Before(c.echo.until) {
+		c.echo.dirty = true
+	}
+}
 
 // loop runs the client until it quits. When it returns, everything off the
 // loop is told to stop (stopReconnect); cleanup then closes what the
@@ -753,7 +849,9 @@ var (
 // Once something marks the frame dirty, the loop handles whatever else
 // is ready (for at most drainMax), then draws, unless the last frame
 // that wrote anything ended less than frameGap before the change: then
-// it draws frameGap after the change (see frameGap). A frame that writes nothing (nothing shown
+// it draws frameGap after the change (see frameGap). The echo of input
+// is the exception (echoState): it is drawn at once (after the drain),
+// whenever the last frame was. A frame that writes nothing (nothing shown
 // changed) doesn't count, so it delays no frame after it (a pane's
 // synchronized update starts with one), unless the frame before wrote
 // nothing too: output that keeps changing nothing shown is paced like
@@ -784,7 +882,14 @@ func (c *Client) loop(winch, stop <-chan os.Signal) error {
 			}
 			due := c.dirtyAt
 			if c.dirtyAt.Sub(c.lastFrame) < frameGap {
-				due = c.dirtyAt.Add(frameGap)
+				if !c.echo.dirty {
+					due = c.dirtyAt.Add(frameGap)
+				} else if c.tr != nil {
+					// TODO: a key to another block during the drain
+					// clears echo.dirty (forwarded), so the frame is
+					// paced yet its trace line says echo=1.
+					c.tr.echo = true
+				}
 			}
 			if wait := due.Sub(now); wait > 0 {
 				if !armed {
@@ -917,6 +1022,8 @@ func (c *Client) drawFrame() error {
 	}
 	c.dirty = false
 	c.dirtyAt = time.Time{}
+	echo := c.echo.dirty
+	c.echo.dirty = false
 	if err := c.draw(); err != nil {
 		if !terminalGone(err) {
 			return err
@@ -936,6 +1043,11 @@ func (c *Client) drawFrame() error {
 	}
 	if wrote || c.emptyRun >= 2 {
 		c.lastFrame = now
+		if echo {
+			if c.echo.owed--; c.echo.owed <= 0 {
+				c.echo = echoState{}
+			}
+		}
 	}
 	if c.tr != nil {
 		c.traceFrame(start, now, dirtyAt)
@@ -2233,6 +2345,9 @@ func (c *Client) handleChunk(ch chunk) {
 		return
 	}
 	c.dirty = true
+	if !held(ps.p, now) {
+		c.echoed(ch.block, ps, now)
+	}
 }
 
 // Pacing for reopening failed blocks. Variables so tests can name them.
