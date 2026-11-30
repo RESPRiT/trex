@@ -61,6 +61,8 @@ import (
 //     status line's row and colours (statusopts.go).
 //   - pane-border-style, pane-active-border-style: the borders' styles
 //     (draw.go, frameBorders).
+//   - pane-border-indicators: colour and both split the line between
+//     two panes (layout's ActiveBorder); arrows aren't drawn.
 //   - display-panes-time, display-panes-colour,
 //     display-panes-active-colour: display-panes (displaypanes.go); a
 //     colour trex can't draw (a format, an X11 name) is the default's.

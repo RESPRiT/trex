@@ -16,7 +16,14 @@ var updateNoFloat = flag.Bool("update-nofloat", false, "rewrite testdata/floats/
 
 // Views without floating layers draw byte for byte as before floating
 // layers were drawn: the goldens were made by main at 5171338, from the
-// same scenes, through the renderer.
+// same scenes, through the renderer. Each scene is drawn with
+// pane-border-indicators off: main coloured the whole line between two
+// panes as the focused pane's, which off still does, where the default
+// (colour) now gives each pane half of it, as tmux does (layout's
+// ActiveBorder; TestBorderHalves has the frames). The default's frame
+// differs from off's only in the styles of border cells (checked
+// below), and does differ where two tiled panes have a line between
+// them.
 func TestNoFloatFramesUnchanged(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -66,13 +73,35 @@ func TestNoFloatFramesUnchanged(t *testing.T) {
 				c.panes[b] = &paneState{p: modePane(t, b, "wide 世界 text\r\nsecond\x1b[31m red\x1b[m")}
 			}
 			tc.set(t, c)
+			colour, err := c.frame()
+			if err != nil {
+				t.Fatal(err)
+			}
+			colour = &render.Frame{W: colour.W, H: colour.H, Cells: append([]render.Cell(nil), colour.Cells...)}
+			mustRun(t, c, "set -g pane-border-indicators off")
 			f, err := c.frame()
 			if err != nil {
 				t.Fatal(err)
 			}
+			differ := 0
+			for y := 0; y < f.H; y++ {
+				for x := 0; x < f.W; x++ {
+					a, b := colour.At(x, y), f.At(x, y)
+					if a == b {
+						continue
+					}
+					a.Style = b.Style
+					if a != b || !c.lay.IsBorder(x, y) || !c.lay.Area.Contains(x, y) {
+						t.Errorf("(%d,%d): colour %+v, off %+v: not a border's style alone", x, y, colour.At(x, y), b)
+					}
+					differ++
+				}
+			}
+			if two := len(c.lay.Panes) == 2 && c.lay.Shown(c.view.Windows[0].FocusedBlockID); two != (differ > 0) {
+				t.Errorf("two tiled panes %v, %d cells differ from off", two, differ)
+			}
 			var out bytes.Buffer
-			r := render.New(&out)
-			if err := r.Draw(f); err != nil {
+			if err := render.New(&out).Draw(f); err != nil {
 				t.Fatal(err)
 			}
 			file := filepath.Join("testdata", "floats", "nofloat-"+tc.name+".golden")

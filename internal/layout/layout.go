@@ -570,9 +570,68 @@ func (res *Result) BorderRune(x, y int) rune {
 }
 
 // Adjacent reports whether the border cell (x, y) touches pane rect r,
-// including diagonally, so the focused pane's border can be highlighted.
+// including diagonally (see ActiveBorder for which cells are drawn as
+// the active pane's).
 func Adjacent(r Rect, x, y int) bool {
 	return x >= r.X-1 && x <= r.X+r.W && y >= r.Y-1 && y <= r.Y+r.H
+}
+
+// ActiveBorder reports whether the border cell (x, y) of r's tiled
+// layer, its outer border (OuterBorder) included, is the active pane's,
+// drawn in pane-active-border-style, when the pane at focus is active,
+// as tmux 3.8 colours borders (measured from its screen at even and odd
+// sizes, status line on top, at the bottom or off; the rule is the same
+// relative to the pane area):
+//
+//   - halves (pane-border-indicators colour, the default, or both) with
+//     exactly two tiled panes: a cell of the line between them, or of
+//     its continuation across the outer border, is the first pane's
+//     (left or above) for the first len/2+1 cells of the line (len its
+//     cells, len/2 rounded down), the second pane's for the rest and the
+//     outer border's cell: the first pane has the top (or left) part,
+//     one cell more than half at an even length, the larger part at an
+//     odd one. A cell off that line (the outer border's) is the pane's
+//     where it touches it, as below.
+//   - otherwise a cell touching the pane, diagonally too (Adjacent),
+//     except a ┼ diagonally above-left of the pane's top-left cell.
+//     That exception approximates tmux: at a four-way crossing its
+//     choice follows the order the panes were created (in a 2x2 grid
+//     the newest pane, sometimes the second newest too, goes without
+//     the ┼, wherever it sits), which a Rex view doesn't give. The rule
+//     matches the usual build order (splitting right and down, tiled
+//     layouts) and misses some others (docs/untested.md).
+func (r *Result) ActiveBorder(focus Rect, x, y int, halves bool) bool {
+	if halves {
+		if l, ok := r.twoPaneLine(); ok {
+			ln := l.Line
+			if l.Vertical() && x == ln.X && y >= ln.Y && y <= ln.Y+ln.H {
+				return (y-ln.Y <= ln.H/2) == (focus.X < ln.X)
+			}
+			if !l.Vertical() && y == ln.Y && x >= ln.X && x <= ln.X+ln.W {
+				return (x-ln.X <= ln.W/2) == (focus.Y < ln.Y)
+			}
+		}
+	}
+	if !Adjacent(focus, x, y) {
+		return false
+	}
+	return x != focus.X-1 || y != focus.Y-1 || r.BorderRune(x, y) != '┼'
+}
+
+// twoPaneLine is the line between r's tiled panes when there are
+// exactly two, and one line: a view placing a block twice can leave a
+// line beside no second pane, and then no line is split in halves.
+func (r *Result) twoPaneLine() (Border, bool) {
+	if len(r.lines) != 1 {
+		return Border{}, false
+	}
+	n := 0
+	for _, p := range r.Panes {
+		if !p.Floating {
+			n++
+		}
+	}
+	return r.lines[0], n == 2
 }
 
 // Border is one split's border line in a computed layout: the line of

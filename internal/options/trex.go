@@ -53,6 +53,11 @@ var trexOptions = map[string]struct {
 	// The borders' styles (internal/client/draw.go, frameBorders).
 	"pane-border-style":        {},
 	"pane-active-border-style": {},
+	// Which border cells are the active pane's (internal/layout's
+	// ActiveBorder): colour and both split the line between two panes
+	// in halves.
+	// TODO: arrows and both don't draw tmux's arrow markers.
+	"pane-border-indicators": {},
 	// Whose size panes take (internal/client's claimMode): latest, or
 	// manual, where trex takes no panes; not largest or smallest.
 	// TODO: a value tmux doesn't have gets the same refusal, where tmux

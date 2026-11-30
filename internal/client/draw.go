@@ -33,24 +33,34 @@ var (
 )
 
 // borderStyles are the styles of a frame's borders: inactive, and the
-// active pane's.
-type borderStyles struct{ normal, active render.Style }
+// active pane's; halves is set when the line between two tiled panes
+// is split between them (pane-border-indicators colour or both: see
+// layout.Result.ActiveBorder).
+type borderStyles struct {
+	normal, active render.Style
+	halves         bool
+}
 
 // frameBorders are the borders' styles for a frame, from
 // pane-border-style and pane-active-border-style as styleOpt has them
 // (each expanded once a frame if it has a format, for the focused pane),
-// trex's own while unset.
+// trex's own while unset, and whether pane-border-indicators splits the
+// line between two panes.
 //
 // TODO: tmux expands pane-border-style for each pane, so a format
 // reading the pane's state (pane_in_mode) colours each pane's border
 // its own way; trex expands both for the focused pane only.
+//
+// TODO: pane-border-indicators arrows and both draw arrows on the
+// active pane's borders in tmux; trex takes only their colouring.
 func (c *Client) frameBorders() borderStyles {
 	if tr := c.tr; tr != nil {
 		defer func(t0 time.Time) { tr.styleNs += time.Since(t0) }(time.Now())
 	}
 	c.liveStyleOpt(&c.borderOpt)
 	c.liveStyleOpt(&c.activeOpt)
-	return borderStyles{c.borderOpt.or(styleBorder), c.activeOpt.or(styleBorderActive)}
+	ind := c.opt.String("pane-border-indicators")
+	return borderStyles{c.borderOpt.or(styleBorder), c.activeOpt.or(styleBorderActive), ind == "colour" || ind == "both"}
 }
 
 // draw builds a frame, queues the title if it changed (queueTitle), sends
@@ -197,7 +207,7 @@ func (c *Client) drawLayout(f *render.Frame, win *rex.Window) (focusInfo, error)
 				continue
 			}
 			st := bs.normal
-			if focusRect != nil && tiled > 1 && layout.Adjacent(*focusRect, x, y) {
+			if focusRect != nil && tiled > 1 && c.lay.ActiveBorder(*focusRect, x, y, bs.halves) {
 				st = bs.active
 			}
 			f.Set(x, y, render.Cell{Text: string(c.lay.BorderRune(x, y)), Width: 1, Style: st})
@@ -221,9 +231,11 @@ func (c *Client) drawLayout(f *render.Frame, win *rex.Window) (focusInfo, error)
 // client sized it: layout.Within), its outer border down its right edge
 // and along its bottom edge, joined to the borders between its panes by
 // BorderRune, and the fill outside it, as tmux 3.8 draws them. A cell of
-// the border is in the active style where it touches the focused tiled
-// pane (focusRect), even with one pane, as tmux colours it; elsewhere
-// in the border style; the fill in the border style too (bs).
+// the border is in the active style where it is the focused tiled
+// pane's (focusRect, layout.Result.ActiveBorder: where it touches the
+// pane, even with one pane, and with two the line between them carried
+// across it goes to the second, as tmux colours it); elsewhere in the
+// border style; the fill in the border style too (bs).
 //
 // TODO: a floating pane's box flush with the window's right or bottom
 // edge doesn't join the outer border (┐│ side by side, not one line).
@@ -238,7 +250,7 @@ func (c *Client) drawOutside(f *render.Frame, focusRect *layout.Rect, bs borderS
 			return
 		}
 		st := bs.normal
-		if focusRect != nil && layout.Adjacent(*focusRect, x, y) {
+		if focusRect != nil && c.lay.ActiveBorder(*focusRect, x, y, bs.halves) {
 			st = bs.active
 		}
 		f.Set(x, y, render.Cell{Text: string(c.lay.BorderRune(x, y)), Width: 1, Style: st})
@@ -382,6 +394,11 @@ func (c *Client) drawFloat(f *render.Frame, win *rex.Window, fl *layout.Float, c
 			if !in.IsBorder(x, y) {
 				continue
 			}
+			// tmux 3.8 has no splits inside a floating pane (its
+			// split-window beside a float makes another float, boxed on
+			// its own, measured), so these keep trex's rule: a cell
+			// touching the focused pane, diagonals included, the line
+			// between two panes not split in halves.
 			bst := bs.normal
 			if focusRect != nil && len(in.Panes) > 1 && layout.Adjacent(*focusRect, x, y) {
 				bst = bs.active

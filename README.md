@@ -135,10 +135,23 @@ focus warning (`focus: hidden pane`) does the same, for as long as it
 holds, hiding the pane row and any cursor under it.
 
 The borders between panes follow `pane-border-style`, and where they
-touch the focused pane `pane-active-border-style` (by tmux's rule for
-which cells those are), as do a floating pane's box and, while another
-client sizes the window, its outer border and the dots outside it (in
-`pane-border-style`). Their `fg=`, `bg=` and attributes are drawn, a
+are the focused pane's `pane-active-border-style`, by tmux's rules for
+which cells those are, as far as trex can follow them. With exactly two tiled panes and
+`pane-border-indicators` `colour` (the default) or `both`, each pane
+has only its part of the line between them: of a line n cells long,
+the left or top pane has the first n/2+1 (n/2 rounded down), the other
+the rest, and the line's cell in the outer border when another client
+sizes the window. Otherwise, and with `off` or `arrows`, a cell is the
+pane's where it touches it, diagonally too. Unlike tmux: at a `┼`
+where four panes meet, tmux leaves out a pane chosen by the order the
+panes were created, which trex can't see, so trex approximates it by
+leaving out the pane below and right of the `┼` (right for the usual
+order of splits, not for every one); trex draws no arrows for `arrows`
+and `both`; and inside a floating layer (tmux's floating panes have no
+splits) a border is the focused pane's wherever it touches it. The two
+styles also colour a floating pane's box (active while it holds the
+focused pane) and, while another client sizes the window, its outer
+border and the dots outside it (in `pane-border-style`). Their `fg=`, `bg=` and attributes are drawn, a
 colour not named being the terminal's, as in tmux. Each is read as
 `status-style` is: one with a format is expanded each time a frame is
 drawn (for the focused pane), and one trex can't take whole isn't
@@ -475,8 +488,8 @@ pointer had left the terminal: the program gets its release, a
 copy-mode drag stops where it was; `-mouse=false` keeps it off whatever
 config files say, and `set -gu mouse` goes back to that), and the
 status line's `status`, `status-position`, `status-style`, `status-bg`
-and `status-fg`, and the borders' `pane-border-style` and
-`pane-active-border-style` (below). `mode-keys` takes only `vi` and `renumber-windows` only `on`;
+and `status-fg`, and the borders' `pane-border-style`,
+`pane-active-border-style` and `pane-border-indicators` (below). `mode-keys` takes only `vi` and `renumber-windows` only `on`;
 another value is logged and ignored. A value trex refuses says why on the status line
 (`mode-keys: trex has vi keys only`); the rest of tmux's options are
 kept with no effect, silently. `show-options` (`show`) shows them as

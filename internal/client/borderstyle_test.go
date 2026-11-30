@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/RESPRiT/trex/internal/layout"
@@ -28,8 +29,8 @@ func threePanes(t *testing.T, c *Client) {
 func ptr[T any](v T) *T { return &v }
 
 // checkBorders checks every tiled border cell of f: in active where it
-// touches the focused pane (trex's rule, as tmux's), else in normal; and
-// that both occur.
+// is the focused pane's (layout's ActiveBorder, tmux's rule), else in
+// normal; and that both occur.
 func checkBorders(t *testing.T, c *Client, f *render.Frame, normal, active render.Style) {
 	t.Helper()
 	var focus layout.Rect
@@ -45,7 +46,7 @@ func checkBorders(t *testing.T, c *Client, f *render.Frame, normal, active rende
 			if !c.lay.IsBorder(x, y) {
 				continue
 			}
-			on := layout.Adjacent(focus, x, y)
+			on := c.lay.ActiveBorder(focus, x, y, true)
 			want := map[bool]render.Style{false: normal, true: active}[on]
 			if got := f.At(x, y).Style; got != want {
 				t.Fatalf("border (%d,%d): %+v, want %+v", x, y, got, want)
@@ -279,5 +280,60 @@ func TestBorderStyleExpansionsPerFrame(t *testing.T) {
 	mustFrame(t, c3)
 	if d := c3.styleExpands - n; d != 2 {
 		t.Errorf("floats: %d expansions in a frame, want 2", d)
+	}
+}
+
+// Two panes side by side: the focused one has its part of the line
+// between them, as tmux 3.8 colours it (pane-border-indicators colour,
+// the default: the left pane the top len/2+1 cells); off gives it the
+// whole line, and setting the option redraws.
+func TestBorderHalves(t *testing.T) {
+	c, _ := testClient(t, "")
+	addDrawer(t, c)
+	c.w, c.h = 40, 10
+	c.applyView()
+	col := func() string {
+		f := mustFrame(t, c)
+		var b strings.Builder
+		for y := 0; y < c.lay.Area.H; y++ {
+			cell := f.At(20, y)
+			switch {
+			case cell.Text != "│":
+				b.WriteString("?")
+			case cell.Style == styleBorderActive:
+				b.WriteString("A")
+			case cell.Style == styleBorder:
+				b.WriteString("n")
+			default:
+				b.WriteString("?")
+			}
+		}
+		return b.String()
+	}
+	if c.lay.Area.H != 9 || len(c.lay.Panes) != 2 {
+		t.Fatalf("area %+v, %d panes", c.lay.Area, len(c.lay.Panes))
+	}
+	for _, tc := range []struct{ focus, ind, want string }{
+		{"b0", "", "AAAAAnnnn"},
+		{"b2", "", "nnnnnAAAA"},
+		{"b2", "both", "nnnnnAAAA"},
+		{"b2", "off", "AAAAAAAAA"},
+		{"b0", "arrows", "AAAAAAAAA"},
+		{"b0", "colour", "AAAAAnnnn"},
+	} {
+		c.view.Windows[0].FocusedBlockID = tc.focus
+		if tc.ind != "" {
+			c.dirty = false
+			mustRun(t, c, "setw -g pane-border-indicators "+tc.ind)
+			if !c.dirty {
+				t.Errorf("%s: no redraw", tc.ind)
+			}
+		}
+		if got := col(); got != tc.want {
+			t.Errorf("%s focused, indicators %q: %s, want %s", tc.focus, tc.ind, got, tc.want)
+		}
+	}
+	if got := msgTexts(c, true); len(got) != 0 {
+		t.Errorf("skips %q", got)
 	}
 }
