@@ -293,46 +293,32 @@ func TestHoverCoalesced(t *testing.T) {
 	}
 }
 
-// Hover never asserts trex's window, as a click does, and takes the
-// panes shown only when another client has them, under window-size
-// latest, as tmux counts motion as the client's activity; with nothing
-// to take it costs no call but its own.
-func TestHoverNoAssertTakesLikeTmux(t *testing.T) {
+// Hover is never use: it takes no panes from another client, under any
+// window-size, where tmux counts motion as the client's activity; nor
+// does it assert trex's window, as a click does. A click still takes.
+func TestHoverTakesNothing(t *testing.T) {
 	c, rec := mouseClient(t)
 	setMode(t, c, "b2", modeAny)
 	c.sessWin = "w1" // the session shows another window: a click asserts w0
-	rec.calls = nil
-	hover(c, 25, 3)
-	pump(c)
-	if got := callMethods(rec.calls); !slices.Equal(got, []string{"block.event"}) {
-		t.Errorf("hover, nothing to take: %v", got)
-	}
-
-	// Another client has b2.
 	c.view.Windows[0].Layers[0].Blocks[1].Owner = "rex-app"
 	c.applyView()
-	rec.calls = nil
-	mustRun(t, c, "set -g window-size manual")
-	hover(c, 26, 3)
-	pump(c)
-	if got := callMethods(rec.calls); !slices.Equal(got, []string{"block.event"}) {
-		t.Errorf("hover under manual: %v", got)
-	}
-	mustRun(t, c, "set -g window-size latest")
-	rec.calls = nil
-	hover(c, 27, 3)
-	pump(c)
-	if got := callMethods(rec.calls); !slices.Equal(got, []string{"session.own_block", "block.event"}) {
-		t.Errorf("hover under latest: %v", got)
-	}
-	rec.calls = nil
-	hover(c, 28, 3) // the take pending: no other
-	pump(c)
-	if got := callMethods(rec.calls); !slices.Equal(got, []string{"block.event"}) {
-		t.Errorf("hover with the take pending: %v", got)
+	for i, mode := range []string{"manual", "latest"} {
+		mustRun(t, c, "set -g window-size "+mode)
+		rec.calls = nil
+		hover(c, 25+i, 3)
+		pump(c)
+		if got := callMethods(rec.calls); !slices.Equal(got, []string{"block.event"}) {
+			t.Errorf("hover under %s: %v", mode, got)
+		}
 	}
 	if c.sessWin != "w1" {
 		t.Errorf("a hover asserted trex's window")
+	}
+	rec.calls = nil
+	click(c, 27, 3, left, 0)
+	pump(c)
+	if got := callMethods(rec.calls); !slices.Contains(got, "session.own_block") {
+		t.Errorf("click under latest: %v", got)
 	}
 }
 

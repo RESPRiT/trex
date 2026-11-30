@@ -796,13 +796,12 @@ too, and turns it off again when none does and when it leaves. Hover
 goes to the program under the pointer, focused or not, if that program
 asks for it, and to nobody over a border, the status line or a pane in
 copy mode, or while a prompt or the pane numbers show. It focuses
-nothing and never makes trex's window the session's; as tmux counts
-motion as use, a hover that reaches a program takes the panes shown
-under `window-size latest` when another client has them (see below).
-Differences from tmux: a pane hidden by another's zoom counts only if
-trex still has its screen; a hover over a border, the status line or a
-pane that doesn't want it takes nothing; and a hover on the cell of the
-last mouse event isn't sent again.
+nothing, never makes trex's window the session's, and never takes panes
+from another client (see below).
+Differences from tmux: tmux counts motion as use, so a hover there
+resizes the window under `window-size latest`; a pane hidden by
+another's zoom counts only if trex still has its screen; and a hover on
+the cell of the last mouse event isn't sent again.
 The wheel up over a pane whose program has mouse reporting off enters
 copy mode there (without focusing it) and further notches scroll five
 lines each, focusing it; scrolling back down to the bottom leaves copy
@@ -1221,8 +1220,7 @@ Panes follow the client used last, like tmux's `window-size latest`:
 trex takes the panes it shows, so they take its size, when it attaches
 and when you use it: typing or pasting into a pane, clicking or
 turning the wheel over one (when that focuses it or reaches its
-program; any click on a floating pane), moving the pointer over a
-program that asks for every motion (above), dragging a border, a
+program; any click on a floating pane), dragging a border, a
 floating pane (by its box, its split or with Alt) or Ctrl-dragging
 out a new one, or running a trex
 command that changes what is shown (from a key binding or the command
