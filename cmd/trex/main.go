@@ -84,6 +84,16 @@ func main() {
 		log.SetOutput(io.Discard)
 	}
 
+	server := *socket
+	var target tunnel.Target
+	if tunnel.IsAddress(server) {
+		var err error
+		if target, err = tunnel.Parse(server); err != nil {
+			fatal(err)
+		}
+		client.SetServerHost(target.Host) // before the config, whose %if may read it
+	}
+
 	args := flag.Args()
 	cmd := "attach"
 	if len(args) > 0 {
@@ -105,12 +115,7 @@ func main() {
 	opts := client.Options{Prefix: prefixFlag, Truecolor: *truecolor, Mouse: *mouse, Titles: *title,
 		MouseGiven: mouseGiven, TitleGiven: titleGiven, Config: cfg}
 
-	server := *socket
 	if tunnel.IsAddress(server) {
-		target, err := tunnel.Parse(server)
-		if err != nil {
-			fatal(err)
-		}
 		server = openTunnel(target)
 		defer closeTunnel()
 	}

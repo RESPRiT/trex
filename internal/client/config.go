@@ -156,8 +156,8 @@ func pathless(err error) error {
 }
 
 // parseConfig parses one file's source, with trex's variables and its
-// condition evaluator for %if (no pane: only the format's shape, constants
-// and the host count), reporting to r. Its assignments are commands
+// condition evaluator for %if (no pane: only the format's shape, constants,
+// the host and the server's host count), reporting to r. Its assignments are commands
 // (command.AssignCommand), applied as they run: never for a file with a
 // structural error or source-file -n. A structural error is reported at
 // its line.

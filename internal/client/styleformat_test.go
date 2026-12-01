@@ -170,6 +170,37 @@ func TestFormatClientTTY(t *testing.T) {
 	}
 }
 
+// server_host is the ssh:// address's host, with or without a client and
+// for a shape check, and a config's %if can test it.
+func TestFormatServerHost(t *testing.T) {
+	t.Cleanup(func() { SetServerHost("") })
+	src := `set -g @style local
+%if "#{server_host}"
+set -g @style remote
+%endif
+`
+	for _, tc := range []struct{ host, style string }{{"", "local"}, {"moon", "remote"}} {
+		SetServerHost(tc.host)
+		home := configHome(t, map[string]string{".tmux.conf": src})
+		c, _ := configClient(t, Options{}, defaultPaths(home)...)
+		if got := c.opt.String("@style"); got != tc.style {
+			t.Errorf("host %q: @style = %q, want %q", tc.host, got, tc.style)
+		}
+		if c.message != "" {
+			t.Errorf("host %q: message %q", tc.host, c.message)
+		}
+		var none *Client
+		for _, c := range []*Client{c, none} {
+			if got, err := c.condFormat("#{server_host}", ""); got != tc.host || err != nil {
+				t.Errorf("server_host: %q, %v; want %q", got, err, tc.host)
+			}
+		}
+	}
+	if err := checkCondFormat("#{server_host}"); err != nil {
+		t.Error(err)
+	}
+}
+
 // The example: with the user option unset the bar is colour117 under
 // colour232; once the list has this client's terminal it is colour114,
 // with status-style not set again; out of the list, colour117 again.
