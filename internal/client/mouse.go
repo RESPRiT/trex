@@ -52,7 +52,8 @@ import (
 // with a button held (render.Renderer.Mouse), and motion without one
 // (1003) while a program in the window shown asks for every motion, as
 // tmux 3.8 does (syncMotion). Such motion, hover, goes to the pane under
-// the pointer if its program asks for it (forwardMouse), one call in
+// the pointer if its program asks for it and the pane is trex's, not
+// another client's or nobody's (forwardMouse, owns), one call in
 // flight at a time (sendHover).
 
 // hitKind is what is under the pointer.
@@ -774,6 +775,9 @@ func (c *Client) handleMouse(ev uv.MouseEvent) {
 			c.dirty = true
 			return
 		}
+		if me.Target != "" {
+			c.use() // whatever the notch then does: see use
+		}
 		c.dispatchMouse(me)
 	}
 }
@@ -1058,9 +1062,11 @@ func (c *Client) runMouseBinding(b *command.Binding, me *mouseEvent) {
 // queued output too); motion without a button and the wheel by
 // themselves. A release goes if it is owed, whatever the mode: its press
 // was sent. Nothing goes while the connection is down, and a pane in a
-// mode gets nothing, as tmux's send-keys -M gives copy mode nothing. A press or the
-// wheel forwarded is use, so it takes the panes shown first, as a key
-// forwarded does; motion without a button, drags and releases never are.
+// mode gets nothing, as tmux's send-keys -M gives copy mode nothing. A press
+// forwarded is use, so it takes the panes shown first, as a key forwarded
+// does (the wheel over a pane already was: handleMouse); motion without a
+// button, drags and releases never are. Motion without a button goes only
+// to a pane that is trex's (owns).
 // Motion without a button goes through sendHover, never asserts trex's
 // window, and draws nothing.
 func (c *Client) forwardMouse(me *mouseEvent) {
@@ -1069,8 +1075,7 @@ func (c *Client) forwardMouse(me *mouseEvent) {
 		return
 	}
 	g := &c.mouse
-	// A press or the wheel is use, which may change the layout; the
-	// cell is where the user pointed, in the layout they saw. (A take
+	// A press is use, which may change the layout; the cell is where the user pointed, in the layout they saw. (A take
 	// holds the layout drawn until it is answered (otherSize), so this
 	// is redundant today; it stays in case use ever relays out.)
 	var at struct{ x, y int }
@@ -1105,7 +1110,7 @@ func (c *Client) forwardMouse(me *mouseEvent) {
 			return
 		}
 	case keys.MouseMove:
-		if !c.mouseFresh(block) || !c.wouldReport(block, me) {
+		if !c.owns(block) || !c.mouseFresh(block) || !c.wouldReport(block, me) {
 			return
 		}
 		x, y, ok := c.eventCell(me)
@@ -1118,15 +1123,8 @@ func (c *Client) forwardMouse(me *mouseEvent) {
 		if !c.mouseFresh(block) || !c.wouldReport(block, me) {
 			return
 		}
-		// use marks the frame dirty only if it changed something
-		// shown, so a notch the program gets draws nothing, unless use
-		// changed the layout or the panes (it gives failed streams
-		// another try, say).
-		at.x, at.y, atOK = c.eventCell(me)
-		c.use()
-		if atOK {
-			c.sendMouseAt(me, at.x, at.y)
-		}
+		// The notch was use already (handleMouse).
+		c.sendMouse(me)
 		return
 	}
 	if me.Kind == keys.MouseDown {
@@ -1471,8 +1469,8 @@ func (c *Client) dropHover(block string) {
 
 // hoverAnswered takes the answer to the hover sent on connection gen:
 // a refusal is the hover's own (hoverAsyncErr), and the pane that has
-// waited longest goes next, if it can still have it: shown, in no mode,
-// and still asking for every motion. It draws nothing.
+// waited longest goes next, if it can still have it: shown, trex's, in
+// no mode, and still asking for every motion. It draws nothing.
 //
 // TODO: a waiting hover keeps the cell it had when the pointer moved,
 // even if the layout changed before it goes.
@@ -1507,11 +1505,20 @@ func (c *Client) hoverAnswered(gen uint64, err error) {
 }
 
 // hoverWanted reports whether block can have a hover now: shown in the
-// layout, in no mode, its program asking for every motion.
+// layout, trex's (owns), in no mode, its program asking for every motion.
 func (c *Client) hoverWanted(block string) bool {
 	_, shown := c.paneRect(block)
 	ps := c.panes[block]
-	return shown && ps != nil && ps.p != nil && ps.motion && c.paneModes[block] == nil
+	return shown && c.owns(block) && ps != nil && ps.p != nil && ps.motion && c.paneModes[block] == nil
+}
+
+// owns reports whether block is trex's: the view says trex owns it, or
+// trex's take of it is pending (own_block went ahead of what is sent
+// now). Hover goes to no other pane, since moving the pointer across a
+// pane another client is using isn't use and shouldn't reach its program.
+func (c *Client) owns(block string) bool {
+	win := c.windowOf(block)
+	return win != nil && (c.taking(block) || blockOwner(win, block) == c.clientID)
 }
 
 // hoverAsyncErr takes a block.event refusal while hover is about: it

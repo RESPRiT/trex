@@ -293,22 +293,31 @@ func TestHoverCoalesced(t *testing.T) {
 	}
 }
 
-// Hover is never use: it takes no panes from another client, under any
+// Hover goes only to a pane that is trex's, or that it is taking; not to
+// another client's, nor to one nobody owns. And it is never use: it takes no panes from another client, under any
 // window-size, where tmux counts motion as the client's activity; nor
 // does it assert trex's window, as a click does. A click still takes.
 func TestHoverTakesNothing(t *testing.T) {
 	c, rec := mouseClient(t)
 	setMode(t, c, "b2", modeAny)
 	c.sessWin = "w1" // the session shows another window: a click asserts w0
-	c.view.Windows[0].Layers[0].Blocks[1].Owner = "rex-app"
-	c.applyView()
-	for i, mode := range []string{"manual", "latest"} {
+	b2 := &c.view.Windows[0].Layers[0].Blocks[1]
+	x := 24
+	for _, mode := range []string{"manual", "latest"} {
 		mustRun(t, c, "set -g window-size "+mode)
-		rec.calls = nil
-		hover(c, 25+i, 3)
-		pump(c)
-		if got := callMethods(rec.calls); !slices.Equal(got, []string{"block.event"}) {
-			t.Errorf("hover under %s: %v", mode, got)
+		for _, tc := range []struct {
+			owner string
+			want  []string
+		}{{"me", []string{"block.event"}}, {"", nil}, {"rex-app", nil}} {
+			b2.Owner = tc.owner
+			c.applyView()
+			rec.calls = nil
+			x++
+			hover(c, x, 3)
+			pump(c)
+			if got := callMethods(rec.calls); !slices.Equal(got, tc.want) {
+				t.Errorf("hover over a pane of %q under %s: %v, want %v", tc.owner, mode, got, tc.want)
+			}
 		}
 	}
 	if c.sessWin != "w1" {
@@ -319,6 +328,12 @@ func TestHoverTakesNothing(t *testing.T) {
 	pump(c)
 	if got := callMethods(rec.calls); !slices.Contains(got, "session.own_block") {
 		t.Errorf("click under latest: %v", got)
+	}
+	rec.calls = nil
+	hover(c, x+2, 3) // the take is pending: the pane is as good as trex's
+	pump(c)
+	if got := callMethods(rec.calls); !slices.Equal(got, []string{"block.event"}) {
+		t.Errorf("hover while the take is pending: %v", got)
 	}
 }
 
@@ -449,6 +464,10 @@ func TestHoverWaitingDropped(t *testing.T) {
 			c.applyView()
 		}},
 		{"copy mode", func(t *testing.T, c *Client) { mustRun(t, c, "copy-mode -t 0.1") }},
+		{"another client takes it", func(t *testing.T, c *Client) {
+			c.view.Windows[0].Layers[0].Blocks[1].Owner = "rex-app"
+			c.applyView()
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, rec := mouseClient(t)

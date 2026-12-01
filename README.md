@@ -806,7 +806,8 @@ held) works as in tmux 3.8: while a program in any pane of the window
 shown asks for every motion (mode 1003), trex asks your terminal for it
 too, and turns it off again when none does and when it leaves. Hover
 goes to the program under the pointer, focused or not, if that program
-asks for it, and to nobody over a border, the status line or a pane in
+asks for it and the pane is trex's (not one another client or nobody has
+claimed), and to nobody over a border, the status line or a pane in
 copy mode, or while a prompt or the pane numbers show. It focuses
 nothing, never makes trex's window the session's, and never takes panes
 from another client (see below).
@@ -1230,9 +1231,9 @@ left and entered again.
 
 Panes follow the client used last, like tmux's `window-size latest`:
 trex takes the panes it shows, so they take its size, when it attaches
-and when you use it: typing or pasting into a pane, clicking or
-turning the wheel over one (when that focuses it or reaches its
-program; any click on a floating pane), dragging a border, a
+and when you use it: typing or pasting into a pane, turning the wheel
+over one (also to enter or scroll copy mode), clicking one (when that
+focuses it or reaches its program; any click on a floating pane), dragging a border, a
 floating pane (by its box, its split or with Alt) or Ctrl-dragging
 out a new one, or running a trex
 command that changes what is shown (from a key binding or the command
@@ -1240,7 +1241,7 @@ prompt): a window switch, such as `prefix n`, takes the window it
 switches to at once, and a command the server carries out takes what
 it shows once the server has done it. Commands that change nothing on the server, such as
 `copy-mode` and `refresh-client`, take nothing, and nor do keys that a
-mode such as copy mode handles. Until then a pane another client (such
+mode such as copy mode handles (its wheel does). Until then a pane another client (such
 as Rex.app) owns keeps that client's size, even when that client splits
 it or switches window; a pane nobody owns takes trex's size without
 being taken. One known limit: a key typed into a pane goes first to your
