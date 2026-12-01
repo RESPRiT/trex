@@ -427,7 +427,7 @@ func (p *condParser) lookup(name string) (string, error) {
 // judged before there is a client.
 var serverHost string
 
-// SetServerHost sets #{server_host}: the label or address -S named a host by,
+// SetServerHost sets #{server_host}: the label, or host in an address, of -S,
 // "" for a local socket. Call it before LoadConfig, whose %if reads it.
 func SetServerHost(host string) { serverHost = host }
 

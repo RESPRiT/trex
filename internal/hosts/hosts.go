@@ -21,7 +21,7 @@ type Host struct {
 
 // Source is a list of hosts that may change.
 type Source interface {
-	// List returns the hosts, sorted by label.
+	// List returns the hosts, in the server's order: by label.
 	List(ctx context.Context) ([]Host, error)
 	// Changed receives a value after the list changes (one may stand for
 	// several changes). It is closed when the source can't follow the list
@@ -42,7 +42,7 @@ type serverSource struct {
 
 // Open returns the host list of the Rex server at socket, this machine's.
 func Open(ctx context.Context, socket, version string) (Source, error) {
-	conn, err := rex.Dial(ctx, socket, version)
+	conn, err := dial(ctx, socket, version, dialTimeout)
 	if err != nil {
 		return nil, err
 	}

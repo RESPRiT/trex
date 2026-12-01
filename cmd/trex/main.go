@@ -112,8 +112,8 @@ func main() {
 	opts := client.Options{Prefix: prefixFlag, Truecolor: *truecolor, Mouse: *mouse, Titles: *title,
 		MouseGiven: mouseGiven, TitleGiven: titleGiven, Config: cfg}
 
+	conn, err := connect(server)
 	defer func() { closeTunnel() }()
-	conn, err := server.Connect(context.Background(), version, openTunnel)
 	if err != nil {
 		fatal(err)
 	}
@@ -172,13 +172,13 @@ func main() {
 // calls it first; if trex is killed, the tunnel ends by itself.
 var closeTunnel = func() {}
 
-// releaseSignals stops openTunnel's watch for stop signals: client.Attach
+// releaseSignals stops connect's watch for stop signals: client.Attach
 // has its own.
 var releaseSignals = func() {}
 
 // listHosts is the host list of this machine's server.
 func listHosts(ctx context.Context) ([]hosts.Host, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	src, err := hosts.Open(ctx, rex.DefaultSocket(), version)
 	if err != nil {
@@ -188,11 +188,10 @@ func listHosts(ctx context.Context) ([]hosts.Host, error) {
 	return src.List(ctx)
 }
 
-// openTunnel forwards target's server and returns the local socket, and
-// what closes it. Until releaseSignals, a stop signal ends trex, closing
-// the tunnel; a second one, or two seconds, ends it whatever it is stuck
-// on.
-func openTunnel(ctx context.Context, target tunnel.Target) (string, func(), error) {
+// connect connects to server. Until releaseSignals, a stop signal ends
+// trex, closing the tunnel; a second one, or two seconds, ends it whatever
+// it is stuck on.
+func connect(server hosts.Server) (*rex.Conn, error) {
 	sigs := make(chan os.Signal, 1)
 	for _, sig := range []os.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT} {
 		if !signal.Ignored(sig) {
@@ -208,8 +207,8 @@ func openTunnel(ctx context.Context, target tunnel.Target) (string, func(), erro
 			term.Restore(stdin, state)
 		}
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	opened := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	connected := make(chan struct{})
 	go func() {
 		sig := <-sigs
 		signal.Stop(sigs)
@@ -222,30 +221,30 @@ func openTunnel(ctx context.Context, target tunnel.Target) (string, func(), erro
 			os.Exit(status)
 		})
 		cancel()
-		<-opened
+		<-connected
 		closeTunnel()
 		restore()
 		os.Exit(status)
 	}()
-	t, err := tunnel.Open(ctx, target, os.Stderr)
-	if t != nil {
-		closeTunnel = t.Close
-	}
-	close(opened)
+	conn, closeIt, err := server.Connect(ctx, version, openTunnel)
+	closeTunnel = closeIt
+	close(connected)
 	if ctx.Err() != nil {
 		select {} // the signal's goroutine exits
 	}
+	return conn, err
+}
+
+// openTunnel is a hosts.OpenTunnel that lets ssh ask on the terminal.
+func openTunnel(ctx context.Context, target tunnel.Target) (string, func(), error) {
+	t, err := tunnel.Open(ctx, target, os.Stderr)
 	if err != nil {
-		releaseSignals() // the next endpoint's tunnel has a watch of its own
 		return "", nil, err
 	}
 	if t.Asked {
 		fmt.Fprintf(os.Stderr, "trex: ssh can't connect to %s without asking you, so trex can't reconnect if the connection drops\n", safeText(target.Host))
 	}
-	return t.Socket, func() {
-		releaseSignals()
-		t.Close()
-	}, nil
+	return t.Socket, t.Close, nil
 }
 
 // attaches reports whether cmd attaches to a session, taking over the

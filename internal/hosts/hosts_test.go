@@ -31,6 +31,8 @@ func TestParseEndpoint(t *testing.T) {
 		"h.example":             {URLs: []string{"https://h.example", "https://h.example:7297", "http://h.example:7297"}, host: "h.example"},
 		"h:99":                  {URLs: []string{"https://h:99", "http://h:99"}, host: "h"},
 		"[::1]:99":              {URLs: []string{"https://[::1]:99", "http://[::1]:99"}, host: "::1"},
+		"fd7a::1":               {URLs: []string{"https://[fd7a::1]", "https://[fd7a::1]:7297", "http://[fd7a::1]:7297"}, host: "fd7a::1"},
+		"[fe80::1%25en0]:80":    {URLs: []string{"https://[fe80::1%25en0]:80", "http://[fe80::1%25en0]:80"}, host: "fe80::1%en0"},
 		"[::1]":                 {URLs: []string{"https://[::1]", "https://[::1]:7297", "http://[::1]:7297"}, host: "::1"},
 		"https://[fe80::1]:1/x": {URLs: []string{"https://[fe80::1]:1/x"}, host: "fe80::1"},
 	} {
@@ -43,7 +45,7 @@ func TestParseEndpoint(t *testing.T) {
 		t.Errorf("ssh: %+v, %v", e, err)
 	}
 	for _, in := range []string{"", "ftp://h", "tailnet://h", "unix://h/s", "unix://", "https://", "https://u:secret@h", "u@h",
-		"h?q", "https://h#f", "h:0", "h:99999", "h:x", "my host", "ssh://", "https://u:secret@h:bad"} {
+		"h?q", "https://h#f", "h:0", "h:99999", "h:x", "h:", "ssh://$(id)", "ssh://a;b", "ssh://x%3Bid@h", "my host", "ssh://", "https://u:secret@h:bad"} {
 		if e, err := ParseEndpoint(in); err == nil {
 			t.Errorf("%q: %+v, want an error", in, e)
 		} else if strings.Contains(err.Error(), "secret") {
@@ -92,6 +94,11 @@ func TestResolve(t *testing.T) {
 		}
 		if srv.Name != tc.name || !reflect.DeepEqual(got, tc.endpoints) || (err != nil) != (tc.endpoints == nil) {
 			t.Errorf("%q: %q %q, %v", tc.in, srv.Name, got, err)
+		}
+	}
+	for _, in := range []string{"me:secret@h", "me:secret@h:80"} {
+		if _, err := Resolve(ctx, in, list); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%q: %v", in, err)
 		}
 	}
 	// A socket in the working directory, as -S always took.
@@ -214,21 +221,25 @@ func TestConnect(t *testing.T) {
 		endpoints      []string
 		want           string // the server reached, or what the error says
 		opened, closed []string
+		fails          bool
 	}{
-		{[]string{socket}, "socket", nil, nil},
-		{[]string{"unix://" + socket}, "socket", nil, nil},
-		{[]string{web.URL}, "web", nil, nil},
-		{[]string{hostport}, "web", nil, nil}, // https refused, then http
-		{[]string{"/nonexistent/s", web.URL}, "web", nil, nil},
-		{[]string{"ssh://refused", "ssh://empty", "ssh://ok", web.URL}, "socket", []string{"refused", "empty", "ok"}, []string{"empty"}},
-		{[]string{"ssh://empty", "/nonexistent/t"}, "ssh://empty", []string{"empty"}, []string{"empty"}},
+		{[]string{socket}, "socket", nil, nil, false},
+		{[]string{"unix://" + socket}, "socket", nil, nil, false},
+		{[]string{web.URL}, "web", nil, nil, false},
+		{[]string{hostport}, "web", nil, nil, false}, // https refused, then http
+		{[]string{"/nonexistent/s", web.URL}, "web", nil, nil, false},
+		{[]string{"ssh://refused", "ssh://empty", "ssh://ok", web.URL}, "socket", []string{"refused", "empty", "ok"}, []string{"empty", "ok"}, false},
+		{[]string{"ssh://empty", "/nonexistent/t"}, "ssh://empty", []string{"empty"}, []string{"empty"}, true},
 	} {
 		opened, closed = nil, nil
-		srv, err := Host{Label: "h", Endpoints: tc.endpoints}.server()
+		srv, err := Host{Label: "h", Endpoints: tc.endpoints}.Server()
 		if err != nil {
 			t.Fatal(err)
 		}
-		conn, err := srv.Connect(ctx, "test", open)
+		conn, closeIt, err := srv.Connect(ctx, "test", open)
+		if (err != nil) != tc.fails {
+			t.Errorf("%q: %v", tc.endpoints, err)
+		}
 		if err != nil {
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("%q: %v", tc.endpoints, err)
@@ -242,6 +253,7 @@ func TestConnect(t *testing.T) {
 				t.Errorf("%q: reached %s", tc.endpoints, got)
 			}
 			conn.Close()
+			closeIt()
 		}
 		if !reflect.DeepEqual(opened, tc.opened) || !reflect.DeepEqual(closed, tc.closed) {
 			t.Errorf("%q: opened %q, closed %q", tc.endpoints, opened, closed)
@@ -249,11 +261,11 @@ func TestConnect(t *testing.T) {
 	}
 	// A name that may have been a label says so if the list wasn't there.
 	srv := Server{Endpoints: []Endpoint{{Socket: "/nonexistent/s"}}, listErr: errors.New("gone")}
-	if _, err := srv.Connect(ctx, "test", open); err == nil || !strings.Contains(err.Error(), "can't read the host list (gone)") {
+	if _, _, err := srv.Connect(ctx, "test", open); err == nil || !strings.Contains(err.Error(), "can't read the host list (gone)") {
 		t.Errorf("%v", err)
 	}
 	srv = Server{Name: "x", Endpoints: []Endpoint{{Socket: "/nonexistent/s"}, {Socket: "/nonexistent/t"}}, unlisted: true}
-	if _, err := srv.Connect(ctx, "test", open); err == nil || err.Error() != `no host is called "x", and no server answers: `+
+	if _, _, err := srv.Connect(ctx, "test", open); err == nil || err.Error() != `no host is called "x", and no server answers: `+
 		"/nonexistent/s: dial unix /nonexistent/s: connect: no such file or directory; "+
 		"/nonexistent/t: dial unix /nonexistent/t: connect: no such file or directory" {
 		t.Errorf("%v", err)
@@ -263,7 +275,7 @@ func TestConnect(t *testing.T) {
 	cancel()
 	opened = nil
 	srv = Server{Endpoints: []Endpoint{{Socket: "/nonexistent/s"}, {SSH: &tunnel.Target{Host: "ok"}}}}
-	if _, err := srv.Connect(cctx, "test", open); !errors.Is(err, context.Canceled) || opened != nil {
+	if _, _, err := srv.Connect(cctx, "test", open); !errors.Is(err, context.Canceled) || opened != nil {
 		t.Errorf("canceled: %v, opened %q", err, opened)
 	}
 }

@@ -30,11 +30,49 @@ func TestURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The stream's connection, which may have died with the control
+	// connection, is replaced when that is. The connection a later
+	// reconnect replaces it on counts too.
+	read := func() <-chan error {
+		ch := make(chan error, 1)
+		go func() {
+			for {
+				if _, err := s.Read(ctx); err != nil {
+					ch <- err
+					return
+				}
+			}
+		}()
+		return ch
+	}()
+	wsOf := func() *websocket.Conn {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.ws
+	}
+	n := c
+	for range 2 {
+		was := wsOf()
+		n.Abandon()
+		if n, err = n.Reconnect(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for ws := wsOf(); ws == nil || ws == was; ws = wsOf() {
+			select {
+			case err := <-read:
+				t.Fatal(err)
+			case <-ctx.Done():
+				t.Fatal("the stream wasn't resumed")
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}
 	s.Close()
-	c.Abandon()
-	n, err := c.Reconnect(ctx)
-	if err != nil {
-		t.Fatal(err)
+	if err := <-read; err != ErrStreamClosed {
+		t.Errorf("read: %v", err)
+	}
+	if len(n.streams.m) != 0 {
+		t.Error("a closed stream is still kept")
 	}
 	if n.Addr != c.Addr {
 		t.Errorf("reconnected to %q, not %q", n.Addr, c.Addr)

@@ -34,7 +34,7 @@ end of the connection: when it drops, trex shows `reconnecting…` and
 comes back when ssh can connect again, instead of leaving your terminal
 in trex's modes. The other machine needs a running Rex server, but not
 trex; the config files read are this machine's, and can test for it with
-`%if "#{server_host}"`. A dead ssh connection is
+`%if "#{server_host}"`. A dead connection is
 noticed after about 45 seconds. ssh may ask for a password or a host key
 at the start, but not after: where it has to ask, trex says so, and
 can't reconnect by itself. Without `/SOCKET`, trex looks for the
@@ -48,14 +48,14 @@ host's addresses are tried in order. An address is any of:
 
 - a socket's path (with a `/` in it), or `unix:///PATH`
 - `ssh://[USER@]HOST[:PORT][/SOCKET]`
-- `https://HOST[:PORT]` or `http://HOST[:PORT]`, such as a server on your
+- `https://HOST[:PORT][/PATH]` or `http://` the same, such as a server on your
   tailnet
 - `HOST:PORT`: https, then http
 - `HOST`, if no host in the list and no socket in the working directory is
   called that: https, then https and http on port 7297
 
 Plain http is not encrypted except by the network it runs over, such as a
-tailnet. A label is matched whatever its case, and a name with a port is
+tailnet. Both follow `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. A label is matched whatever its case, and a name with a port is
 always an address. trex doesn't start a Rex server to read the list from.
 
 trex needs a UTF-8 terminal: in a
@@ -599,7 +599,7 @@ own lines or on one, judged as the file is read with the formats
 `if-shell -F` knows (but `#{@name}` and `#{client_tty}`, which aren't
 known yet then) plus `#{==:a,b}`, `#{!=:a,b}`, `#{host}`,
 `#{host_short}` and `#{server_host}` (trex's own: the label
-of `-S LABEL`, or the host in `-S`'s address, as given there, empty for
+of `-S LABEL`, as the host list spells it, or the host in `-S`'s address, empty for
 a socket's path); a `%if` with any other format (`#{version}`: trex is not
 tmux) runs none of its branches, its `%else` included, and the status
 line says so (`1 condition not understood`). The prompt expands `~` and

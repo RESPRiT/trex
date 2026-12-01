@@ -152,6 +152,10 @@ type Conn struct {
 	errMu sync.Mutex
 	err   error
 
+	// streams are the open data streams of this connection and of those it
+	// was reconnected from.
+	streams *streamSet
+
 	// stopPing stops pingLoop. readLoop calls it when the connection
 	// ends, however it ends.
 	stopPing context.CancelFunc
@@ -268,6 +272,10 @@ func (c *Conn) Reconnect(ctx context.Context) (*Conn, error) {
 		return nil, err
 	}
 	c.superseded = true
+	n.streams = c.streams
+	if isURL(c.Addr) {
+		n.streams.drop()
+	}
 	return n, nil
 }
 
@@ -322,6 +330,7 @@ func dial(ctx context.Context, addr, version string, d dialFunc, token string) (
 		version:      version,
 		reconnecting: make(chan struct{}, 1),
 		abandoned:    make(chan struct{}),
+		streams:      &streamSet{},
 		pending:      map[string]pendingCall{},
 		Events:       make(chan Event, 1024),
 		AsyncErrs:    make(chan error, 64),
@@ -362,6 +371,15 @@ const (
 	pingTimeout  = 60 * time.Second
 )
 
+// Over a network, whose connections can die without a word, trex notices
+// within 45 seconds, as ssh does with the tunnel's options.
+const (
+	urlPingInterval = 15 * time.Second
+	urlPingTimeout  = 30 * time.Second
+)
+
+var errURLPingTimeout = fmt.Errorf("no answer to a ping within %v (pinging every %v): treating the Rex server as gone", urlPingTimeout, urlPingInterval)
+
 // errPingTimeout is Err for a connection that pingLoop ended. Its text is
 // what the client logs as the reason it lost the connection.
 var errPingTimeout = fmt.Errorf("no answer to a ping within %v (pinging every %v): treating the Rex server as gone", pingTimeout, pingInterval)
@@ -390,7 +408,11 @@ var errPingTimeout = fmt.Errorf("no answer to a ping within %v (pinging every %v
 // readLoop blocked. Its pending Calls then fail only once readLoop gets
 // past the blocked event, when Events drains (or the Conn is abandoned).
 func (c *Conn) pingLoop(ctx context.Context) {
-	t := time.NewTicker(pingInterval)
+	interval, timeout, gone := pingInterval, pingTimeout, errPingTimeout
+	if isURL(c.Addr) {
+		interval, timeout, gone = urlPingInterval, urlPingTimeout, errURLPingTimeout
+	}
+	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
 		select {
@@ -398,14 +420,14 @@ func (c *Conn) pingLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		}
-		pctx, cancel := context.WithTimeout(ctx, pingTimeout)
+		pctx, cancel := context.WithTimeout(ctx, timeout)
 		err := c.ws.Ping(pctx)
 		cancel()
 		if ctx.Err() != nil {
 			return // the connection ended meanwhile
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			c.setErr(errPingTimeout)
+			c.setErr(gone)
 			c.ws.CloseNow()
 			return
 		}

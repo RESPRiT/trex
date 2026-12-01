@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -61,7 +62,9 @@ func ParseEndpoint(s string) (Endpoint, error) {
 		return e, nil
 	}
 	raw := s
-	if !hasScheme {
+	if _, err := netip.ParseAddr(s); err == nil && strings.Contains(s, ":") {
+		raw = "https://[" + strings.Replace(s, "%", "%25", 1) + "]"
+	} else if !hasScheme {
 		raw = "https://" + s
 	}
 	u, err := url.Parse(raw)
@@ -72,6 +75,8 @@ func ParseEndpoint(s string) (Endpoint, error) {
 		return bad("only ssh:// takes a user")
 	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "":
 		return bad("it has a query or a fragment")
+	case strings.HasSuffix(u.Host, ":"):
+		return bad("bad port")
 	}
 	if p := u.Port(); p != "" {
 		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
@@ -84,13 +89,16 @@ func ParseEndpoint(s string) (Endpoint, error) {
 	case hasScheme:
 		e.URLs = []string{base}
 	case u.Port() != "":
-		e.URLs = []string{base, "http://" + u.Host}
+		e.URLs = []string{base, at("http", u.Host)}
 	default:
 		hp := net.JoinHostPort(e.host, defaultPort)
-		e.URLs = []string{base, "https://" + hp, "http://" + hp}
+		e.URLs = []string{base, at("https", hp), at("http", hp)}
 	}
 	return e, nil
 }
+
+// at is the URL of host, escaped (an IPv6 zone's % is).
+func at(scheme, host string) string { return (&url.URL{Scheme: scheme, Host: host}).String() }
 
 // Server is a Rex server to connect to.
 type Server struct {
@@ -115,7 +123,7 @@ func Resolve(ctx context.Context, s string, list func(context.Context) ([]Host, 
 	all, listErr := list(ctx)
 	for _, h := range all {
 		if strings.EqualFold(h.Label, s) {
-			return h.server()
+			return h.Server()
 		}
 	}
 	if fi, err := os.Stat(s); err == nil && fi.Mode()&os.ModeSocket != 0 {
@@ -126,6 +134,8 @@ func Resolve(ctx context.Context, s string, list func(context.Context) ([]Host, 
 	case err == nil:
 		srv.unlisted, srv.listErr = true, listErr
 		return srv, nil
+	case strings.Contains(s, "@"):
+		return Server{}, err // without s, which may hold a password
 	case listErr != nil:
 		return Server{}, fmt.Errorf("can't read the host list: %w", listErr)
 	}
@@ -135,6 +145,9 @@ func Resolve(ctx context.Context, s string, list func(context.Context) ([]Host, 
 // isAddress reports whether s can only be an address.
 func isAddress(s string) bool {
 	if s == "" || strings.Contains(s, "/") {
+		return true
+	}
+	if _, err := netip.ParseAddr(s); err == nil {
 		return true
 	}
 	_, port, err := net.SplitHostPort(s)
@@ -153,9 +166,9 @@ func address(s string) (Server, error) {
 	return Server{Name: e.host, Endpoints: []Endpoint{e}}, nil
 }
 
-// server is h to connect to, without the endpoints trex can't use. It
+// Server is h to connect to, without the endpoints trex can't use. It
 // fails if that leaves none.
-func (h Host) server() (Server, error) {
+func (h Host) Server() (Server, error) {
 	srv := Server{Name: h.Label}
 	var errs []error
 	for _, text := range h.Endpoints {

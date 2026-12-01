@@ -82,6 +82,9 @@ func Parse(s string) (Target, error) {
 		return bad("a name starts with -")
 	case strings.ContainsFunc(u.Hostname()+user, func(r rune) bool { return r <= ' ' || r == 0x7f }):
 		return bad("a name has a space or a control character")
+	case strings.ContainsAny(u.Hostname()+user, "'\"`$\\;&<>|(){}*?!#~"):
+		// The user's ssh config may put it in a shell command (%h, %r).
+		return bad("a name has a character that is special to a shell")
 	}
 	t := Target{user: user, port: u.Port(), Host: u.Hostname()}
 	if u.Path != "" && u.Path != "/" {
@@ -118,7 +121,8 @@ type Tunnel struct {
 }
 
 // Open forwards target's server. Until it returns, ssh may ask questions
-// on the terminal and write to stderr; after, it does neither. Canceling
+// on the terminal and write to stderr, unless stderr is nil: then it fails
+// where it would have to ask. After, it does neither. Canceling
 // ctx ends an Open in progress, and has no effect later. Close the Tunnel
 // to end it. If the process is killed, its ssh ends by itself (see start).
 func Open(ctx context.Context, target Target, stderr io.Writer) (*Tunnel, error) {
@@ -134,7 +138,7 @@ func Open(ctx context.Context, target Target, stderr io.Writer) (*Tunnel, error)
 	// First as every later one is started, so that where nothing needs
 	// asking the first ssh, too, is out of reach of the terminal's signals.
 	p, err := t.start(run, nil)
-	if errors.Is(err, errAuth) && run.Err() == nil {
+	if errors.Is(err, errAuth) && stderr != nil && run.Err() == nil {
 		t.Asked = true
 		p, err = t.start(run, stderr)
 	}

@@ -13,8 +13,8 @@ import (
 )
 
 // dialTimeout bounds a connection attempt, probeTimeout one where there
-// are others to try. Variables so tests can shorten them.
-var (
+// are others to try.
+const (
 	dialTimeout  = 10 * time.Second
 	probeTimeout = 5 * time.Second
 )
@@ -25,43 +25,43 @@ var (
 type OpenTunnel func(ctx context.Context, target tunnel.Target) (socket string, close func(), err error)
 
 // Connect connects to the first of the server's endpoints that answers.
-// It closes the tunnel of one that doesn't; the tunnel of the one that
-// does stays open, for the caller to close.
-func (s Server) Connect(ctx context.Context, version string, open OpenTunnel) (*rex.Conn, error) {
+// closeTunnel, never nil, closes its tunnel, if it has one, once the
+// connection isn't needed. The others' are closed already.
+func (s Server) Connect(ctx context.Context, version string, open OpenTunnel) (conn *rex.Conn, closeTunnel func(), err error) {
 	var errs []error
 	for _, e := range s.Endpoints {
-		conn, err := e.connect(ctx, version, open, len(s.Endpoints) > 1)
+		conn, closeTunnel, err := e.connect(ctx, version, open, len(s.Endpoints) > 1)
 		if err == nil {
-			return conn, nil
+			return conn, closeTunnel, nil
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, func() {}, ctx.Err()
 		}
 		errs = append(errs, err)
 	}
-	err := join(errs)
+	err = join(errs)
 	switch {
 	case s.listErr != nil:
 		err = fmt.Errorf("can't read the host list (%v), and no server answers: %w", s.listErr, err)
 	case s.unlisted:
 		err = fmt.Errorf("no host is called %q, and no server answers: %w", s.Name, err)
 	}
-	return nil, err
+	return nil, func() {}, err
 }
 
-func (e Endpoint) connect(ctx context.Context, version string, open OpenTunnel, others bool) (*rex.Conn, error) {
+func (e Endpoint) connect(ctx context.Context, version string, open OpenTunnel, others bool) (*rex.Conn, func(), error) {
 	if e.SSH != nil {
 		socket, closeTunnel, err := open(ctx, *e.SSH)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		conn, err := dial(ctx, socket, version, dialTimeout)
 		if err != nil {
 			closeTunnel()
 			// The tunnel's socket says nothing to the user.
-			return nil, fmt.Errorf("the Rex server at %s: %w", e.Text, err)
+			return nil, nil, fmt.Errorf("the Rex server at %s: %w", e.Text, err)
 		}
-		return conn, nil
+		return conn, closeTunnel, nil
 	}
 	addrs := e.URLs
 	if e.Socket != "" {
@@ -75,14 +75,14 @@ func (e Endpoint) connect(ctx context.Context, version string, open OpenTunnel, 
 	for _, addr := range addrs {
 		conn, err := dial(ctx, addr, version, timeout)
 		if err == nil {
-			return conn, nil
+			return conn, func() {}, nil
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		}
 		errs = append(errs, err)
 	}
-	return nil, join(errs)
+	return nil, nil, join(errs)
 }
 
 func dial(ctx context.Context, addr, version string, timeout time.Duration) (*rex.Conn, error) {

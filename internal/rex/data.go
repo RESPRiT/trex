@@ -131,6 +131,44 @@ type Stream struct {
 	closed bool
 }
 
+// streamSet is a set of streams.
+type streamSet struct {
+	mu sync.Mutex
+	m  map[*Stream]struct{}
+}
+
+func (ss *streamSet) add(s *Stream) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if ss.m == nil {
+		ss.m = map[*Stream]struct{}{}
+	}
+	ss.m[s] = struct{}{}
+}
+
+func (ss *streamSet) remove(s *Stream) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	delete(ss.m, s)
+}
+
+// drop drops every stream's connection, so that its Read resumes it on a
+// new one. Data connections aren't pinged: when the network loses the
+// control connection, it has likely lost them too, and a Read would wait
+// on a dead one for as long as TCP does.
+func (ss *streamSet) drop() {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	for s := range ss.m {
+		s.mu.Lock()
+		ws := s.ws
+		s.mu.Unlock()
+		if ws != nil {
+			go ws.CloseNow()
+		}
+	}
+}
+
 type welcome struct {
 	token   [16]byte
 	graceMs uint32
@@ -151,6 +189,7 @@ func (c *Conn) OpenTerminal(ctx context.Context, session, block string) (*Stream
 	s.ws = ws
 	s.adopt(w)
 	s.upSince = time.Now()
+	c.streams.add(s)
 	return s, nil
 }
 
@@ -533,6 +572,7 @@ func (s *Stream) Close() error {
 	ws := s.ws
 	s.ws = nil
 	s.mu.Unlock()
+	s.conn.streams.remove(s) // not under s.mu, which drop takes under its own
 	s.cancel()
 	if ws == nil {
 		return nil
