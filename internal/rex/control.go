@@ -6,12 +6,14 @@ package rex
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -103,7 +105,7 @@ func (e *CallError) Unwrap() error { return e.Err }
 
 // Conn is a control connection.
 type Conn struct {
-	Socket   string // unix socket path
+	Addr     string // a unix socket's path, or an http:// or https:// URL
 	ClientID string
 	// Resumed reports whether this connection continued the client of the
 	// connection it was reconnected from (see Reconnect): the same
@@ -150,6 +152,10 @@ type Conn struct {
 	errMu sync.Mutex
 	err   error
 
+	// streams are the open data streams of this connection and of those it
+	// was reconnected from.
+	streams *streamSet
+
 	// stopPing stops pingLoop. readLoop calls it when the connection
 	// ends, however it ends.
 	stopPing context.CancelFunc
@@ -161,6 +167,27 @@ type Conn struct {
 
 type dialFunc func(ctx context.Context) (net.Conn, error)
 
+// dialerOf is how to reach addr: nil, for net/http's own way, if it is a
+// URL.
+func dialerOf(addr string) dialFunc {
+	if isURL(addr) {
+		return nil
+	}
+	return unixDialer(addr)
+}
+
+func isURL(addr string) bool {
+	return strings.HasPrefix(addr, "http://") || strings.HasPrefix(addr, "https://")
+}
+
+// apiURL is the URL of path on the server at addr.
+func apiURL(addr, path string) string {
+	if isURL(addr) {
+		return strings.TrimRight(addr, "/") + path
+	}
+	return "http://localhost" + path // over a socket, any host works
+}
+
 func unixDialer(socket string) dialFunc {
 	return func(ctx context.Context) (net.Conn, error) {
 		var d net.Dialer
@@ -168,21 +195,34 @@ func unixDialer(socket string) dialFunc {
 	}
 }
 
+// httpClient connects with dial, or as net/http does if it is nil.
 func httpClient(dial dialFunc) *http.Client {
-	return &http.Client{Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dial(ctx)
-		},
+	t := &http.Transport{
 		// Each dial makes a new Transport, so keeping a connection for
 		// reuse would leak it: a refused upgrade (not 101) would leave it,
 		// and its goroutines, in an idle pool nothing uses again.
 		DisableKeepAlives: true,
-	}}
+		// A WebSocket needs HTTP/1.1: never negotiate HTTP/2.
+		TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
+	}
+	if dial == nil {
+		t.Proxy = http.ProxyFromEnvironment
+	} else {
+		t.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dial(ctx)
+		}
+	}
+	return &http.Client{
+		Transport: t,
+		// The hello carries the reconnect token, for this server only.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
-// Dial opens a control connection over the server's unix socket.
-func Dial(ctx context.Context, socket, version string) (*Conn, error) {
-	return dial(ctx, socket, version, unixDialer(socket), "")
+// Dial opens a control connection to the server at addr: a unix socket's
+// path, or an http:// or https:// URL.
+func Dial(ctx context.Context, addr, version string) (*Conn, error) {
+	return dial(ctx, addr, version, dialerOf(addr), "")
 }
 
 var (
@@ -227,11 +267,15 @@ func (c *Conn) Reconnect(ctx context.Context) (*Conn, error) {
 	if c.Err() == nil && !c.isAbandoned() {
 		return nil, errConnAlive
 	}
-	n, err := dial(ctx, c.Socket, c.version, c.dial, c.token)
+	n, err := dial(ctx, c.Addr, c.version, c.dial, c.token)
 	if err != nil {
 		return nil, err
 	}
 	c.superseded = true
+	n.streams = c.streams
+	if isURL(c.Addr) {
+		n.streams.drop()
+	}
 	return n, nil
 }
 
@@ -241,14 +285,14 @@ const ClientName = "trex"
 
 // dial opens a control connection, continuing the client that token names
 // if it isn't "".
-func dial(ctx context.Context, socket, version string, d dialFunc, token string) (*Conn, error) {
-	ws, _, err := websocket.Dial(ctx, "ws://localhost/api/control", &websocket.DialOptions{
+func dial(ctx context.Context, addr, version string, d dialFunc, token string) (*Conn, error) {
+	ws, _, err := websocket.Dial(ctx, apiURL(addr, "/api/control"), &websocket.DialOptions{
 		HTTPClient:      httpClient(d),
 		Subprotocols:    []string{"rex.control.v1"},
 		CompressionMode: websocket.CompressionDisabled,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("connecting to %s: %w", socket, err)
+		return nil, fmt.Errorf("connecting to %s: %w", addr, err)
 	}
 	ws.SetReadLimit(64 << 20)
 
@@ -280,12 +324,13 @@ func dial(ctx context.Context, socket, version string, d dialFunc, token string)
 		return nil, fmt.Errorf("unexpected first message: type %.40q, protocol %.40q", w.Type, w.Protocol)
 	}
 	c := &Conn{
-		Socket:       socket,
+		Addr:         addr,
 		dial:         d,
 		ws:           ws,
 		version:      version,
 		reconnecting: make(chan struct{}, 1),
 		abandoned:    make(chan struct{}),
+		streams:      &streamSet{},
 		pending:      map[string]pendingCall{},
 		Events:       make(chan Event, 1024),
 		AsyncErrs:    make(chan error, 64),
@@ -326,6 +371,15 @@ const (
 	pingTimeout  = 60 * time.Second
 )
 
+// Over a network, whose connections can die without a word, trex notices
+// within 45 seconds, as ssh does with the tunnel's options.
+const (
+	urlPingInterval = 15 * time.Second
+	urlPingTimeout  = 30 * time.Second
+)
+
+var errURLPingTimeout = fmt.Errorf("no answer to a ping within %v (pinging every %v): treating the Rex server as gone", urlPingTimeout, urlPingInterval)
+
 // errPingTimeout is Err for a connection that pingLoop ended. Its text is
 // what the client logs as the reason it lost the connection.
 var errPingTimeout = fmt.Errorf("no answer to a ping within %v (pinging every %v): treating the Rex server as gone", pingTimeout, pingInterval)
@@ -354,7 +408,11 @@ var errPingTimeout = fmt.Errorf("no answer to a ping within %v (pinging every %v
 // readLoop blocked. Its pending Calls then fail only once readLoop gets
 // past the blocked event, when Events drains (or the Conn is abandoned).
 func (c *Conn) pingLoop(ctx context.Context) {
-	t := time.NewTicker(pingInterval)
+	interval, timeout, gone := pingInterval, pingTimeout, errPingTimeout
+	if isURL(c.Addr) {
+		interval, timeout, gone = urlPingInterval, urlPingTimeout, errURLPingTimeout
+	}
+	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
 		select {
@@ -362,14 +420,14 @@ func (c *Conn) pingLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		}
-		pctx, cancel := context.WithTimeout(ctx, pingTimeout)
+		pctx, cancel := context.WithTimeout(ctx, timeout)
 		err := c.ws.Ping(pctx)
 		cancel()
 		if ctx.Err() != nil {
 			return // the connection ended meanwhile
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			c.setErr(errPingTimeout)
+			c.setErr(gone)
 			c.ws.CloseNow()
 			return
 		}

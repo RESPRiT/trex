@@ -29,7 +29,7 @@ trex finds the server through `$REX_SERVER`, or the default socket
 To use it remotely, either ssh to the machine running the Rex server and
 run trex there, just as you would with tmux, or run trex here with
 `-S ssh://[USER@]HOST[:PORT][/SOCKET]`, which forwards the server's socket
-over ssh (`trex -S ssh://devbox attach work`). Then trex isn't on the far
+over ssh (`trex -S ssh://devbox attach work`), or name a host (below). Then trex isn't on the far
 end of the connection: when it drops, trex shows `reconnecting…` and
 comes back when ssh can connect again, instead of leaving your terminal
 in trex's modes. The other machine needs a running Rex server, but not
@@ -38,7 +38,27 @@ trex; the config files read are this machine's, and can test for it with
 noticed after about 45 seconds. ssh may ask for a password or a host key
 at the start, but not after: where it has to ask, trex says so, and
 can't reconnect by itself. Without `/SOCKET`, trex looks for the
-server's default socket. trex needs a UTF-8 terminal: in a
+server's default socket.
+
+`-S` also takes the label of a host, as `rex -S` does (`trex -S studio
+attach work`). The hosts are the ones Rex.app and `rex hosts` show, kept by
+this machine's Rex server; trex reads that list and doesn't change it. If
+your home (`rex home`) is another machine, trex doesn't see its hosts. The
+host's addresses are tried in order. An address is any of:
+
+- a socket's path (with a `/` in it), or `unix:///PATH`
+- `ssh://[USER@]HOST[:PORT][/SOCKET]`
+- `https://HOST[:PORT][/PATH]` or `http://` the same, such as a server on your
+  tailnet
+- `HOST:PORT`: https, then http
+- `HOST`, if no host in the list and no socket in the working directory is
+  called that: https, then https and http on port 7297
+
+Plain http is not encrypted except by the network it runs over, such as a
+tailnet. Both follow `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. A label is matched whatever its case, and a name with a port is
+always an address. trex doesn't start a Rex server to read the list from.
+
+trex needs a UTF-8 terminal: in a
 Latin-1 one, the bytes 0x80 to 0x9F inside valid UTF-8 text, in panes as
 anywhere, act as C1 control characters.
 
@@ -578,8 +598,9 @@ to panes, which trex can't do; never by a line only checked, bound or
 own lines or on one, judged as the file is read with the formats
 `if-shell -F` knows (but `#{@name}` and `#{client_tty}`, which aren't
 known yet then) plus `#{==:a,b}`, `#{!=:a,b}`, `#{host}`,
-`#{host_short}` and `#{server_host}` (trex's own: the host of
-`-S ssh://HOST`, as given there, empty for a local socket); a `%if` with any other format (`#{version}`: trex is not
+`#{host_short}` and `#{server_host}` (trex's own: the label
+of `-S LABEL`, as the host list spells it, or the host in `-S`'s address, empty for
+a socket's path); a `%if` with any other format (`#{version}`: trex is not
 tmux) runs none of its branches, its `%else` included, and the status
 line says so (`1 condition not understood`). The prompt expands `~` and
 `$VAR` too, as tmux's does. `source-file` (`source`) reads more files: a
