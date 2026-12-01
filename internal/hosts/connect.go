@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/RESPRiT/trex/internal/rex"
@@ -37,9 +39,12 @@ func (s Server) Connect(ctx context.Context, version string, open OpenTunnel) (*
 		}
 		errs = append(errs, err)
 	}
-	err := errors.Join(errs...)
-	if s.listErr != nil {
-		err = fmt.Errorf("%w (and the host list can't be read: %v)", err, s.listErr)
+	err := join(errs)
+	switch {
+	case s.listErr != nil:
+		err = fmt.Errorf("can't read the host list (%v), and no server answers: %w", s.listErr, err)
+	case s.unlisted:
+		err = fmt.Errorf("no host is called %q, and no server answers: %w", s.Name, err)
 	}
 	return nil, err
 }
@@ -77,11 +82,28 @@ func (e Endpoint) connect(ctx context.Context, version string, open OpenTunnel, 
 		}
 		errs = append(errs, err)
 	}
-	return nil, errors.Join(errs...)
+	return nil, join(errs)
 }
 
 func dial(ctx context.Context, addr, version string, timeout time.Duration) (*rex.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return rex.Dial(ctx, addr, version)
+	conn, err := rex.Dial(ctx, addr, version)
+	// The URL's request and the steps to it say nothing more to the user.
+	if ue := (*url.Error)(nil); errors.As(err, &ue) {
+		err = fmt.Errorf("%s: %w", addr, ue.Err)
+	}
+	return conn, err
+}
+
+// join is errs as one error, on one line.
+func join(errs []error) error {
+	if len(errs) == 1 {
+		return errs[0]
+	}
+	var texts []string
+	for _, err := range errs {
+		texts = append(texts, err.Error())
+	}
+	return errors.New(strings.Join(texts, "; "))
 }

@@ -98,9 +98,10 @@ type Server struct {
 	// address, "" for a socket.
 	Name      string
 	Endpoints []Endpoint // in the order to try them
-	// listErr is why the host list couldn't be read, if Name may have been
-	// meant as a label.
-	listErr error
+	// unlisted is set if Name may have been meant as a label, but isn't
+	// one, and listErr to why the host list couldn't be read, if so.
+	unlisted bool
+	listErr  error
 }
 
 // Resolve finds the server that s names, as -S is given: an address, or
@@ -123,7 +124,7 @@ func Resolve(ctx context.Context, s string, list func(context.Context) ([]Host, 
 	srv, err := address(s)
 	switch {
 	case err == nil:
-		srv.listErr = listErr
+		srv.unlisted, srv.listErr = true, listErr
 		return srv, nil
 	case listErr != nil:
 		return Server{}, fmt.Errorf("can't read the host list: %w", listErr)
@@ -169,7 +170,7 @@ func (h Host) server() (Server, error) {
 		if len(errs) == 0 {
 			errs = append(errs, errors.New("it has no address"))
 		}
-		return Server{}, fmt.Errorf("host %s: %w", h.Label, errors.Join(errs...))
+		return Server{}, fmt.Errorf("host %s: %w", h.Label, join(errs))
 	}
 	return srv, nil
 }

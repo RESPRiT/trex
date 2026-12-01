@@ -249,7 +249,13 @@ func TestConnect(t *testing.T) {
 	}
 	// A name that may have been a label says so if the list wasn't there.
 	srv := Server{Endpoints: []Endpoint{{Socket: "/nonexistent/s"}}, listErr: errors.New("gone")}
-	if _, err := srv.Connect(ctx, "test", open); err == nil || !strings.Contains(err.Error(), "host list can't be read: gone") {
+	if _, err := srv.Connect(ctx, "test", open); err == nil || !strings.Contains(err.Error(), "can't read the host list (gone)") {
+		t.Errorf("%v", err)
+	}
+	srv = Server{Name: "x", Endpoints: []Endpoint{{Socket: "/nonexistent/s"}, {Socket: "/nonexistent/t"}}, unlisted: true}
+	if _, err := srv.Connect(ctx, "test", open); err == nil || err.Error() != `no host is called "x", and no server answers: `+
+		"/nonexistent/s: dial unix /nonexistent/s: connect: no such file or directory; "+
+		"/nonexistent/t: dial unix /nonexistent/t: connect: no such file or directory" {
 		t.Errorf("%v", err)
 	}
 	// Canceled, it tries nothing more.
