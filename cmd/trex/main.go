@@ -22,6 +22,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/RESPRiT/trex/internal/client"
+	"github.com/RESPRiT/trex/internal/hosts"
 	"github.com/RESPRiT/trex/internal/options"
 	"github.com/RESPRiT/trex/internal/render"
 	"github.com/RESPRiT/trex/internal/rex"
@@ -44,7 +45,7 @@ flags:
 }
 
 func main() {
-	socket := flag.String("S", rex.DefaultSocket(), "Rex server: a unix socket, or ssh://[USER@]HOST[:PORT][/SOCKET]")
+	socket := flag.String("S", rex.DefaultSocket(), "Rex server: a host's label (see rex hosts), a unix socket, ssh://[USER@]HOST[:PORT][/SOCKET], http[s]://HOST[:PORT], HOST:PORT or HOST")
 	prefix := flag.String("prefix", "C-b", "prefix key for trex commands, as set -g prefix (None for none)")
 	truecolor := flag.Bool("truecolor", detectTruecolor(), "use 24-bit color")
 	mouse := flag.Bool("mouse", true, "use the mouse, like tmux's mouse option (-mouse=false leaves it to the terminal)")
@@ -84,15 +85,11 @@ func main() {
 		log.SetOutput(io.Discard)
 	}
 
-	server := *socket
-	var target tunnel.Target
-	if tunnel.IsAddress(server) {
-		var err error
-		if target, err = tunnel.Parse(server); err != nil {
-			fatal(err)
-		}
-		client.SetServerHost(target.Host) // before the config, whose %if may read it
+	server, err := hosts.Resolve(context.Background(), *socket, listHosts)
+	if err != nil {
+		fatal(err)
 	}
+	client.SetServerHost(server.Name) // before the config, whose %if may read it
 
 	args := flag.Args()
 	cmd := "attach"
@@ -115,17 +112,9 @@ func main() {
 	opts := client.Options{Prefix: prefixFlag, Truecolor: *truecolor, Mouse: *mouse, Titles: *title,
 		MouseGiven: mouseGiven, TitleGiven: titleGiven, Config: cfg}
 
-	if tunnel.IsAddress(server) {
-		server = openTunnel(target)
-		defer closeTunnel()
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	conn, err := rex.Dial(ctx, server, version)
-	cancel()
+	defer func() { closeTunnel() }()
+	conn, err := server.Connect(context.Background(), version, openTunnel)
 	if err != nil {
-		if server != *socket { // the tunnel's socket says nothing to the user
-			err = fmt.Errorf("the Rex server at %s: %w", *socket, err)
-		}
 		fatal(err)
 	}
 	// Before any call that attaches or creates, so a refused "new"
@@ -187,10 +176,23 @@ var closeTunnel = func() {}
 // has its own.
 var releaseSignals = func() {}
 
-// openTunnel forwards target's server and returns the local socket. Until
-// releaseSignals, a stop signal ends trex, closing the tunnel; a second
-// one, or two seconds, ends it whatever it is stuck on.
-func openTunnel(target tunnel.Target) string {
+// listHosts is the host list of this machine's server.
+func listHosts(ctx context.Context) ([]hosts.Host, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	src, err := hosts.Open(ctx, rex.DefaultSocket(), version)
+	if err != nil {
+		return nil, err
+	}
+	defer src.Close()
+	return src.List(ctx)
+}
+
+// openTunnel forwards target's server and returns the local socket, and
+// what closes it. Until releaseSignals, a stop signal ends trex, closing
+// the tunnel; a second one, or two seconds, ends it whatever it is stuck
+// on.
+func openTunnel(ctx context.Context, target tunnel.Target) (string, func(), error) {
 	sigs := make(chan os.Signal, 1)
 	for _, sig := range []os.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT} {
 		if !signal.Ignored(sig) {
@@ -206,7 +208,7 @@ func openTunnel(target tunnel.Target) string {
 			term.Restore(stdin, state)
 		}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(ctx)
 	opened := make(chan struct{})
 	go func() {
 		sig := <-sigs
@@ -234,12 +236,16 @@ func openTunnel(target tunnel.Target) string {
 		select {} // the signal's goroutine exits
 	}
 	if err != nil {
-		fatal(err)
+		releaseSignals() // the next endpoint's tunnel has a watch of its own
+		return "", nil, err
 	}
 	if t.Asked {
 		fmt.Fprintf(os.Stderr, "trex: ssh can't connect to %s without asking you, so trex can't reconnect if the connection drops\n", safeText(target.Host))
 	}
-	return t.Socket
+	return t.Socket, func() {
+		releaseSignals()
+		t.Close()
+	}, nil
 }
 
 // attaches reports whether cmd attaches to a session, taking over the

@@ -194,7 +194,7 @@ func (s *Stream) resume(ctx context.Context) (*websocket.Conn, welcome, error) {
 func (s *Stream) handshake(ctx context.Context, msg []byte) (*websocket.Conn, welcome, error) {
 	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
-	ws, _, err := websocket.Dial(ctx, "ws://localhost/api/data", &websocket.DialOptions{
+	ws, _, err := websocket.Dial(ctx, apiURL(s.conn.Addr, "/api/data"), &websocket.DialOptions{
 		HTTPClient:      httpClient(s.conn.dial),
 		Subprotocols:    []string{TerminalSubprotocol},
 		CompressionMode: websocket.CompressionDisabled,

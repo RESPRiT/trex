@@ -170,7 +170,7 @@ func TestFormatClientTTY(t *testing.T) {
 	}
 }
 
-// server_host is the ssh:// address's host, with or without a client and
+// server_host is the server's label or host, with or without a client and
 // for a shape check, and a config's %if can test it.
 func TestFormatServerHost(t *testing.T) {
 	t.Cleanup(func() { SetServerHost("") })
