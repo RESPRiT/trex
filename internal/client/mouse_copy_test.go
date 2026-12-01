@@ -106,6 +106,45 @@ func TestWheelEntersCopyMode(t *testing.T) {
 	}
 }
 
+// A notch over a pane is use, whatever it does there: enters or scrolls
+// copy mode, goes to the program, or does nothing. It takes the panes
+// shown once, before anything is sent. A notch off the panes, one a
+// prompt takes, and any under window-size manual take nothing.
+func TestWheelTakes(t *testing.T) {
+	own := func(calls []call) bool { return len(calls) > 0 && calls[0] == take("b0") }
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, c *Client)
+		x, y  int
+		event int // the block.events sent
+		takes bool
+	}{
+		{"enters copy mode", nil, 5, 2, 0, true},
+		{"scrolls copy mode", func(t *testing.T, c *Client) { mustRun(t, c, "copy-mode -t 0.0") }, 5, 2, 0, true},
+		{"reaches the program", func(t *testing.T, c *Client) { setMode(t, c, "b0", modeNormal) }, 5, 2, 1, true},
+		{"does nothing", func(t *testing.T, c *Client) { setMode(t, c, "b0", "\x1b[?1049h") }, 5, 2, 0, true},
+		{"on a border", nil, 20, 2, 0, false},
+		{"in a prompt", func(t *testing.T, c *Client) { mustRun(t, c, "command-prompt") }, 5, 2, 0, false},
+		{"manual", func(t *testing.T, c *Client) { mustRun(t, c, "set -g window-size manual") }, 5, 2, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := mouseCopyClient(t)
+			c.view.Windows[0].Layers[0].Blocks[0].Owner = "rex-app"
+			c.applyView()
+			if tc.setup != nil {
+				tc.setup(t, c)
+			}
+			rec.calls = nil
+			wheel(c, tc.x, tc.y, true)
+			wheel(c, tc.x, tc.y, true)
+			owns, _ := countOwn(rec.calls)
+			if own(rec.calls) != tc.takes || owns > 1 || len(blockEvents(rec.calls)) != 2*tc.event {
+				t.Errorf("two notches sent %v", rec.calls)
+			}
+		})
+	}
+}
+
 // Entered with prefix [, the wheel scrolls but never leaves; entered by
 // the wheel, the keys work, and a selection keeps it from leaving.
 func TestWheelInKeyboardCopyMode(t *testing.T) {

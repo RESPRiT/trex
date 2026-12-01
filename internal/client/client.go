@@ -2212,7 +2212,11 @@ func (c *Client) expireUse() {
 //     claims once at a resumed attach view. A command that makes no such
 //     call (copy-mode, refresh-client, opening a prompt, one that fails
 //     here) takes nothing;
-//   - a mouse press or wheel notch forwarded to a pane's program
+//   - a wheel notch over a pane, whatever it does there (goes to the
+//     program, enters or scrolls copy mode, or nothing): use takes the
+//     panes shown before it is handled. One a message or an overlay
+//     takes isn't;
+//   - a mouse press forwarded to a pane's program
 //     (send-keys -M, or an event on a pane that no root binding takes):
 //     use takes the panes shown before it is sent, as for a key; and a
 //     click that focuses a pane (select-pane -t =) or selects a window,
