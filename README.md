@@ -33,7 +33,8 @@ over ssh (`trex -S ssh://devbox attach work`). Then trex isn't on the far
 end of the connection: when it drops, trex shows `reconnecting…` and
 comes back when ssh can connect again, instead of leaving your terminal
 in trex's modes. The other machine needs a running Rex server, but not
-trex; the config files read are this machine's. A dead connection is
+trex; the config files read are this machine's, and can test for it with
+`%if "#{server_host}"`. A dead connection is
 noticed after about 45 seconds. ssh may ask for a password or a host key
 at the start, but not after: where it has to ask, trex says so, and
 can't reconnect by itself. Without `/SOCKET`, trex looks for the
@@ -131,8 +132,8 @@ reversed. A `status-style` with a format (`#{…}`) is expanded each
 time the row is drawn, as in tmux, so a user option it reads (`set -g
 @name value`) takes effect without setting the style again; trex
 expands the formats `if-shell -F` knows plus `#{?cond,a,b}`,
-`#{m:pattern,string}` (with `/i` and `/r`), `#{!!:…}`, `#{@name}` and
-`#{client_tty}` (your terminal's path). Unlike tmux, `status` 2 to 5
+`#{m:pattern,string}` (with `/i` and `/r`), `#{!!:…}`, `#{@name}`,
+`#{server_host}` and `#{client_tty}` (your terminal's path). Unlike tmux, `status` 2 to 5
 shows one line; in a style trex takes `fg=`, `bg=`, `default` and
 attributes. A style that, once expanded, holds anything else (a format
 trex doesn't have, `#(…)`, `align`, `range` and the like, a colour name
@@ -576,8 +577,9 @@ to panes, which trex can't do; never by a line only checked, bound or
 `source-file -n`), and `%if`, `%elif`, `%else`, `%endif`, on their
 own lines or on one, judged as the file is read with the formats
 `if-shell -F` knows (but `#{@name}` and `#{client_tty}`, which aren't
-known yet then) plus `#{==:a,b}`, `#{!=:a,b}`, `#{host}` and
-`#{host_short}`; a `%if` with any other format (`#{version}`: trex is not
+known yet then) plus `#{==:a,b}`, `#{!=:a,b}`, `#{host}`,
+`#{host_short}` and `#{server_host}` (trex's own: the host of
+`-S ssh://HOST`, as given there, empty for a local socket); a `%if` with any other format (`#{version}`: trex is not
 tmux) runs none of its branches, its `%else` included, and the status
 line says so (`1 condition not understood`). The prompt expands `~` and
 `$VAR` too, as tmux's does. `source-file` (`source`) reads more files: a

@@ -25,9 +25,9 @@ import (
 //     before any other character but tmux's short aliases (#D #F #H #h #I
 //     #P #S #T #W), #( and #[ is itself, as in tmux (measured);
 //   - #{name} for the variables pane_in_mode, pane_floating_flag,
-//     alternate_on, mouse_any_flag, host, host_short and client_tty (the
-//     outer terminal's path, Options.tty), and #{@name} for a user
-//     option ("" while unset);
+//     alternate_on, mouse_any_flag, host, host_short, server_host (trex's
+//     own: SetServerHost) and client_tty (the outer terminal's path,
+//     Options.tty), and #{@name} for a user option ("" while unset);
 //   - #{||:a,b,...}, #{&&:a,b,...}, #{!:a}, #{!!:a}, #{==:a,b} and
 //     #{!=:a,b}, whose last argument runs to the }, its commas included;
 //   - #{m:pattern,string} (fnmatch), with the flags i (case-insensitive)
@@ -411,6 +411,8 @@ func (p *condParser) lookup(name string) (string, error) {
 		// each frame from a status-style; #H and #h, their short
 		// aliases, are refused though these work.
 		return p.c.condVar(name, p.block), nil
+	case name == "server_host":
+		return serverHost, nil
 	case p.shape && (name == "client_tty" || userOption(name)):
 		return "", nil
 	case p.c != nil && name == "client_tty":
@@ -420,6 +422,14 @@ func (p *condParser) lookup(name string) (string, error) {
 	}
 	return "", unsupportedf("unsupported format: #{%s}", shorten(name))
 }
+
+// serverHost is #{server_host}. A package variable, as a config's %if is
+// judged before there is a client.
+var serverHost string
+
+// SetServerHost sets #{server_host}: the host of an ssh:// server address,
+// "" for a local socket. Call it before LoadConfig, whose %if reads it.
+func SetServerHost(host string) { serverHost = host }
 
 // userOption reports whether name, inside #{...}, names a user option.
 func userOption(name string) bool {
