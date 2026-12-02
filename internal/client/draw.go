@@ -511,7 +511,7 @@ func (c *Client) pane(block string) *pane.Pane {
 }
 
 func (c *Client) statusModel() status.Model {
-	m := status.Model{Session: c.view.Label, Base: c.windowNumbers().shown(0), Style: c.liveStatusStyle()}
+	m := status.Model{Session: statusSession(c.view.Label), Base: c.windowNumbers().shown(0), Style: c.liveStatusStyle()}
 	last := c.lastWindow()
 	for i := range c.view.Windows {
 		w := &c.view.Windows[i]

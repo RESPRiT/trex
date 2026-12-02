@@ -427,9 +427,20 @@ func (p *condParser) lookup(name string) (string, error) {
 // judged before there is a client.
 var serverHost string
 
-// SetServerHost sets #{server_host}: the label, or host in an address, of -S,
-// "" for a local socket. Call it before LoadConfig, whose %if reads it.
+// SetServerHost sets #{server_host}: the label, or host in an address, of
+// the server trex attaches to, "" for a local socket. The status line shows
+// it after the session's name. Call it before LoadConfig, whose %if reads it.
 func SetServerHost(host string) { serverHost = host }
+
+// statusSession is the session's name in the status line: its label, then
+// @ and the server's host if it isn't this machine's, as trex attach
+// takes it.
+func statusSession(label string) string {
+	if serverHost == "" {
+		return label
+	}
+	return label + "@" + serverHost
+}
 
 // userOption reports whether name, inside #{...}, names a user option.
 func userOption(name string) bool {

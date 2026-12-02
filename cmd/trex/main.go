@@ -35,9 +35,12 @@ func usage() {
 	fmt.Fprintf(os.Stderr, `usage: trex [flags] [command]
 
 commands:
-  attach [SESSION]   attach to a session (default: the first session)
+  attach [SESSION][@HOST]
+                     attach to a session (default: the first session),
+                     on HOST if given (a host's label or an address)
   new [LABEL]        create a session and attach to it
-  ls                 list sessions
+  ls [-l]            list sessions, and those of each host (see rex hosts);
+                     -l, or -S, for one server's only
 
 flags:
 `)
@@ -58,9 +61,11 @@ func main() {
 	// -prefix given, even as its default, is applied as set -g prefix
 	// (client.Options.Prefix); without it the prefix is the option's.
 	prefixFlag := ""
-	var mouseGiven, titleGiven bool
+	var mouseGiven, titleGiven, serverGiven bool
 	flag.Visit(func(f *flag.Flag) {
 		switch f.Name {
+		case "S":
+			serverGiven = true
 		case "prefix":
 			prefixFlag = *prefix
 		case "mouse":
@@ -89,13 +94,25 @@ func main() {
 	if err != nil {
 		fatal(err)
 	}
-	client.SetServerHost(server.Name) // before the config, whose %if may read it
 
 	args := flag.Args()
 	cmd := "attach"
 	if len(args) > 0 {
 		cmd, args = args[0], args[1:]
 	}
+	target := "" // attach's
+	if (cmd == "attach" || cmd == "a") && len(args) > 0 {
+		target = args[0]
+	}
+	// SESSION@HOST, unless -S chose the server, or a session here has
+	// that label.
+	if session, host, ok := hosts.SplitTarget(target); ok && !serverGiven && !localSession(target) {
+		if server, err = hosts.Resolve(context.Background(), host, listHosts); err != nil {
+			fatal(err)
+		}
+		target = session
+	}
+	client.SetServerHost(server.Name) // before the config, whose %if may read it
 	// The config files, read and parsed before connecting: a -f file that
 	// doesn't exist ends trex here.
 	var cfg *client.Config
@@ -130,18 +147,36 @@ func main() {
 
 	switch cmd {
 	case "ls", "list":
+		localOnly := serverGiven
+		for _, a := range args {
+			if a != "-l" {
+				closeTunnel()
+				usage()
+				os.Exit(2)
+			}
+			localOnly = true
+		}
 		sessions, err := list(conn)
 		if err != nil {
 			fatal(err)
 		}
+		var remotes []remote
+		var listErr error
+		if !localOnly {
+			remotes, listErr = listRemotes(conn)
+		}
 		conn.Close()
 		closeTunnel() // before a write that a closed pipe may end trex at
-		printSessions(os.Stdout, sessions)
-	case "attach", "a":
-		target := ""
-		if len(args) > 0 {
-			target = args[0]
+		printTable(os.Stdout, rows(sessions, remotes))
+		if listErr != nil {
+			fmt.Fprintf(os.Stderr, "trex: can't read the host list: %s\n", safeText(listErr.Error()))
 		}
+		for _, r := range remotes {
+			if r.err != nil {
+				fmt.Fprintf(os.Stderr, "trex: %s: %s\n", safeText(r.host), safeText(r.err.Error()))
+			}
+		}
+	case "attach", "a":
 		id, err := resolve(conn, target)
 		if err != nil {
 			fatal(err)
@@ -366,10 +401,15 @@ func attachResult(err error) (line string, toStderr bool, status int) {
 
 // printSessions writes trex ls's table of sessions to w.
 func printSessions(w io.Writer, sessions []rex.SessionInfo) {
+	printTable(w, rows(sessions, nil))
+}
+
+// printTable writes trex ls's table, of rows of label and ID, to w.
+func printTable(w io.Writer, rows [][2]string) {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "LABEL\tID")
-	for _, s := range sessions {
-		fmt.Fprintf(tw, "%s\t%s\n", safeText(s.Label), safeText(s.SessionID))
+	for _, r := range rows {
+		fmt.Fprintf(tw, "%s\t%s\n", safeText(r[0]), safeText(r[1]))
 	}
 	tw.Flush()
 }

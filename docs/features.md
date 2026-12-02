@@ -416,7 +416,7 @@ feature request.
 
 **Reasoning:** Removes ssh from the loop, but ssh + local trex already works. Reconsidered: when ssh drops, a trex on the far end can't restore the terminal, which is left typing mouse and key reports into the shell.
 
-**Decision:** OK for ssh, as `-S ssh://HOST` (a forwarded socket, as `rex -S ssh://HOST` does), and for `-S` with an `https://` address or a label from Rex's host list (internal/hosts). Not yet: embedded Tailscale, QUIC carriers, and a home that is another machine; `#{host}` and `file://` links still mean this machine (`#{server_host}` is the server's), and nothing on screen says that ssh can't reconnect.
+**Decision:** OK for ssh, as `-S ssh://HOST` (a forwarded socket, as `rex -S ssh://HOST` does), and for `-S` with an `https://` address or a label from Rex's host list (internal/hosts). `trex ls` lists every host's sessions as `LABEL@HOST` (3s limit, `unreachable` rows), `trex attach SESSION@HOST` attaches there, and the status line shows `[SESSION@HOST]` when remote. Not yet: embedded Tailscale, QUIC carriers, and a home that is another machine; `#{host}` and `file://` links still mean this machine (`#{server_host}` is the server's), and nothing on screen says that ssh can't reconnect.
 
 ### #40 Multiple clients per window size policy
 
