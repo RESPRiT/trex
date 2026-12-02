@@ -62,22 +62,29 @@ func (s Server) Connect(ctx context.Context, version string, open OpenTunnel) (c
 	return nil, func() {}, err
 }
 
-// attempts is how many addresses connect may try.
+// sshWeight is how many addresses' time an ssh endpoint gets: ssh, its
+// script and the forward take longer than one request.
+const sshWeight = 2
+
+// attempts is how many addresses' time connect may take.
 func (e Endpoint) attempts() int {
-	if len(e.URLs) > 0 {
+	switch {
+	case len(e.URLs) > 0:
 		return len(e.URLs)
+	case e.SSH != nil:
+		return sshWeight
 	}
 	return 1
 }
 
-// share is how long the next of left attempts may take: base (0 for no
-// limit), but no more than its share of the time left before ctx's
-// deadline. It counts the attempt off left.
-func share(ctx context.Context, base time.Duration, left *int) time.Duration {
-	n := max(*left, 1)
-	*left = n - 1
+// share is how long the next attempt, of weight w out of left, may take:
+// base (0 for no limit), but no more than its share of the time left
+// before ctx's deadline. It counts the attempt off left.
+func share(ctx context.Context, base time.Duration, w int, left *int) time.Duration {
+	n := max(*left, w, 1)
+	*left = n - w
 	if d, ok := ctx.Deadline(); ok {
-		if s := time.Until(d) / time.Duration(n); base == 0 || s < base {
+		if s := time.Until(d) * time.Duration(w) / time.Duration(n); base == 0 || s < base {
 			return max(s, time.Millisecond)
 		}
 	}
@@ -87,7 +94,7 @@ func share(ctx context.Context, base time.Duration, left *int) time.Duration {
 func (e Endpoint) connect(ctx context.Context, version string, open OpenTunnel, base time.Duration, left *int) (*rex.Conn, func(), error) {
 	if e.SSH != nil {
 		openCtx, cancel := ctx, context.CancelFunc(func() {})
-		if d := share(ctx, 0, left); d > 0 {
+		if d := share(ctx, 0, sshWeight, left); d > 0 {
 			openCtx, cancel = context.WithTimeout(ctx, d)
 		}
 		socket, closeTunnel, err := open(openCtx, *e.SSH)
@@ -115,7 +122,7 @@ func (e Endpoint) connect(ctx context.Context, version string, open OpenTunnel, 
 	}
 	var errs []error
 	for _, addr := range addrs {
-		conn, err := dial(ctx, addr, version, share(ctx, base, left))
+		conn, err := dial(ctx, addr, version, share(ctx, base, 1, left))
 		if err == nil {
 			return conn, func() {}, nil
 		}

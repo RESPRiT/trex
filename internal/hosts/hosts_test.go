@@ -338,6 +338,20 @@ func TestConnectShares(t *testing.T) {
 	}
 	conn.Close()
 	closeIt()
+	// ssh gets two addresses' time: two thirds, before one URL.
+	ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var got time.Duration
+	open := func(ctx context.Context, _ tunnel.Target) (string, func(), error) {
+		d, _ := ctx.Deadline()
+		got = time.Until(d)
+		return "", nil, errors.New("no")
+	}
+	srv, _ = Host{Label: "h", Endpoints: []string{"ssh://x", hang}}.Server()
+	srv.Connect(ctx, "test", open)
+	if got < 1800*time.Millisecond || got > 2*time.Second {
+		t.Errorf("ssh had %v of 3s", got)
+	}
 	// Out of time, it says which addresses didn't answer.
 	ctx, cancel = context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()

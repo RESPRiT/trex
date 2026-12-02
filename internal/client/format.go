@@ -12,6 +12,7 @@ import (
 	"go.mitchellh.com/libghostty"
 
 	"github.com/RESPRiT/trex/internal/command"
+	"github.com/RESPRiT/trex/internal/hosts"
 	"github.com/RESPRiT/trex/internal/keys"
 	"github.com/RESPRiT/trex/internal/rex"
 )
@@ -433,13 +434,15 @@ var serverHost string
 func SetServerHost(host string) { serverHost = host }
 
 // statusSession is the session's name in the status line: its label, then
-// @ and the server's host if it isn't this machine's, as trex attach
-// takes it.
+// @ and the server's host if it isn't this machine's, as trex attach takes
+// it for a host in the list.
+//
+// TODO: switching servers in place needs the host on the Client, not here.
 func statusSession(label string) string {
 	if serverHost == "" {
 		return label
 	}
-	return label + "@" + serverHost
+	return hosts.JoinTarget(label, serverHost)
 }
 
 // userOption reports whether name, inside #{...}, names a user option.

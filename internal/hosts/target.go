@@ -11,8 +11,8 @@ import "strings"
 // Whether s is meant that way is the caller's to decide: a session
 // labelled s exactly is s, and not SESSION@HOST.
 //
-// TODO: the @ may read badly (an email-like label); this is the one place
-// that knows the syntax.
+// TODO: the @ may read badly (an email-like label); SplitTarget and
+// JoinTarget are the only places that know the syntax.
 func SplitTarget(s string) (session, host string, ok bool) {
 	head := s
 	if i := strings.Index(s, "://"); i >= 0 {
@@ -24,3 +24,6 @@ func SplitTarget(s string) (session, host string, ok bool) {
 	}
 	return s[:i], s[i+1:], true
 }
+
+// JoinTarget is session on host, as SplitTarget reads it.
+func JoinTarget(session, host string) string { return session + "@" + host }

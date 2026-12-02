@@ -29,13 +29,13 @@ type fakeRex struct {
 	socket string
 	// blocks are the block IDs the server holds.
 	blocks []string
+
+	mu sync.Mutex
 	// sessions, hosts and hostID answer session.list, hosts.list and
-	// server.status; set them before trex runs.
+	// server.status.
 	sessions []rex.SessionInfo
 	hosts    []hosts.Host
 	hostID   string
-
-	mu sync.Mutex
 	// resolveErr, if set, is the error code target.resolve fails with.
 	resolveErr string
 	methods    []string
@@ -60,6 +60,13 @@ func newFakeRex(t *testing.T, blocks ...string) *fakeRex {
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
 	return f
+}
+
+// reset forgets the methods called.
+func (f *fakeRex) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.methods = nil
 }
 
 func (f *fakeRex) calls() []string {
@@ -124,11 +131,17 @@ func (f *fakeRex) control(w http.ResponseWriter, r *http.Request) {
 			}
 			resp["payload"] = map[string]any{"results": results}
 		case "session.list":
+			f.mu.Lock()
 			resp["payload"] = map[string]any{"sessions": append([]rex.SessionInfo{}, f.sessions...)}
+			f.mu.Unlock()
 		case "hosts.list":
+			f.mu.Lock()
 			resp["payload"] = map[string]any{"hosts": append([]hosts.Host{}, f.hosts...), "hash": "x"}
+			f.mu.Unlock()
 		case "server.status":
+			f.mu.Lock()
 			resp["payload"] = map[string]any{"host_id": f.hostID}
+			f.mu.Unlock()
 		default:
 			fail("conflict")
 		}

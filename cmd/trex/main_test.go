@@ -124,11 +124,11 @@ func TestSafeText(t *testing.T) {
 // reorder or break up its line.
 func TestPrintSessions(t *testing.T) {
 	var b strings.Builder
-	printSessions(&b, []rex.SessionInfo{
+	printTable(&b, rows([]rex.SessionInfo{
 		{Label: "work", SessionID: "s1"},
 		{Label: "evil\u202egpj.exe", SessionID: "s2"},
 		{Label: "two\nlines\tand tab", SessionID: "s3\u2067"},
-	})
+	}, nil))
 	want := "LABEL              ID\nwork               s1\nevilgpj.exe        s2\ntwo lines and tab  s3\n"
 	if got := b.String(); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)

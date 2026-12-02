@@ -16,6 +16,10 @@ import (
 func hostsSetup(t *testing.T) (local, devbox *fakeRex) {
 	local = newFakeRex(t, "here")
 	devbox = newFakeRex(t, "there")
+	local.mu.Lock()
+	defer local.mu.Unlock()
+	devbox.mu.Lock()
+	defer devbox.mu.Unlock()
 	local.hostID, devbox.hostID = "id-local", "id-devbox"
 	local.sessions = []rex.SessionInfo{{Label: "work", SessionID: "s1"}, {Label: "a@devbox", SessionID: "s2"}}
 	devbox.sessions = []rex.SessionInfo{{Label: "build", SessionID: "s3"}, {Label: "", SessionID: "s4"}}
@@ -65,12 +69,8 @@ func TestAttachAtHost(t *testing.T) {
 		if errOut != nestedLine || code != 1 || !slices.Contains(tc.on.calls(), "target.resolve") {
 			t.Errorf("%s: stderr %q, status %d", tc.args, errOut, code)
 		}
-		local.mu.Lock()
-		local.methods = nil
-		local.mu.Unlock()
-		devbox.mu.Lock()
-		devbox.methods = nil
-		devbox.mu.Unlock()
+		local.reset()
+		devbox.reset()
 	}
 	// With -S, the target is that server's session.
 	_, errOut, code := runLocal(t, local.socket, "-", "-S "+local.socket+" attach build@devbox")
@@ -80,10 +80,10 @@ func TestAttachAtHost(t *testing.T) {
 }
 
 func TestRows(t *testing.T) {
-	got := rows([]rex.SessionInfo{{Label: "w", SessionID: "1"}}, []remote{
-		{host: "a", err: errUnreachable},
-		{host: "b", sessions: []rex.SessionInfo{{Label: "x", SessionID: "2"}}},
-		{host: "c", self: true},
+	got := rows([]rex.SessionInfo{{Label: "w", SessionID: "1"}}, []hosts.Listing{
+		{Host: "a", Err: hosts.ErrTimedOut},
+		{Host: "b", Sessions: []rex.SessionInfo{{Label: "x", SessionID: "2"}}},
+		{Host: "c"},
 	})
 	want := [][2]string{{"w", "1"}, {"x@b", "2"}, {"@a", "unreachable"}}
 	if !slices.Equal(got, want) {

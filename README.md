@@ -61,9 +61,9 @@ always an address. trex doesn't start a Rex server to read the list from.
 
 `trex ls` lists this server's sessions, then each host's as
 `LABEL@HOST` (`work@studio`), the form `trex attach` takes; a session
-without a label is `@HOST`. It asks the hosts all at once and waits at
-most 3 seconds: a host that doesn't answer gets a row saying
-`unreachable`, and why on stderr. Over ssh, a host that would need a
+without a label is `@HOST`, attached by its ID (`ID@HOST`). It asks the hosts all at once and waits at
+most 3 seconds: a host trex can't list (no answer, or an error) gets a
+row saying `unreachable`, and why on stderr. Over ssh, a host that would need a
 password or a new host key is unreachable, as ssh can't ask while the
 others are listed. A host that is this server (by the `host_id` it
 reported) isn't listed twice. `trex ls -l`, or `trex -S … ls`, lists one
