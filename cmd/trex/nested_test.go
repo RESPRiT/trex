@@ -16,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/RESPRiT/trex/internal/hosts"
 	"github.com/RESPRiT/trex/internal/rex"
 )
 
@@ -30,6 +31,11 @@ type fakeRex struct {
 	blocks []string
 
 	mu sync.Mutex
+	// sessions, hosts and hostID answer session.list, hosts.list and
+	// server.status.
+	sessions []rex.SessionInfo
+	hosts    []hosts.Host
+	hostID   string
 	// resolveErr, if set, is the error code target.resolve fails with.
 	resolveErr string
 	methods    []string
@@ -54,6 +60,13 @@ func newFakeRex(t *testing.T, blocks ...string) *fakeRex {
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
 	return f
+}
+
+// reset forgets the methods called.
+func (f *fakeRex) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.methods = nil
 }
 
 func (f *fakeRex) calls() []string {
@@ -118,7 +131,17 @@ func (f *fakeRex) control(w http.ResponseWriter, r *http.Request) {
 			}
 			resp["payload"] = map[string]any{"results": results}
 		case "session.list":
-			resp["payload"] = map[string]any{"sessions": []any{}}
+			f.mu.Lock()
+			resp["payload"] = map[string]any{"sessions": append([]rex.SessionInfo{}, f.sessions...)}
+			f.mu.Unlock()
+		case "hosts.list":
+			f.mu.Lock()
+			resp["payload"] = map[string]any{"hosts": append([]hosts.Host{}, f.hosts...), "hash": "x"}
+			f.mu.Unlock()
+		case "server.status":
+			f.mu.Lock()
+			resp["payload"] = map[string]any{"host_id": f.hostID}
+			f.mu.Unlock()
 		default:
 			fail("conflict")
 		}
@@ -134,9 +157,19 @@ func (f *fakeRex) control(w http.ResponseWriter, r *http.Request) {
 // stderr and exit status.
 func runMain(t *testing.T, socket, block, args string) (stdout, stderr string, code int) {
 	t.Helper()
+	return runLocal(t, "", block, "-S "+socket+" "+args)
+}
+
+// runLocal is runMain with socket as this machine's server ($REX_SERVER)
+// and no -S, unless args has one.
+func runLocal(t *testing.T, socket, block, args string) (stdout, stderr string, code int) {
+	t.Helper()
 	dir := t.TempDir()
 	cmd := exec.Command(os.Args[0])
-	env := append(testEnv(), "HOME="+dir, "XDG_CONFIG_HOME=", "TREX_TEST_MAIN=1", "TREX_TEST_ARGS=-S "+socket+" -tmux-conf=false "+args)
+	env := append(testEnv(), "HOME="+dir, "XDG_CONFIG_HOME=", "TREX_TEST_MAIN=1", "TREX_TEST_ARGS=-tmux-conf=false "+args)
+	if socket != "" {
+		env = append(slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "REX_SERVER=") }), "REX_SERVER=unix://"+socket)
+	}
 	if block != "-" {
 		env = append(env, "REX_BLOCK="+block)
 	}

@@ -35,9 +35,12 @@ func usage() {
 	fmt.Fprintf(os.Stderr, `usage: trex [flags] [command]
 
 commands:
-  attach [SESSION]   attach to a session (default: the first session)
+  attach [SESSION][@HOST]
+                     attach to a session (default: the first session),
+                     on HOST if given (a host's label or an address)
   new [LABEL]        create a session and attach to it
-  ls                 list sessions
+  ls [-l]            list sessions, and those of each host (see rex hosts);
+                     -l, or -S, for one server's only
 
 flags:
 `)
@@ -58,9 +61,11 @@ func main() {
 	// -prefix given, even as its default, is applied as set -g prefix
 	// (client.Options.Prefix); without it the prefix is the option's.
 	prefixFlag := ""
-	var mouseGiven, titleGiven bool
+	var mouseGiven, titleGiven, serverGiven bool
 	flag.Visit(func(f *flag.Flag) {
 		switch f.Name {
+		case "S":
+			serverGiven = true
 		case "prefix":
 			prefixFlag = *prefix
 		case "mouse":
@@ -89,13 +94,35 @@ func main() {
 	if err != nil {
 		fatal(err)
 	}
-	client.SetServerHost(server.Name) // before the config, whose %if may read it
 
 	args := flag.Args()
 	cmd := "attach"
 	if len(args) > 0 {
 		cmd, args = args[0], args[1:]
 	}
+	target := "" // attach's
+	if (cmd == "attach" || cmd == "a") && len(args) > 0 {
+		target = args[0]
+	}
+	localOnly := serverGiven // ls's
+	if cmd == "ls" || cmd == "list" {
+		for _, a := range args {
+			if a != "-l" {
+				usage()
+				os.Exit(2)
+			}
+			localOnly = true
+		}
+	}
+	// SESSION@HOST, unless -S chose the server, or a session here has
+	// that label.
+	if session, host, ok := hosts.SplitTarget(target); ok && !serverGiven && !localSession(target) {
+		if server, err = hosts.Resolve(context.Background(), host, listHosts); err != nil {
+			fatal(err)
+		}
+		target = session
+	}
+	client.SetServerHost(server.Name) // before the config, whose %if may read it
 	// The config files, read and parsed before connecting: a -f file that
 	// doesn't exist ends trex here.
 	var cfg *client.Config
@@ -134,14 +161,28 @@ func main() {
 		if err != nil {
 			fatal(err)
 		}
+		var listings []hosts.Listing
+		var listErr error
+		if !localOnly {
+			ctx, cancel := context.WithTimeout(context.Background(), lsTimeout)
+			listings, listErr = hosts.ListAll(ctx, conn, version)
+			cancel()
+		}
 		conn.Close()
 		closeTunnel() // before a write that a closed pipe may end trex at
-		printSessions(os.Stdout, sessions)
-	case "attach", "a":
-		target := ""
-		if len(args) > 0 {
-			target = args[0]
+		printTable(os.Stdout, rows(sessions, listings))
+		if listErr != nil {
+			fmt.Fprintf(os.Stderr, "trex: can't read the host list: %s\n", safeText(listErr.Error()))
 		}
+		for _, l := range listings {
+			if errors.Is(l.Err, hosts.ErrTimedOut) {
+				l.Err = fmt.Errorf("no answer within %v", lsTimeout)
+			}
+			if l.Err != nil {
+				fmt.Fprintf(os.Stderr, "trex: %s: %s\n", safeText(l.Host), safeText(l.Err.Error()))
+			}
+		}
+	case "attach", "a":
 		id, err := resolve(conn, target)
 		if err != nil {
 			fatal(err)
@@ -178,14 +219,14 @@ var releaseSignals = func() {}
 
 // listHosts is the host list of this machine's server.
 func listHosts(ctx context.Context) ([]hosts.Host, error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, lsTimeout)
 	defer cancel()
-	src, err := hosts.Open(ctx, rex.DefaultSocket(), version)
+	conn, err := rex.Dial(ctx, rex.DefaultSocket(), version)
 	if err != nil {
 		return nil, err
 	}
-	defer src.Close()
-	return src.List(ctx)
+	defer conn.Close()
+	return hosts.List(ctx, conn)
 }
 
 // connect connects to server. Until releaseSignals, a stop signal ends
@@ -259,11 +300,6 @@ func attaches(cmd string) bool {
 // stderr, exit status 1; measured).
 var errNested = errors.New("sessions should be nested with care, unset $REX_BLOCK to force")
 
-// caller is the part of *rex.Conn that nested uses.
-type caller interface {
-	Call(ctx context.Context, method string, payload, out any) error
-}
-
 // nested is errNested if block, trex's $REX_BLOCK, is a block of the
 // server c is connected to: trex is running in one of its panes. Rex
 // sets $REX_BLOCK (the pane's block ID) in each pane, as tmux sets $TMUX;
@@ -280,7 +316,7 @@ type caller interface {
 // not_found, as the API says to treat it. If the lookup fails, or answers
 // "ambiguous" or not one result, trex can't tell, and refuses (fails
 // closed), saying why.
-func nested(ctx context.Context, c caller, block string) error {
+func nested(ctx context.Context, c hosts.Caller, block string) error {
 	var res struct {
 		Results []struct {
 			Status string `json:"status"`
@@ -364,12 +400,12 @@ func attachResult(err error) (line string, toStderr bool, status int) {
 	return "trex: " + safeText(err.Error()), true, 1
 }
 
-// printSessions writes trex ls's table of sessions to w.
-func printSessions(w io.Writer, sessions []rex.SessionInfo) {
+// printTable writes trex ls's table, of rows of label and ID, to w.
+func printTable(w io.Writer, rows [][2]string) {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "LABEL\tID")
-	for _, s := range sessions {
-		fmt.Fprintf(tw, "%s\t%s\n", safeText(s.Label), safeText(s.SessionID))
+	for _, r := range rows {
+		fmt.Fprintf(tw, "%s\t%s\n", safeText(r[0]), safeText(r[1]))
 	}
 	tw.Flush()
 }
@@ -409,11 +445,7 @@ func safeText(s string) string {
 var spaces = strings.NewReplacer("\r\n", " ", "\t", " ", "\n", " ", "\r", " ")
 
 func list(conn *rex.Conn) ([]rex.SessionInfo, error) {
-	var res struct {
-		Sessions []rex.SessionInfo `json:"sessions"`
-	}
-	err := conn.Call(context.Background(), "session.list", nil, &res)
-	return res.Sessions, err
+	return hosts.Sessions(context.Background(), conn)
 }
 
 // resolve finds a session by label, ID, or ID suffix. An empty target picks
@@ -429,11 +461,11 @@ func resolve(conn *rex.Conn, target string) (string, error) {
 	if target == "" {
 		return sessions[0].SessionID, nil
 	}
+	if id := exact(sessions, target); id != "" {
+		return id, nil
+	}
 	var matches []rex.SessionInfo
 	for _, s := range sessions {
-		if s.Label == target || s.SessionID == target {
-			return s.SessionID, nil
-		}
 		if strings.HasSuffix(s.SessionID, target) || strings.HasPrefix(s.Label, target) {
 			matches = append(matches, s)
 		}

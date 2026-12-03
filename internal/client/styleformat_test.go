@@ -189,6 +189,15 @@ set -g @style remote
 		if c.message != "" {
 			t.Errorf("host %q: message %q", tc.host, c.message)
 		}
+		// The status line names the session as trex attach takes it.
+		c.view.Label = "work"
+		want := "work"
+		if tc.host != "" {
+			want += "@" + tc.host
+		}
+		if got := c.statusModel().Session; got != want {
+			t.Errorf("host %q: status session %q, want %q", tc.host, got, want)
+		}
 		var none *Client
 		for _, c := range []*Client{c, none} {
 			if got, err := c.condFormat("#{server_host}", ""); got != tc.host || err != nil {

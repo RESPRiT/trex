@@ -66,12 +66,30 @@ func (s *serverSource) follow(events <-chan rex.Event) {
 	}
 }
 
-func (s *serverSource) List(ctx context.Context) ([]Host, error) {
+func (s *serverSource) List(ctx context.Context) ([]Host, error) { return List(ctx, s.conn) }
+
+// Caller is the part of *rex.Conn that List uses.
+type Caller interface {
+	Call(ctx context.Context, method string, payload, out any) error
+}
+
+// List is the host list of the server c is connected to, once.
+func List(ctx context.Context, c Caller) ([]Host, error) {
 	var res struct {
 		Hosts []Host `json:"hosts"`
 	}
-	err := s.conn.Call(ctx, "hosts.list", nil, &res)
+	err := c.Call(ctx, "hosts.list", nil, &res)
 	return res.Hosts, err
+}
+
+// ServerID is the host_id of the server c is connected to, which a Host's
+// HostID is compared with.
+func ServerID(ctx context.Context, c Caller) (string, error) {
+	var res struct {
+		HostID string `json:"host_id"`
+	}
+	err := c.Call(ctx, "server.status", nil, &res)
+	return res.HostID, err
 }
 
 func (s *serverSource) Changed() <-chan struct{} { return s.changed }

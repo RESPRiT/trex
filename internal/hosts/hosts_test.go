@@ -279,3 +279,84 @@ func TestConnect(t *testing.T) {
 		t.Errorf("canceled: %v, opened %q", err, opened)
 	}
 }
+
+func TestSplitTarget(t *testing.T) {
+	for _, tc := range []struct {
+		in, session, host string
+		ok                bool
+	}{
+		{"work", "", "", false},
+		{"work@devbox", "work", "devbox", true},
+		{"@devbox", "", "devbox", true},
+		{"a@b@devbox", "a@b", "devbox", true},
+		{"work@ssh://me@devbox", "work", "ssh://me@devbox", true},
+		{"a@b@https://devbox:7297", "a@b", "https://devbox:7297", true},
+		{"work@", "", "", false},
+		{"ssh://me@devbox", "", "", false},
+	} {
+		s, h, ok := SplitTarget(tc.in)
+		if s != tc.session || h != tc.host || ok != tc.ok {
+			t.Errorf("%q: %q %q %v", tc.in, s, h, ok)
+		}
+	}
+}
+
+// Under a deadline, an address that never answers leaves the next one time
+// to: each attempt gets its share of what's left.
+func TestConnectShares(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close() // held open, never answered
+		}
+	}()
+	hang := "http://" + ln.Addr().String()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	srv, err := Host{Label: "h", Endpoints: []string{hang, listen(t, "socket")}}.Server()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, closeIt, err := srv.Connect(ctx, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for range conn.Events {
+		}
+	}()
+	if got := labelOf(t, conn); got != "socket" {
+		t.Errorf("reached %s", got)
+	}
+	conn.Close()
+	closeIt()
+	// ssh gets two addresses' time: two thirds, before one URL.
+	ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var got time.Duration
+	open := func(ctx context.Context, _ tunnel.Target) (string, func(), error) {
+		d, _ := ctx.Deadline()
+		got = time.Until(d)
+		return "", nil, errors.New("no")
+	}
+	srv, _ = Host{Label: "h", Endpoints: []string{"ssh://x", hang}}.Server()
+	srv.Connect(ctx, "test", open)
+	if got < 1800*time.Millisecond || got > 2*time.Second {
+		t.Errorf("ssh had %v of 3s", got)
+	}
+	// Out of time, it says which addresses didn't answer.
+	ctx, cancel = context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	srv, _ = Host{Label: "h", Endpoints: []string{hang, hang}}.Server()
+	if _, _, err := srv.Connect(ctx, "test", nil); err == nil || err.Error() != hang+": no answer; "+hang+": no answer" {
+		t.Errorf("%v", err)
+	}
+}

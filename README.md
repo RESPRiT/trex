@@ -15,8 +15,9 @@ Status: proof of concept. Works on Linux and macOS against a local Rex server.
 ```sh
 trex              # attach to the first session
 trex attach work  # attach by label, ID, or ID suffix
+trex attach work@studio  # attach to work on the host studio (below)
 trex new [LABEL]  # create a session and attach
-trex ls           # list sessions
+trex ls           # list sessions, here and on each host
 ```
 
 `trex`, `trex attach` and `trex new` refuse to run inside a pane of the
@@ -57,6 +58,23 @@ host's addresses are tried in order. An address is any of:
 Plain http is not encrypted except by the network it runs over, such as a
 tailnet. Both follow `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. A label is matched whatever its case, and a name with a port is
 always an address. trex doesn't start a Rex server to read the list from.
+
+`trex ls` lists this server's sessions, then each host's as
+`LABEL@HOST` (`work@studio`), the form `trex attach` takes; a session
+without a label is `@HOST`, attached by its ID (`ID@HOST`). It asks the hosts all at once and waits at
+most 3 seconds: a host trex can't list (no answer, or an error) gets a
+row saying `unreachable`, and why on stderr. Over ssh, a host that would need a
+password or a new host key is unreachable, as ssh can't ask while the
+others are listed. A host that is this server (by the `host_id` it
+reported) isn't listed twice. `trex ls -l`, or `trex -S … ls`, lists one
+server's sessions only, by their labels.
+
+`trex attach SESSION@HOST` attaches to SESSION on HOST (a host's label or
+an address), as `trex -S HOST attach SESSION` does, and `@HOST` to its
+first session. A session of this server labelled `SESSION@HOST` exactly
+is attached instead, and with `-S` the target is always that server's.
+While attached to another server, the status line names the session as
+`[work@studio]`.
 
 trex needs a UTF-8 terminal: in a
 Latin-1 one, the bytes 0x80 to 0x9F inside valid UTF-8 text, in panes as
@@ -599,8 +617,8 @@ own lines or on one, judged as the file is read with the formats
 `if-shell -F` knows (but `#{@name}` and `#{client_tty}`, which aren't
 known yet then) plus `#{==:a,b}`, `#{!=:a,b}`, `#{host}`,
 `#{host_short}` and `#{server_host}` (trex's own: the label
-of `-S LABEL`, as the host list spells it, or the host in `-S`'s address, empty for
-a socket's path); a `%if` with any other format (`#{version}`: trex is not
+of `-S LABEL` or `SESSION@LABEL`, as the host list spells it, or the host in
+the address, empty for a socket's path); a `%if` with any other format (`#{version}`: trex is not
 tmux) runs none of its branches, its `%else` included, and the status
 line says so (`1 condition not understood`). The prompt expands `~` and
 `$VAR` too, as tmux's does. `source-file` (`source`) reads more files: a
